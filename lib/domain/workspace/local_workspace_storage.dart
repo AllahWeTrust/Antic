@@ -1,0 +1,31 @@
+import 'workspace_manifest.dart';
+
+/// Platform adapter that owns the on-device storage of *local* workspaces.
+///
+/// Native platforms use a directory per workspace; the web uses browser
+/// storage. Business logic never touches `dart:io` directly.
+abstract interface class LocalWorkspaceStorage {
+  /// Whether locations are user-visible filesystem paths that can be edited.
+  bool get supportsCustomLocation;
+
+  /// Suggested location for a new workspace named [name].
+  Future<String> suggestLocation(String name);
+
+  /// Creates the workspace at [location] and writes its manifest.
+  ///
+  /// Throws [WorkspaceStorageException] if the location is unusable.
+  Future<void> initialize(String location, WorkspaceManifest manifest);
+
+  /// Whether a workspace still exists at [location].
+  Future<bool> exists(String location);
+}
+
+class WorkspaceStorageException implements Exception {
+  const WorkspaceStorageException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
