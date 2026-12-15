@@ -1,0 +1,2673 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../../application/agent/studio_controller.dart';
+import '../../../application/app_prefs_provider.dart';
+import '../../../application/model/model_hub_controller.dart';
+import '../../../application/providers.dart';
+import '../../../core/theme/antic_colors.dart';
+import '../../../core/theme/antic_theme.dart';
+import '../../../core/widgets/agent_icons.dart';
+import '../../../core/widgets/antic_button.dart';
+import '../../../domain/agent/agent.dart';
+import '../../../domain/agent/agent_repository.dart';
+import '../../../domain/agent/agent_types.dart';
+import '../../../domain/model/model_entities.dart';
+import '../../../domain/model/model_types.dart';
+
+/// Unified, IDE-inspector-grade Agent Panel combining:
+/// - **Chat** tab (history, Mixed/Human/Agent filters, streaming indicator,
+///   attachments, child delegation, per-agent retention).
+/// - **Configure** tab (compact internal navigation across Overview, Soul,
+///   Brain, Memory, Models, Skills, Tools, MCP Servers, Knowledge, Permissions).
+///
+/// Supports Floating (with 8-way resize + drag + edge-snapping), Left/Right/Bottom
+/// docking (resizing the hierarchy canvas), Collapse, Maximize, and Close.
+class UnifiedAgentPanel extends ConsumerStatefulWidget {
+  const UnifiedAgentPanel({
+    super.key,
+    required this.workspaceId,
+    required this.agent,
+    required this.allAgents,
+    required this.workspaceModels,
+    required this.panelState,
+    required this.canvasSize,
+    required this.isThinking,
+    required this.onTabChanged,
+    required this.onClose,
+    required this.onToggleCollapsed,
+    required this.onToggleMaximized,
+    required this.onUpdateGeometry,
+    required this.onSaveAgent,
+    required this.onDelegateToChild,
+    required this.onPromptSent,
+    this.onFocusAgentTab,
+    this.onCloseAgentTab,
+    this.onOpenModelsHub,
+    this.onSnapPreviewChanged,
+  });
+
+  final String workspaceId;
+  final AgentEntity agent;
+  final List<AgentEntity> allAgents;
+  final List<WorkspaceModelEntry> workspaceModels;
+  final AgentPanelState panelState;
+  final Size canvasSize;
+  final bool isThinking;
+  final ValueChanged<AgentPanelTab> onTabChanged;
+  final VoidCallback onClose;
+  final VoidCallback onToggleCollapsed;
+  final VoidCallback onToggleMaximized;
+  final void Function({
+    Offset? floatingOffset,
+    Size? floatingSize,
+    AgentPanelDock? dock,
+    double? dockWidth,
+    double? dockHeight,
+    bool persist,
+  }) onUpdateGeometry;
+  final Future<void> Function(AgentEntity updated) onSaveAgent;
+  final Future<String> Function({
+    required String toAgentId,
+    required String prompt,
+    String? resumeConversationId,
+  }) onDelegateToChild;
+  final VoidCallback onPromptSent;
+  final ValueChanged<String>? onFocusAgentTab;
+  final ValueChanged<String>? onCloseAgentTab;
+  final VoidCallback? onOpenModelsHub;
+  final ValueChanged<AgentPanelDock?>? onSnapPreviewChanged;
+
+  @override
+  ConsumerState<UnifiedAgentPanel> createState() => _UnifiedAgentPanelState();
+}
+
+class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
+  static const double _minW = 340;
+  static const double _minH = 280;
+  static const double _snapMargin = 48;
+
+  Offset? _liveFloatOffset;
+  Size? _liveFloatSize;
+  AgentPanelDock? _currentSnapPreview;
+
+  AgentPanelDock? _detectSnapEdge(Offset offset, Size size) {
+    if (offset.dx <= _snapMargin) return AgentPanelDock.left;
+    if (offset.dx + size.width >= widget.canvasSize.width - _snapMargin) {
+      return AgentPanelDock.right;
+    }
+    if (offset.dy + size.height >= widget.canvasSize.height - _snapMargin) {
+      return AgentPanelDock.bottom;
+    }
+    return null;
+  }
+
+  void _setSnapPreview(AgentPanelDock? next) {
+    if (_currentSnapPreview == next) return;
+    _currentSnapPreview = next;
+    widget.onSnapPreviewChanged?.call(next);
+  }
+
+  @override
+  void didUpdateWidget(covariant UnifiedAgentPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.panelState.dock != widget.panelState.dock) {
+      _liveFloatOffset = null;
+      _liveFloatSize = null;
+    }
+  }
+
+  Rect _computeFloatingRect() {
+    final maxW = (widget.canvasSize.width - 24).clamp(_minW, 1200.0);
+    final maxH = (widget.canvasSize.height - 24).clamp(_minH, 960.0);
+    final baseSize = _liveFloatSize ?? widget.panelState.floatingSize;
+    final baseOff = _liveFloatOffset ?? widget.panelState.floatingOffset;
+    final w = baseSize.width.clamp(_minW, maxW);
+    final h = widget.panelState.collapsed
+        ? 48.0
+        : baseSize.height.clamp(_minH, maxH);
+    final x = baseOff.dx.clamp(
+      0.0,
+      (widget.canvasSize.width - w).clamp(0.0, double.infinity),
+    );
+    final y = baseOff.dy.clamp(
+      0.0,
+      (widget.canvasSize.height - h).clamp(0.0, double.infinity),
+    );
+    return Rect.fromLTWH(x, y, w, h);
+  }
+
+  void _onFloatingDragUpdate(DragUpdateDetails d) {
+    if (widget.panelState.maximized) return;
+    if (widget.panelState.dock != AgentPanelDock.floating) {
+      // Seamlessly undock into floating mode when dragging header away from edge.
+      final cur = _computeFloatingRect();
+      final next = Offset(
+        (cur.left + d.delta.dx).clamp(
+          64.0,
+          (widget.canvasSize.width - cur.width - 64).clamp(64.0, double.infinity),
+        ),
+        (cur.top + d.delta.dy).clamp(
+          48.0,
+          (widget.canvasSize.height - cur.height - 64).clamp(48.0, double.infinity),
+        ),
+      );
+      setState(() => _liveFloatOffset = next);
+      widget.onUpdateGeometry(
+        dock: AgentPanelDock.floating,
+        floatingOffset: next,
+        persist: true,
+      );
+      return;
+    }
+    final rect = _computeFloatingRect();
+    final next = Offset(
+      (rect.left + d.delta.dx).clamp(
+        0.0,
+        (widget.canvasSize.width - rect.width).clamp(0.0, double.infinity),
+      ),
+      (rect.top + d.delta.dy).clamp(
+        0.0,
+        (widget.canvasSize.height - rect.height).clamp(0.0, double.infinity),
+      ),
+    );
+    setState(() => _liveFloatOffset = next);
+    _setSnapPreview(_detectSnapEdge(next, rect.size));
+  }
+
+  void _onFloatingDragEnd(DragEndDetails _) {
+    final off = _liveFloatOffset;
+    final snap = _currentSnapPreview;
+    _setSnapPreview(null);
+    if (off == null) return;
+    setState(() => _liveFloatOffset = null);
+
+    // Automatic drag-and-drop docking when released near left, right, or bottom edge.
+    if (snap != null) {
+      widget.onUpdateGeometry(dock: snap, persist: true);
+    } else {
+      widget.onUpdateGeometry(floatingOffset: off, persist: true);
+    }
+  }
+
+  void _resizeFloating({
+    double dLeft = 0,
+    double dTop = 0,
+    double dRight = 0,
+    double dBottom = 0,
+  }) {
+    final rect = _computeFloatingRect();
+    var left = rect.left;
+    var top = rect.top;
+    var right = rect.right;
+    var bottom = rect.bottom;
+
+    if (dLeft != 0) {
+      left = (left + dLeft).clamp(12.0, right - _minW);
+    }
+    if (dRight != 0) {
+      right = (right + dRight).clamp(
+        left + _minW,
+        widget.canvasSize.width - 12,
+      );
+    }
+    if (dTop != 0) {
+      top = (top + dTop).clamp(12.0, bottom - _minH);
+    }
+    if (dBottom != 0) {
+      bottom = (bottom + dBottom).clamp(
+        top + _minH,
+        widget.canvasSize.height - 12,
+      );
+    }
+    setState(() {
+      _liveFloatOffset = Offset(left, top);
+      _liveFloatSize = Size(right - left, bottom - top);
+    });
+  }
+
+  void _commitFloatingResize() {
+    if (_liveFloatOffset == null && _liveFloatSize == null) return;
+    final off = _liveFloatOffset ?? widget.panelState.floatingOffset;
+    final sz = _liveFloatSize ?? widget.panelState.floatingSize;
+    setState(() {
+      _liveFloatOffset = null;
+      _liveFloatSize = null;
+    });
+    widget.onUpdateGeometry(
+      floatingOffset: off,
+      floatingSize: sz,
+      persist: true,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final ps = widget.panelState;
+    final isFloating = ps.dock == AgentPanelDock.floating && !ps.maximized;
+
+    final panelBody = _buildPanelSurface(isFloating: isFloating);
+
+    if (ps.maximized) {
+      return Positioned.fill(
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: panelBody,
+        ),
+      );
+    }
+
+    if (!isFloating) {
+      // Docked mode: rendered directly inside Studio's Row/Column so it resizes
+      // the hierarchy canvas instead of covering it.
+      return panelBody;
+    }
+
+    final rect = _computeFloatingRect();
+    return Positioned(
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(child: panelBody),
+          if (!ps.collapsed) ..._buildFloatingResizeHandles(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPanelSurface({required bool isFloating}) {
+    final ps = widget.panelState;
+    final borderRadius = isFloating || ps.maximized
+        ? BorderRadius.circular(14)
+        : BorderRadius.zero;
+
+    final byId = {for (final a in widget.allAgents) a.id: a};
+    final openAgents = [
+      for (final id in ps.openAgentIds)
+        if (byId[id] != null) byId[id]!,
+    ];
+    if (openAgents.isEmpty) openAgents.add(widget.agent);
+    final activeIdx = openAgents
+        .indexWhere((a) => a.id == widget.agent.id)
+        .clamp(0, openAgents.length - 1);
+
+    return Material(
+      key: const ValueKey('unified-agent-panel'),
+      color: AnticColors.obsidian,
+      elevation: isFloating ? 16 : 0,
+      shadowColor: AnticColors.shadow,
+      shape: RoundedRectangleBorder(
+        borderRadius: borderRadius,
+        side: BorderSide(
+          color: isFloating ? AnticColors.emeraldLine : AnticColors.hairline,
+          width: isFloating ? 1.1 : 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          if (openAgents.length > 1) _buildAgentTabStrip(openAgents),
+          _buildHeader(),
+          if (!ps.collapsed) ...[
+            const Divider(height: 1),
+            Expanded(
+              child: IndexedStack(
+                index: activeIdx,
+                children: [
+                  for (final openAgent in openAgents)
+                    IndexedStack(
+                      key: ValueKey('agent-tab-body-${openAgent.id}'),
+                      index: ps.activeTab == AgentPanelTab.chat ? 0 : 1,
+                      children: [
+                        _AgentPanelChatTab(
+                          key: ValueKey('panel-chat-${openAgent.id}'),
+                          workspaceId: widget.workspaceId,
+                          agent: openAgent,
+                          allAgents: widget.allAgents,
+                          isThinking:
+                              openAgent.id == widget.agent.id &&
+                              widget.isThinking,
+                          onDelegateToChild: widget.onDelegateToChild,
+                          onPromptSent: widget.onPromptSent,
+                        ),
+                        _AgentPanelConfigureTab(
+                          key: ValueKey('panel-configure-${openAgent.id}'),
+                          workspaceId: widget.workspaceId,
+                          agent: openAgent,
+                          workspaceModels: widget.workspaceModels,
+                          onSaveAgent: widget.onSaveAgent,
+                          onOpenModelsHub: widget.onOpenModelsHub,
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAgentTabStrip(List<AgentEntity> openAgents) {
+    return Container(
+      height: 32,
+      color: AnticColors.surfaceInput,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: openAgents.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 4),
+        itemBuilder: (context, i) {
+          final a = openAgents[i];
+          final active = a.id == widget.agent.id;
+          return InkWell(
+            key: ValueKey('panel-agent-tab-${a.id}'),
+            onTap: () => widget.onFocusAgentTab?.call(a.id),
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                color: active
+                    ? AnticColors.emerald.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                border: Border.all(
+                  color: active ? AnticColors.emeraldLine : AnticColors.hairline,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    AgentIconCatalog.resolve(a.iconKey),
+                    size: 12,
+                    color: active
+                        ? AnticColors.emerald
+                        : AnticColors.textSecondary,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    a.name,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                      color: active
+                          ? AnticColors.textPrimary
+                          : AnticColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  InkWell(
+                    key: ValueKey('panel-agent-tab-close-${a.id}'),
+                    onTap: () => widget.onCloseAgentTab?.call(a.id),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 12,
+                      color: AnticColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildHeader() {
+    final ps = widget.panelState;
+    final a = widget.agent;
+    final statusColor = switch (a.status) {
+      AgentStatus.active => AnticColors.heritageGold,
+      AgentStatus.idle => AnticColors.textSecondary,
+      AgentStatus.paused => AnticColors.warning,
+      AgentStatus.error => AnticColors.danger,
+    };
+
+    return Container(
+      color: AnticColors.surfaceRaised,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  key: const ValueKey('panel-drag-header'),
+                  behavior: HitTestBehavior.opaque,
+                  onPanUpdate: _onFloatingDragUpdate,
+                  onPanEnd: _onFloatingDragEnd,
+                  onDoubleTap: widget.onToggleMaximized,
+                  child: MouseRegion(
+                    cursor: ps.maximized
+                        ? SystemMouseCursors.basic
+                        : SystemMouseCursors.grab,
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: AnticColors.emerald.withValues(alpha: 0.14),
+                            border: Border.all(
+                              color: AnticColors.emerald.withValues(
+                                alpha: 0.45,
+                              ),
+                            ),
+                          ),
+                          child: Icon(
+                            AgentIconCatalog.resolve(a.iconKey),
+                            size: 14,
+                            color: AnticColors.emerald,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                a.name,
+                                key: const ValueKey('panel-agent-name'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AnticColors.textPrimary,
+                                ),
+                              ),
+                              Row(
+                                children: [
+                                  Text(
+                                    a.type.label,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: AnticColors.textSecondary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Container(
+                                    width: 5,
+                                    height: 5,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    a.status.label,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              // Window controls (docking is automatic via drag-and-drop to edges)
+              _HeaderIconBtn(
+                key: const ValueKey('panel-collapse'),
+                tooltip: ps.collapsed ? 'Expand Panel' : 'Collapse Panel',
+                icon: ps.collapsed
+                    ? Icons.unfold_more_rounded
+                    : Icons.unfold_less_rounded,
+                onTap: widget.onToggleCollapsed,
+              ),
+              _HeaderIconBtn(
+                key: const ValueKey('panel-maximize'),
+                tooltip: ps.maximized ? 'Restore Size' : 'Maximize Panel',
+                icon: ps.maximized
+                    ? Icons.close_fullscreen_rounded
+                    : Icons.open_in_full_rounded,
+                active: ps.maximized,
+                onTap: widget.onToggleMaximized,
+              ),
+              _HeaderIconBtn(
+                key: const ValueKey('panel-close'),
+                tooltip: 'Close Panel',
+                icon: Icons.close_rounded,
+                onTap: widget.onClose,
+              ),
+            ],
+          ),
+          if (!ps.collapsed) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _PrimaryTabPill(
+                  key: const ValueKey('panel-tab-chat'),
+                  icon: Icons.chat_bubble_outline_rounded,
+                  label: 'Chat',
+                  active: ps.activeTab == AgentPanelTab.chat,
+                  onTap: () => widget.onTabChanged(AgentPanelTab.chat),
+                ),
+                const SizedBox(width: 6),
+                _PrimaryTabPill(
+                  key: const ValueKey('panel-tab-configure'),
+                  icon: Icons.tune_rounded,
+                  label: 'Configure',
+                  active: ps.activeTab == AgentPanelTab.configure,
+                  onTap: () => widget.onTabChanged(AgentPanelTab.configure),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildFloatingResizeHandles() {
+    const edge = 6.0;
+    const corner = 10.0;
+    const out = -3.0;
+    Widget h({
+      double? l,
+      double? t,
+      double? r,
+      double? b,
+      double? w,
+      double? hgt,
+      required MouseCursor cursor,
+      required GestureDragUpdateCallback onDrag,
+      Widget? child,
+    }) => Positioned(
+      left: l,
+      top: t,
+      right: r,
+      bottom: b,
+      width: w,
+      height: hgt,
+      child: MouseRegion(
+        cursor: cursor,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onPanUpdate: onDrag,
+          onPanEnd: (_) => _commitFloatingResize(),
+          child: child ?? const SizedBox.expand(),
+        ),
+      ),
+    );
+
+    return [
+      h(
+        l: out,
+        t: corner,
+        b: corner,
+        w: edge,
+        cursor: SystemMouseCursors.resizeLeftRight,
+        onDrag: (d) => _resizeFloating(dLeft: d.delta.dx),
+      ),
+      h(
+        r: out,
+        t: corner,
+        b: corner,
+        w: edge,
+        cursor: SystemMouseCursors.resizeLeftRight,
+        onDrag: (d) => _resizeFloating(dRight: d.delta.dx),
+      ),
+      h(
+        l: corner,
+        r: corner,
+        t: out,
+        hgt: edge,
+        cursor: SystemMouseCursors.resizeUpDown,
+        onDrag: (d) => _resizeFloating(dTop: d.delta.dy),
+      ),
+      h(
+        l: corner,
+        r: corner,
+        b: out,
+        hgt: edge,
+        cursor: SystemMouseCursors.resizeUpDown,
+        onDrag: (d) => _resizeFloating(dBottom: d.delta.dy),
+      ),
+      h(
+        l: out,
+        t: out,
+        w: corner,
+        hgt: corner,
+        cursor: SystemMouseCursors.resizeUpLeftDownRight,
+        onDrag: (d) => _resizeFloating(dLeft: d.delta.dx, dTop: d.delta.dy),
+      ),
+      h(
+        r: out,
+        t: out,
+        w: corner,
+        hgt: corner,
+        cursor: SystemMouseCursors.resizeUpRightDownLeft,
+        onDrag: (d) => _resizeFloating(dRight: d.delta.dx, dTop: d.delta.dy),
+      ),
+      h(
+        l: out,
+        b: out,
+        w: corner,
+        hgt: corner,
+        cursor: SystemMouseCursors.resizeUpRightDownLeft,
+        onDrag: (d) => _resizeFloating(dLeft: d.delta.dx, dBottom: d.delta.dy),
+      ),
+      h(
+        r: out,
+        b: out,
+        w: corner + 2,
+        hgt: corner + 2,
+        cursor: SystemMouseCursors.resizeUpLeftDownRight,
+        onDrag: (d) => _resizeFloating(dRight: d.delta.dx, dBottom: d.delta.dy),
+        child: Align(
+          alignment: Alignment.bottomRight,
+          child: Icon(
+            Icons.drag_handle_rounded,
+            size: 11,
+            color: AnticColors.textMuted,
+          ),
+        ),
+      ),
+    ];
+  }
+}
+
+class _HeaderIconBtn extends StatelessWidget {
+  const _HeaderIconBtn({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(5),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Icon(
+            icon,
+            size: 15,
+            color: active ? AnticColors.emerald : AnticColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PrimaryTabPill extends StatelessWidget {
+  const _PrimaryTabPill({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          color: active
+              ? AnticColors.emerald.withValues(alpha: 0.16)
+              : Colors.transparent,
+          border: Border.all(
+            color: active ? AnticColors.emeraldLine : AnticColors.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 13.5,
+              color: active ? AnticColors.emerald : AnticColors.textSecondary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                color: active
+                    ? AnticColors.textPrimary
+                    : AnticColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TAB 1: CHAT INTERFACE (strictly isolated per agent)
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _AgentPanelChatTab extends ConsumerStatefulWidget {
+  const _AgentPanelChatTab({
+    super.key,
+    required this.workspaceId,
+    required this.agent,
+    required this.allAgents,
+    required this.isThinking,
+    required this.onDelegateToChild,
+    required this.onPromptSent,
+  });
+
+  final String workspaceId;
+  final AgentEntity agent;
+  final List<AgentEntity> allAgents;
+  final bool isThinking;
+  final Future<String> Function({
+    required String toAgentId,
+    required String prompt,
+    String? resumeConversationId,
+  }) onDelegateToChild;
+  final VoidCallback onPromptSent;
+
+  @override
+  ConsumerState<_AgentPanelChatTab> createState() => _AgentPanelChatTabState();
+}
+
+class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
+  static const _uuid = Uuid();
+  ConversationFilter _filter = ConversationFilter.mixed;
+  bool _showHistory = true;
+  bool _showDelegateBar = false;
+  String? _activeConvId;
+  List<AgentMessage> _messages = const [];
+  final _draftCtrl = TextEditingController();
+  final _searchCtrl = TextEditingController();
+  int _retentionLimit = 0; // 0 = Unlimited, 50, 200
+  String? _delegateTargetId;
+  String? _delegateResumeConvId;
+  List<AgentConversation> _targetConversations = const [];
+
+  AgentRepository get _repo => ref.read(agentRepositoryProvider);
+
+  List<AgentEntity> get _children => widget.allAgents
+      .where((a) => a.parentId == widget.agent.id)
+      .toList(growable: false);
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRetention();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AgentPanelChatTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agent.id != widget.agent.id) {
+      // Strict conversation isolation when switching agents.
+      setState(() {
+        _activeConvId = null;
+        _messages = const [];
+        _draftCtrl.clear();
+        _delegateTargetId = null;
+        _delegateResumeConvId = null;
+        _targetConversations = const [];
+        _showDelegateBar = false;
+      });
+      _loadRetention();
+    }
+  }
+
+  @override
+  void dispose() {
+    _draftCtrl.dispose();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadRetention() async {
+    final raw = await _repo.readStudioPref(
+      widget.workspaceId,
+      'chat_retention_${widget.agent.id}',
+    );
+    if (mounted) {
+      setState(() => _retentionLimit = int.tryParse(raw ?? '') ?? 0);
+    }
+  }
+
+  Future<void> _setRetention(int limit) async {
+    setState(() => _retentionLimit = limit);
+    await _repo.writeStudioPref(
+      widget.workspaceId,
+      'chat_retention_${widget.agent.id}',
+      '$limit',
+    );
+  }
+
+  Future<void> _selectConversation(String id) async {
+    final msgs = await _repo.listMessages(id);
+    if (!mounted) return;
+    setState(() {
+      _activeConvId = id;
+      _messages = msgs;
+    });
+  }
+
+  Future<void> _newConversation() async {
+    final id = _uuid.v4();
+    await _repo.saveConversation(
+      AgentConversation(
+        id: id,
+        agentId: widget.agent.id,
+        title: 'Chat ${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}',
+        channel: ConversationChannel.human,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    ref.invalidate(agentResourcesProvider(widget.agent.id));
+    await _selectConversation(id);
+  }
+
+  Future<void> _sendMessage() async {
+    final text = _draftCtrl.text.trim();
+    if (text.isEmpty) return;
+    var convId = _activeConvId;
+    if (convId == null) {
+      convId = _uuid.v4();
+      await _repo.saveConversation(
+        AgentConversation(
+          id: convId,
+          agentId: widget.agent.id,
+          title: text.length > 32 ? '${text.substring(0, 32)}…' : text,
+          channel: ConversationChannel.human,
+          updatedAt: DateTime.now(),
+        ),
+      );
+      _activeConvId = convId;
+    }
+    await _repo.addMessage(
+      AgentMessage(
+        id: _uuid.v4(),
+        conversationId: convId,
+        role: 'user',
+        content: text,
+        createdAt: DateTime.now(),
+      ),
+    );
+    _draftCtrl.clear();
+    widget.onPromptSent();
+    ref.invalidate(agentResourcesProvider(widget.agent.id));
+    await _selectConversation(convId);
+  }
+
+  Future<void> _attachReference() async {
+    final files = await ref
+        .read(nativeFilePickerProvider)
+        .pickFiles(allowMultiple: true);
+    if (files.isEmpty || !mounted) return;
+    for (final f in files) {
+      await _repo.saveKnowledgeFile(
+        AgentKnowledgeFile(
+          id: _uuid.v4(),
+          agentId: widget.agent.id,
+          name: f.name,
+          sourceType: f.extension,
+          sizeLabel: f.formattedSize,
+          indexed: false,
+        ),
+      );
+    }
+    ref.invalidate(agentResourcesProvider(widget.agent.id));
+    final tags = files.map((f) => '[Attached: ${f.name}]').join(' ');
+    final prefix = _draftCtrl.text.trim();
+    _draftCtrl.text = prefix.isEmpty ? '$tags ' : '$prefix $tags';
+  }
+
+  Future<void> _loadTargetConversations(String targetId) async {
+    final res = await _repo.loadResources(targetId);
+    if (!mounted) return;
+    final agentConvs = res.conversations
+        .where((c) => c.channel == ConversationChannel.agent)
+        .toList(growable: false);
+    setState(() {
+      _delegateTargetId = targetId;
+      _targetConversations = agentConvs;
+      _delegateResumeConvId = null;
+    });
+  }
+
+  Future<void> _sendDelegation() async {
+    final targetId = _delegateTargetId;
+    final text = _draftCtrl.text.trim();
+    if (targetId == null || text.isEmpty) return;
+    await widget.onDelegateToChild(
+      toAgentId: targetId,
+      prompt: text,
+      resumeConversationId: _delegateResumeConvId,
+    );
+    _draftCtrl.clear();
+    if (mounted) setState(() => _showDelegateBar = false);
+  }
+
+  List<AgentConversation> _filterConversations(List<AgentConversation> all) {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return all.where((c) {
+      if (_filter == ConversationFilter.human &&
+          c.channel != ConversationChannel.human) {
+        return false;
+      }
+      if (_filter == ConversationFilter.agent &&
+          c.channel != ConversationChannel.agent) {
+        return false;
+      }
+      if (q.isNotEmpty && !c.title.toLowerCase().contains(q)) return false;
+      return true;
+    }).toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final resAsync = ref.watch(agentResourcesProvider(widget.agent.id));
+    final profileName = ref.watch(appPrefsProvider).displayName;
+
+    return resAsync.when(
+      loading: () =>
+          const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      error: (e, _) => Center(child: InlineMessage.error('$e')),
+      data: (res) {
+        final filtered = _filterConversations(res.conversations);
+        if (_activeConvId == null && filtered.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _activeConvId == null) {
+              _selectConversation(filtered.first.id);
+            }
+          });
+        }
+        return LayoutBuilder(
+          builder: (context, box) {
+            final narrow = box.maxWidth < 460;
+            final showSidebar = _showHistory && !narrow;
+            return Row(
+              children: [
+                if (showSidebar) ...[
+                  SizedBox(
+                    width: 174,
+                    child: _buildHistoryPane(filtered, profileName),
+                  ),
+                  const VerticalDivider(width: 1),
+                ],
+                Expanded(
+                  child: Column(
+                    children: [
+                      _buildChatToolbar(narrow),
+                      const Divider(height: 1),
+                      Expanded(child: _buildMessagesPane(profileName)),
+                      if (_children.isNotEmpty && _showDelegateBar)
+                        _buildDelegateBar(),
+                      _buildComposer(),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildChatToolbar(bool narrow) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      color: AnticColors.surfaceInput,
+      child: Row(
+        children: [
+          if (!narrow)
+            _HeaderIconBtn(
+              tooltip: _showHistory ? 'Hide history' : 'Show history',
+              icon: Icons.view_sidebar_outlined,
+              active: _showHistory,
+              onTap: () => setState(() => _showHistory = !_showHistory),
+            ),
+          if (narrow) ...[
+            for (final f in ConversationFilter.values)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: _TinyFilterChip(
+                  key: ValueKey('chat-filter-${f.name}'),
+                  label: f.label,
+                  selected: _filter == f,
+                  onTap: () => setState(() => _filter = f),
+                ),
+              ),
+          ],
+          const Spacer(),
+          PopupMenuButton<int>(
+            tooltip: 'Conversation retention',
+            color: AnticColors.obsidian,
+            onSelected: _setRetention,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 0, child: Text('Keep Unlimited')),
+              PopupMenuItem(value: 50, child: Text('Keep Last 50')),
+              PopupMenuItem(value: 200, child: Text('Keep Last 200')),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.history_toggle_off_rounded,
+                    size: 13,
+                    color: AnticColors.textSecondary,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    _retentionLimit == 0 ? 'All' : 'Last $_retentionLimit',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: AnticColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          InkWell(
+            key: const ValueKey('panel-new-chat'),
+            onTap: _newConversation,
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: AnticColors.emeraldLine),
+                color: AnticColors.emerald.withValues(alpha: 0.1),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.add_rounded, size: 13, color: AnticColors.emerald),
+                  const SizedBox(width: 3),
+                  Text(
+                    'New',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AnticColors.emerald,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHistoryPane(
+    List<AgentConversation> conversations,
+    String profileName,
+  ) {
+    return Container(
+      color: AnticColors.surfaceInput,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+            child: Row(
+              children: [
+                for (final f in ConversationFilter.values)
+                  Expanded(
+                    child: _TinyFilterChip(
+                      key: ValueKey('chat-filter-${f.name}'),
+                      label: f.label,
+                      selected: _filter == f,
+                      onTap: () => setState(() => _filter = f),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(fontSize: 11.5),
+              decoration: const InputDecoration(
+                hintText: 'Search chats…',
+                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              ),
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: conversations.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        'No conversations',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AnticColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: conversations.length,
+                    itemBuilder: (context, i) {
+                      final c = conversations[i];
+                      final active = c.id == _activeConvId;
+                      final isAgent = c.channel == ConversationChannel.agent;
+                      return InkWell(
+                        onTap: () => _selectConversation(c.id),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 7,
+                          ),
+                          color: active
+                              ? AnticColors.emerald.withValues(alpha: 0.14)
+                              : Colors.transparent,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                c.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: active
+                                      ? AnticColors.textPrimary
+                                      : AnticColors.textSecondary,
+                                  fontWeight: active
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                isAgent ? 'Agent' : profileName,
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  color: isAgent
+                                      ? AnticColors.heritageGold
+                                      : AnticColors.softEmerald,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessagesPane(String profileName) {
+    if (_messages.isEmpty && !widget.isThinking) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(Gap.lg),
+          child: Text(
+            'Start a conversation with ${widget.agent.name} or delegate a task below.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: AnticColors.textMuted),
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, paneBox) {
+        final maxHumanWidth = (paneBox.maxWidth - Gap.md * 2) * 0.77;
+        return ListView.builder(
+          padding: const EdgeInsets.all(Gap.md),
+          itemCount: _messages.length + (widget.isThinking ? 1 : 0),
+          itemBuilder: (context, i) {
+            if (i == _messages.length) {
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    color: AnticColors.emerald.withValues(alpha: 0.08),
+                    border: Border.all(
+                      color: AnticColors.emerald.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${widget.agent.name} is processing…',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            final m = _messages[i];
+            final isUser = m.role == 'user';
+            final isDelegator = m.role == 'delegator';
+
+            if (isUser) {
+              // Human message: right-aligned, capped at 77% width, no name header.
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxHumanWidth),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
+                        border: Border.all(color: AnticColors.emeraldLine),
+                      ),
+                      child: Text(
+                        m.content,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AnticColors.textPrimary,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            // AI / Delegated message: full width, left-aligned, no name header.
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  color: isDelegator
+                      ? AnticColors.heritageGold.withValues(alpha: 0.10)
+                      : AnticColors.surfaceRaised,
+                  border: Border.all(
+                    color: isDelegator
+                        ? AnticColors.heritageGold.withValues(alpha: 0.45)
+                        : AnticColors.hairline,
+                  ),
+                ),
+                child: Text(
+                  m.content,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AnticColors.textPrimary,
+                    height: 1.45,
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildDelegateBar() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceInput,
+        border: Border(top: BorderSide(color: AnticColors.hairline)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.alt_route_rounded,
+                size: 14,
+                color: AnticColors.heritageGold,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  isDense: true,
+                  underline: const SizedBox.shrink(),
+                  dropdownColor: AnticColors.obsidian,
+                  hint: const Text(
+                    'Select child agent to delegate…',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                  value: _delegateTargetId,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: AnticColors.textPrimary,
+                  ),
+                  items: [
+                    for (final c in _children)
+                      DropdownMenuItem(value: c.id, child: Text(c.name)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) _loadTargetConversations(v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          if (_delegateTargetId != null) ...[
+            const SizedBox(height: 4),
+            DropdownButton<String?>(
+              isExpanded: true,
+              isDense: true,
+              underline: const SizedBox.shrink(),
+              dropdownColor: AnticColors.obsidian,
+              value: _delegateResumeConvId,
+              style: TextStyle(
+                fontSize: 11,
+                color: AnticColors.textSecondary,
+              ),
+              items: [
+                const DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text('Start new agent thread'),
+                ),
+                for (final c in _targetConversations)
+                  DropdownMenuItem<String?>(
+                    value: c.id,
+                    child: Text('Resume: ${c.title}'),
+                  ),
+              ],
+              onChanged: (v) => setState(() => _delegateResumeConvId = v),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComposer() {
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceRaised,
+        border: Border(top: BorderSide(color: AnticColors.hairline)),
+      ),
+      child: Row(
+        children: [
+          Tooltip(
+            message: 'Attach file reference',
+            child: InkWell(
+              onTap: _attachReference,
+              borderRadius: BorderRadius.circular(7),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  Icons.attach_file_rounded,
+                  size: 16,
+                  color: AnticColors.textSecondary,
+                ),
+              ),
+            ),
+          ),
+          if (_children.isNotEmpty) ...[
+            const SizedBox(width: 2),
+            Tooltip(
+              message: 'Delegate prompt to child agent',
+              child: InkWell(
+                onTap: () =>
+                    setState(() => _showDelegateBar = !_showDelegateBar),
+                borderRadius: BorderRadius.circular(7),
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(7),
+                    color: _showDelegateBar
+                        ? AnticColors.heritageGold.withValues(alpha: 0.16)
+                        : Colors.transparent,
+                    border: Border.all(
+                      color: _showDelegateBar
+                          ? AnticColors.heritageGold
+                          : AnticColors.hairline,
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.alt_route_rounded,
+                    size: 15,
+                    color: _showDelegateBar
+                        ? AnticColors.heritageGold
+                        : AnticColors.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 6),
+          Expanded(
+            child: TextField(
+              key: const ValueKey('panel-chat-input'),
+              controller: _draftCtrl,
+              style: const TextStyle(fontSize: 12.5),
+              onSubmitted: (_) =>
+                  _showDelegateBar ? _sendDelegation() : _sendMessage(),
+              decoration: InputDecoration(
+                hintText: _showDelegateBar
+                    ? 'Enter task to delegate…'
+                    : 'Message ${widget.agent.name}…',
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 9,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          InkWell(
+            key: const ValueKey('panel-chat-send'),
+            onTap: _showDelegateBar ? _sendDelegation : _sendMessage,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: _showDelegateBar
+                    ? AnticColors.heritageGold
+                    : AnticColors.emerald,
+              ),
+              child: Icon(
+                _showDelegateBar
+                    ? Icons.alt_route_rounded
+                    : Icons.send_rounded,
+                size: 15,
+                color: AnticColors.onPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TinyFilterChip extends StatelessWidget {
+  const _TinyFilterChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          color: selected
+              ? AnticColors.emerald.withValues(alpha: 0.16)
+              : Colors.transparent,
+          border: Border.all(
+            color: selected ? AnticColors.emeraldLine : Colors.transparent,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            color: selected
+                ? AnticColors.textPrimary
+                : AnticColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TAB 2: CONFIGURE INTERFACE (compact internal navigation for all resources)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum _CfgSection {
+  overview('Overview', Icons.dashboard_outlined),
+  soul('Soul', Icons.auto_awesome_outlined),
+  brain('Brain', Icons.psychology_outlined),
+  memory('Memory', Icons.layers_outlined),
+  models('Models', Icons.memory_rounded),
+  skills('Skills', Icons.extension_outlined),
+  tools('Tools', Icons.build_outlined),
+  mcp('MCP', Icons.dns_outlined),
+  knowledge('Knowledge', Icons.folder_outlined),
+  permissions('Permissions', Icons.shield_outlined);
+
+  const _CfgSection(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+}
+
+class _AgentPanelConfigureTab extends ConsumerStatefulWidget {
+  const _AgentPanelConfigureTab({
+    super.key,
+    required this.workspaceId,
+    required this.agent,
+    required this.workspaceModels,
+    required this.onSaveAgent,
+    this.onOpenModelsHub,
+  });
+
+  final String workspaceId;
+  final AgentEntity agent;
+  final List<WorkspaceModelEntry> workspaceModels;
+  final Future<void> Function(AgentEntity updated) onSaveAgent;
+  final VoidCallback? onOpenModelsHub;
+
+  @override
+  ConsumerState<_AgentPanelConfigureTab> createState() =>
+      _AgentPanelConfigureTabState();
+}
+
+class _AgentPanelConfigureTabState
+    extends ConsumerState<_AgentPanelConfigureTab> {
+  static const _uuid = Uuid();
+  _CfgSection _section = _CfgSection.overview;
+
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _descCtrl;
+  late AgentStatus _status;
+
+  AgentRepository get _repo => ref.read(agentRepositoryProvider);
+
+  void _reload() => ref.invalidate(agentResourcesProvider(widget.agent.id));
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.agent.name);
+    _descCtrl = TextEditingController(text: widget.agent.description ?? '');
+    _status = widget.agent.status;
+  }
+
+  @override
+  void didUpdateWidget(covariant _AgentPanelConfigureTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agent.id != widget.agent.id) {
+      _nameCtrl.text = widget.agent.name;
+      _descCtrl.text = widget.agent.description ?? '';
+      _status = widget.agent.status;
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final resAsync = ref.watch(agentResourcesProvider(widget.agent.id));
+
+    return Column(
+      children: [
+        // Compact wrapping internal section navigation strip
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final s in _CfgSection.values)
+                  InkWell(
+                    key: ValueKey('cfg-tab-${s.name}'),
+                    onTap: () => setState(() => _section = s),
+                    borderRadius: BorderRadius.circular(AnticRadii.pill),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AnticRadii.pill),
+                        color: s == _section
+                            ? AnticColors.emerald.withValues(alpha: 0.14)
+                            : Colors.transparent,
+                        border: Border.all(
+                          color: s == _section
+                              ? AnticColors.emeraldLine
+                              : AnticColors.hairline,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            s.icon,
+                            size: 12.5,
+                            color: s == _section
+                                ? AnticColors.emerald
+                                : AnticColors.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            s.label,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: s == _section
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                              color: s == _section
+                                  ? AnticColors.textPrimary
+                                  : AnticColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: resAsync.when(
+            loading: () =>
+                const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            error: (e, _) => Center(child: InlineMessage.error('$e')),
+            data: (res) => SingleChildScrollView(
+              padding: const EdgeInsets.all(Gap.md),
+              child: _buildSectionBody(res),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSectionBody(AgentResourcesBundle res) {
+    return switch (_section) {
+      _CfgSection.overview => _buildOverview(res),
+      _CfgSection.soul => _CfgSoulEditor(
+        key: ValueKey('soul-${widget.agent.id}'),
+        soul: res.soul,
+        onSave: (s) async {
+          await _repo.saveSoul(s);
+          _reload();
+        },
+      ),
+      _CfgSection.brain => _CfgBrainEditor(
+        key: ValueKey('brain-${widget.agent.id}'),
+        brain: res.brain,
+        onSave: (b) async {
+          await _repo.saveBrain(b);
+          _reload();
+        },
+      ),
+      _CfgSection.memory => _CfgMemoryEditor(
+        items: res.memories,
+        onAdd: (title, content) async {
+          await _repo.saveMemory(
+            AgentMemoryItem(
+              id: _uuid.v4(),
+              agentId: widget.agent.id,
+              title: title,
+              content: content,
+              category: 'Fact',
+              createdAt: DateTime.now(),
+            ),
+          );
+          _reload();
+        },
+        onDelete: (id) async {
+          await _repo.deleteMemory(id);
+          _reload();
+        },
+      ),
+      _CfgSection.models => _CfgModelsEditor(
+        brain: res.brain,
+        registeredModels: ref
+            .watch(modelHubControllerProvider(widget.workspaceId))
+            .models,
+        onSelectModel: (m) async {
+          await _repo.saveBrain(
+            res.brain.copyWith(
+              provider: m.source.label,
+              modelName: m.modelIdentifier,
+              isLocalModel: m.category != ModelCategory.remoteApi,
+            ),
+          );
+          _reload();
+        },
+        onOpenModelsHub: widget.onOpenModelsHub,
+      ),
+      _CfgSection.skills => _CfgToggleList<AgentSkill>(
+        title: 'Skills',
+        emptyText: 'No skills installed.',
+        items: res.skills,
+        nameOf: (s) => s.name,
+        enabledOf: (s) => s.enabled,
+        onToggle: (s, v) async {
+          await _repo.saveSkill(
+            AgentSkill(
+              id: s.id,
+              agentId: s.agentId,
+              name: s.name,
+              description: s.description,
+              enabled: v,
+            ),
+          );
+          _reload();
+        },
+        onAdd: (name) async {
+          await _repo.saveSkill(
+            AgentSkill(
+              id: _uuid.v4(),
+              agentId: widget.agent.id,
+              name: name,
+              description: '',
+              enabled: true,
+            ),
+          );
+          _reload();
+        },
+        onDelete: (s) async {
+          await _repo.deleteSkill(s.id);
+          _reload();
+        },
+      ),
+      _CfgSection.tools => _CfgToggleList<AgentTool>(
+        title: 'Tools',
+        emptyText: 'No tools configured.',
+        items: res.tools,
+        nameOf: (t) => t.name,
+        enabledOf: (t) => t.enabled,
+        onToggle: (t, v) async {
+          await _repo.saveTool(
+            AgentTool(
+              id: t.id,
+              agentId: t.agentId,
+              name: t.name,
+              description: t.description,
+              enabled: v,
+              permissionLevel: t.permissionLevel,
+            ),
+          );
+          _reload();
+        },
+        onAdd: (name) async {
+          await _repo.saveTool(
+            AgentTool(
+              id: _uuid.v4(),
+              agentId: widget.agent.id,
+              name: name,
+              description: '',
+              enabled: true,
+              permissionLevel: 'Standard',
+            ),
+          );
+          _reload();
+        },
+        onDelete: (t) async {
+          await _repo.deleteTool(t.id);
+          _reload();
+        },
+      ),
+      _CfgSection.mcp => _CfgPairList<AgentMcpServer>(
+        title: 'MCP Servers',
+        emptyText: 'No MCP servers attached.',
+        field1Label: 'Server name',
+        field2Label: 'Endpoint',
+        items: res.mcpServers,
+        titleOf: (m) => m.name,
+        subtitleOf: (m) => '${m.endpoint} · ${m.status}',
+        onAdd: (name, endpoint) async {
+          await _repo.saveMcpServer(
+            AgentMcpServer(
+              id: _uuid.v4(),
+              agentId: widget.agent.id,
+              name: name,
+              endpoint: endpoint,
+              status: 'Not verified',
+              toolsSummary: '',
+            ),
+          );
+          _reload();
+        },
+        onDelete: (m) async {
+          await _repo.deleteMcpServer(m.id);
+          _reload();
+        },
+      ),
+      _CfgSection.knowledge => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AnticButton(
+            label: 'Upload / Browse Files',
+            icon: Icons.upload_file_rounded,
+            variant: AnticButtonVariant.outline,
+            onPressed: () async {
+              final files = await ref
+                  .read(nativeFilePickerProvider)
+                  .pickFiles(allowMultiple: true);
+              if (files.isEmpty) return;
+              for (final f in files) {
+                await _repo.saveKnowledgeFile(
+                  AgentKnowledgeFile(
+                    id: _uuid.v4(),
+                    agentId: widget.agent.id,
+                    name: f.name,
+                    sourceType: f.extension,
+                    sizeLabel: f.formattedSize,
+                    indexed: false,
+                  ),
+                );
+              }
+              _reload();
+            },
+          ),
+          const SizedBox(height: Gap.md),
+          _CfgPairList<AgentKnowledgeFile>(
+            title: 'Knowledge & Files',
+            emptyText: 'No knowledge files attached.',
+            field1Label: 'Document name',
+            field2Label: 'Source type (e.g. Markdown)',
+            items: res.knowledgeFiles,
+            titleOf: (k) => k.name,
+            subtitleOf: (k) => '${k.sourceType} · ${k.sizeLabel}',
+            onAdd: (name, type) async {
+              await _repo.saveKnowledgeFile(
+                AgentKnowledgeFile(
+                  id: _uuid.v4(),
+                  agentId: widget.agent.id,
+                  name: name,
+                  sourceType: type.isEmpty ? 'Document' : type,
+                  sizeLabel: 'Local ref',
+                  indexed: false,
+                ),
+              );
+              _reload();
+            },
+            onDelete: (k) async {
+              await _repo.deleteKnowledgeFile(k.id);
+              _reload();
+            },
+          ),
+        ],
+      ),
+      _CfgSection.permissions => _buildPermissions(res.permissions),
+    };
+  }
+
+  Widget _buildOverview(AgentResourcesBundle res) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _nameCtrl,
+          decoration: const InputDecoration(labelText: 'Agent name'),
+        ),
+        const SizedBox(height: Gap.sm),
+        TextField(
+          controller: _descCtrl,
+          maxLines: 2,
+          decoration: const InputDecoration(labelText: 'Description'),
+        ),
+        const SizedBox(height: Gap.sm),
+        DropdownButtonFormField<AgentStatus>(
+          isExpanded: true,
+          initialValue: _status,
+          dropdownColor: AnticColors.obsidian,
+          decoration: const InputDecoration(labelText: 'Status'),
+          items: [
+            for (final s in AgentStatus.values)
+              DropdownMenuItem(value: s, child: Text(s.label)),
+          ],
+          onChanged: (v) {
+            if (v != null) setState(() => _status = v);
+          },
+        ),
+        const SizedBox(height: Gap.md),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _MiniStat('Model', res.brain.modelName),
+            _MiniStat('Memories', '${res.memories.length}'),
+            _MiniStat('Skills', '${res.skills.length}'),
+            _MiniStat('Tools', '${res.tools.length}'),
+            _MiniStat('MCP', '${res.mcpServers.length}'),
+          ],
+        ),
+        const SizedBox(height: Gap.md),
+        Row(
+          children: [
+            Expanded(
+              child: AnticButton(
+                label: 'Save Agent',
+                onPressed: () => widget.onSaveAgent(
+                  widget.agent.copyWith(
+                    name: _nameCtrl.text.trim().isEmpty
+                        ? widget.agent.name
+                        : _nameCtrl.text.trim(),
+                    description: () => _descCtrl.text.trim().isEmpty
+                        ? null
+                        : _descCtrl.text.trim(),
+                    status: _status,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPermissions(AgentPermissions p) {
+    Future<void> save(AgentPermissions next) async {
+      await _repo.savePermissions(next);
+      _reload();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Read knowledge & files'),
+          value: p.readKnowledge,
+          onChanged: (v) => save(p.copyWith(readKnowledge: v)),
+        ),
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Execute tools'),
+          value: p.executeTools,
+          onChanged: (v) => save(p.copyWith(executeTools: v)),
+        ),
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Delegate to child agents'),
+          value: p.canDelegate,
+          onChanged: (v) => save(p.copyWith(canDelegate: v)),
+        ),
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Peer agent communication'),
+          value: p.canCommunicate,
+          onChanged: (v) => save(p.copyWith(canCommunicate: v)),
+        ),
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Allow external network'),
+          value: p.allowExternalNetwork,
+          onChanged: (v) => save(p.copyWith(allowExternalNetwork: v)),
+        ),
+      ],
+    );
+  }
+}
+
+class _MiniStat extends StatelessWidget {
+  const _MiniStat(this.label, this.value);
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceInput,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 10, color: AnticColors.textMuted),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AnticColors.emerald,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CfgSoulEditor extends StatefulWidget {
+  const _CfgSoulEditor({super.key, required this.soul, required this.onSave});
+
+  final AgentSoul soul;
+  final Future<void> Function(AgentSoul) onSave;
+
+  @override
+  State<_CfgSoulEditor> createState() => _CfgSoulEditorState();
+}
+
+class _CfgSoulEditorState extends State<_CfgSoulEditor> {
+  late final _purpose = TextEditingController(text: widget.soul.purpose);
+  late final _personality = TextEditingController(text: widget.soul.personality);
+  late final _instructions = TextEditingController(
+    text: widget.soul.systemInstructions,
+  );
+
+  @override
+  void dispose() {
+    _purpose.dispose();
+    _personality.dispose();
+    _instructions.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _purpose,
+          maxLines: 2,
+          decoration: const InputDecoration(labelText: 'Purpose'),
+        ),
+        const SizedBox(height: Gap.sm),
+        TextField(
+          controller: _personality,
+          maxLines: 2,
+          decoration: const InputDecoration(labelText: 'Personality'),
+        ),
+        const SizedBox(height: Gap.sm),
+        TextField(
+          controller: _instructions,
+          maxLines: 4,
+          decoration: const InputDecoration(labelText: 'System instructions'),
+        ),
+        const SizedBox(height: Gap.md),
+        AnticButton(
+          label: 'Save Soul',
+          onPressed: () => widget.onSave(
+            widget.soul.copyWith(
+              purpose: _purpose.text,
+              personality: _personality.text,
+              systemInstructions: _instructions.text,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CfgBrainEditor extends StatefulWidget {
+  const _CfgBrainEditor({super.key, required this.brain, required this.onSave});
+
+  final AgentBrain brain;
+  final Future<void> Function(AgentBrain) onSave;
+
+  @override
+  State<_CfgBrainEditor> createState() => _CfgBrainEditorState();
+}
+
+class _CfgBrainEditorState extends State<_CfgBrainEditor> {
+  late String _mode = widget.brain.reasoningMode;
+  late double _temp = widget.brain.temperature;
+  late final _fallback = TextEditingController(text: widget.brain.fallbackModel);
+
+  @override
+  void dispose() {
+    _fallback.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownButtonFormField<String>(
+          isExpanded: true,
+          initialValue: _mode,
+          dropdownColor: AnticColors.obsidian,
+          decoration: const InputDecoration(labelText: 'Reasoning mode'),
+          items: const [
+            DropdownMenuItem(value: 'Fast', child: Text('Fast')),
+            DropdownMenuItem(value: 'Balanced', child: Text('Balanced')),
+            DropdownMenuItem(value: 'Deep', child: Text('Deep')),
+          ],
+          onChanged: (v) {
+            if (v != null) setState(() => _mode = v);
+          },
+        ),
+        const SizedBox(height: Gap.sm),
+        Text(
+          'Temperature: ${_temp.toStringAsFixed(2)}',
+          style: TextStyle(fontSize: 12, color: AnticColors.textSecondary),
+        ),
+        Slider(
+          value: _temp,
+          min: 0,
+          max: 1.5,
+          onChanged: (v) => setState(() => _temp = v),
+        ),
+        TextField(
+          controller: _fallback,
+          decoration: const InputDecoration(labelText: 'Fallback model'),
+        ),
+        const SizedBox(height: Gap.md),
+        AnticButton(
+          label: 'Save Brain',
+          onPressed: () => widget.onSave(
+            widget.brain.copyWith(
+              reasoningMode: _mode,
+              temperature: _temp,
+              fallbackModel: _fallback.text.trim(),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CfgMemoryEditor extends StatefulWidget {
+  const _CfgMemoryEditor({
+    required this.items,
+    required this.onAdd,
+    required this.onDelete,
+  });
+
+  final List<AgentMemoryItem> items;
+  final Future<void> Function(String title, String content) onAdd;
+  final Future<void> Function(String id) onDelete;
+
+  @override
+  State<_CfgMemoryEditor> createState() => _CfgMemoryEditorState();
+}
+
+class _CfgMemoryEditorState extends State<_CfgMemoryEditor> {
+  final _title = TextEditingController();
+  final _content = TextEditingController();
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _content.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _title,
+          decoration: const InputDecoration(labelText: 'Memory title'),
+        ),
+        const SizedBox(height: Gap.sm),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _content,
+                decoration: const InputDecoration(labelText: 'Content'),
+              ),
+            ),
+            const SizedBox(width: 6),
+            AnticButton(
+              label: 'Add',
+              onPressed: () async {
+                if (_title.text.trim().isEmpty) return;
+                await widget.onAdd(_title.text.trim(), _content.text.trim());
+                _title.clear();
+                _content.clear();
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: Gap.md),
+        if (widget.items.isEmpty)
+          Text(
+            'No memories stored.',
+            style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
+          )
+        else
+          for (final m in widget.items)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(m.title, style: const TextStyle(fontSize: 12.5)),
+              subtitle: Text(
+                m.content,
+                style: TextStyle(fontSize: 11.5, color: AnticColors.textSecondary),
+              ),
+              trailing: IconButton(
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 16,
+                  color: AnticColors.danger,
+                ),
+                onPressed: () => widget.onDelete(m.id),
+              ),
+            ),
+      ],
+    );
+  }
+}
+
+class _CfgModelsEditor extends StatelessWidget {
+  const _CfgModelsEditor({
+    required this.brain,
+    required this.registeredModels,
+    required this.onSelectModel,
+    this.onOpenModelsHub,
+  });
+
+  final AgentBrain brain;
+  final List<WorkspaceModel> registeredModels;
+  final Future<void> Function(WorkspaceModel) onSelectModel;
+  final VoidCallback? onOpenModelsHub;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Assign a model from this workspace’s Model Hub:',
+                style: TextStyle(fontSize: 12, color: AnticColors.textSecondary),
+              ),
+            ),
+            if (onOpenModelsHub != null)
+              TextButton(
+                onPressed: onOpenModelsHub,
+                child: const Text('Open Models', style: TextStyle(fontSize: 11.5)),
+              ),
+          ],
+        ),
+        const SizedBox(height: Gap.sm),
+        if (registeredModels.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(Gap.md),
+            decoration: BoxDecoration(
+              color: AnticColors.surfaceInput,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AnticColors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'No models registered in this workspace yet.',
+                  style: TextStyle(fontSize: 12.5, color: AnticColors.textPrimary),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Current assignment: ${brain.modelName} (${brain.provider}). Add or download models in the Models section.',
+                  style: TextStyle(fontSize: 11.5, color: AnticColors.textMuted),
+                ),
+              ],
+            ),
+          )
+        else
+          for (final m in registeredModels)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: InkWell(
+                onTap: () => onSelectModel(m),
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    color: brain.modelName == m.modelIdentifier
+                        ? AnticColors.emerald.withValues(alpha: 0.14)
+                        : AnticColors.surfaceInput,
+                    border: Border.all(
+                      color: brain.modelName == m.modelIdentifier
+                          ? AnticColors.emeraldLine
+                          : AnticColors.hairline,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        m.category == ModelCategory.remoteApi
+                            ? Icons.cloud_outlined
+                            : Icons.memory_rounded,
+                        size: 16,
+                        color: m.category == ModelCategory.remoteApi
+                            ? AnticColors.heritageGold
+                            : AnticColors.emerald,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              m.name,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              '${m.category.label} · ${m.format.label}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AnticColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (brain.modelName == m.modelIdentifier)
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 16,
+                          color: AnticColors.emerald,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+}
+
+class _CfgToggleList<T> extends StatefulWidget {
+  const _CfgToggleList({
+    required this.title,
+    required this.emptyText,
+    required this.items,
+    required this.nameOf,
+    required this.enabledOf,
+    required this.onToggle,
+    required this.onAdd,
+    required this.onDelete,
+  });
+
+  final String title;
+  final String emptyText;
+  final List<T> items;
+  final String Function(T) nameOf;
+  final bool Function(T) enabledOf;
+  final Future<void> Function(T, bool) onToggle;
+  final Future<void> Function(String) onAdd;
+  final Future<void> Function(T) onDelete;
+
+  @override
+  State<_CfgToggleList<T>> createState() => _CfgToggleListState<T>();
+}
+
+class _CfgToggleListState<T> extends State<_CfgToggleList<T>> {
+  final _name = TextEditingController();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _name,
+                decoration: InputDecoration(
+                  labelText: 'Add ${widget.title.toLowerCase()}',
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            AnticButton(
+              label: 'Add',
+              onPressed: () async {
+                if (_name.text.trim().isEmpty) return;
+                await widget.onAdd(_name.text.trim());
+                _name.clear();
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: Gap.sm),
+        if (widget.items.isEmpty)
+          Text(
+            widget.emptyText,
+            style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
+          )
+        else
+          for (final item in widget.items)
+            Row(
+              children: [
+                Expanded(
+                  child: SwitchListTile.adaptive(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      widget.nameOf(item),
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    value: widget.enabledOf(item),
+                    onChanged: (v) => widget.onToggle(item, v),
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    size: 16,
+                    color: AnticColors.danger,
+                  ),
+                  onPressed: () => widget.onDelete(item),
+                ),
+              ],
+            ),
+      ],
+    );
+  }
+}
+
+class _CfgPairList<T> extends StatefulWidget {
+  const _CfgPairList({
+    required this.title,
+    required this.emptyText,
+    required this.field1Label,
+    required this.field2Label,
+    required this.items,
+    required this.titleOf,
+    required this.subtitleOf,
+    required this.onAdd,
+    required this.onDelete,
+  });
+
+  final String title;
+  final String emptyText;
+  final String field1Label;
+  final String field2Label;
+  final List<T> items;
+  final String Function(T) titleOf;
+  final String Function(T) subtitleOf;
+  final Future<void> Function(String, String) onAdd;
+  final Future<void> Function(T) onDelete;
+
+  @override
+  State<_CfgPairList<T>> createState() => _CfgPairListState<T>();
+}
+
+class _CfgPairListState<T> extends State<_CfgPairList<T>> {
+  final _f1 = TextEditingController();
+  final _f2 = TextEditingController();
+
+  @override
+  void dispose() {
+    _f1.dispose();
+    _f2.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _f1,
+          decoration: InputDecoration(labelText: widget.field1Label),
+        ),
+        const SizedBox(height: Gap.sm),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _f2,
+                decoration: InputDecoration(labelText: widget.field2Label),
+              ),
+            ),
+            const SizedBox(width: 6),
+            AnticButton(
+              label: 'Add',
+              onPressed: () async {
+                if (_f1.text.trim().isEmpty) return;
+                await widget.onAdd(_f1.text.trim(), _f2.text.trim());
+                _f1.clear();
+                _f2.clear();
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: Gap.sm),
+        if (widget.items.isEmpty)
+          Text(
+            widget.emptyText,
+            style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
+          )
+        else
+          for (final item in widget.items)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                widget.titleOf(item),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              subtitle: Text(
+                widget.subtitleOf(item),
+                style: TextStyle(fontSize: 11, color: AnticColors.textSecondary),
+              ),
+              trailing: IconButton(
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 16,
+                  color: AnticColors.danger,
+                ),
+                onPressed: () => widget.onDelete(item),
+              ),
+            ),
+      ],
+    );
+  }
+}

@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'antic_colors.dart';
+import '../../application/app_prefs_provider.dart';
 
 /// Spacing scale (4-pt grid).
 abstract final class Gap {
@@ -27,35 +27,51 @@ abstract final class AnticMotion {
 abstract final class AnticTheme {
   static const String displayFont = 'Cinzel';
 
-  static ThemeData dark() {
-    const scheme = ColorScheme(
-      brightness: Brightness.dark,
-      primary: AnticColors.gold,
-      onPrimary: AnticColors.obsidian,
-      secondary: AnticColors.patina,
-      onSecondary: AnticColors.marble,
-      tertiary: AnticColors.steel,
-      onTertiary: AnticColors.obsidian,
-      error: AnticColors.danger,
-      onError: AnticColors.obsidian,
-      surface: AnticColors.surface,
-      onSurface: AnticColors.marble,
-      surfaceContainerHighest: AnticColors.surfaceRaised,
-      outline: AnticColors.hairline,
-      outlineVariant: AnticColors.hairline,
+  static ThemeData fromPalette(AnticPaletteColors palette) {
+    final brightness = palette.isDark ? Brightness.dark : Brightness.light;
+    final primary = palette.primary;
+    final secondary = palette.accent;
+    final tertiary = palette.primarySoft;
+
+    final bg = palette.background;
+    final surface = palette.surface;
+    final surfaceRaised = palette.surfaceRaised;
+    final inputFill = palette.surfaceInput;
+    final onSurface = palette.textPrimary;
+    final textSec = palette.textSecondary;
+    final textMut = palette.textMuted;
+    final borderCol = palette.border;
+    final onPrimary = palette.onPrimary;
+    final danger = palette.danger;
+
+    final scheme = ColorScheme(
+      brightness: brightness,
+      primary: primary,
+      onPrimary: onPrimary,
+      secondary: secondary,
+      onSecondary: onSurface,
+      tertiary: tertiary,
+      onTertiary: onPrimary,
+      error: danger,
+      onError: onPrimary,
+      surface: surface,
+      onSurface: onSurface,
+      surfaceContainerHighest: surfaceRaised,
+      outline: borderCol,
+      outlineVariant: primary.withValues(alpha: 0.35),
     );
 
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
-      scaffoldBackgroundColor: AnticColors.obsidian,
+      scaffoldBackgroundColor: bg,
       visualDensity: VisualDensity.standard,
-      splashFactory: InkSparkle.splashFactory,
+      splashFactory: NoSplash.splashFactory,
     );
 
     final text = base.textTheme.apply(
-      bodyColor: AnticColors.textPrimary,
-      displayColor: AnticColors.textPrimary,
+      bodyColor: onSurface,
+      displayColor: onSurface,
     );
 
     OutlineInputBorder border(Color c, [double w = 1]) => OutlineInputBorder(
@@ -71,10 +87,7 @@ abstract final class AnticTheme {
           letterSpacing: 0.1,
         ),
         bodyMedium: text.bodyMedium?.copyWith(fontSize: 14),
-        bodySmall: text.bodySmall?.copyWith(
-          fontSize: 12.5,
-          color: AnticColors.textSecondary,
-        ),
+        bodySmall: text.bodySmall?.copyWith(fontSize: 12.5, color: textSec),
         labelLarge: text.labelLarge?.copyWith(
           fontSize: 14,
           fontWeight: FontWeight.w500,
@@ -84,64 +97,86 @@ abstract final class AnticTheme {
       inputDecorationTheme: InputDecorationTheme(
         isDense: true,
         filled: true,
-        fillColor: AnticColors.obsidian.withValues(alpha: 0.6),
+        fillColor: inputFill,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: Gap.md,
           vertical: 13,
         ),
-        hintStyle: const TextStyle(color: AnticColors.textMuted),
-        labelStyle: const TextStyle(color: AnticColors.textSecondary),
-        floatingLabelStyle: const TextStyle(color: AnticColors.gold),
-        prefixIconColor: AnticColors.textSecondary,
-        suffixIconColor: AnticColors.textSecondary,
-        border: border(AnticColors.hairline),
-        enabledBorder: border(AnticColors.hairline),
-        focusedBorder: border(AnticColors.goldLine, 1.2),
-        errorBorder: border(AnticColors.danger.withValues(alpha: 0.7)),
-        focusedErrorBorder: border(AnticColors.danger, 1.2),
-        errorStyle: const TextStyle(color: AnticColors.danger, fontSize: 12),
+        hintStyle: TextStyle(color: textMut),
+        labelStyle: TextStyle(color: textSec),
+        floatingLabelStyle: TextStyle(color: primary),
+        prefixIconColor: textSec,
+        suffixIconColor: textSec,
+        border: border(borderCol),
+        enabledBorder: border(borderCol),
+        focusedBorder: border(primary.withValues(alpha: 0.75), 1.2),
+        errorBorder: border(danger.withValues(alpha: 0.7)),
+        focusedErrorBorder: border(danger, 1.2),
+        errorStyle: TextStyle(color: danger, fontSize: 12),
       ),
       textSelectionTheme: TextSelectionThemeData(
-        cursorColor: AnticColors.gold,
-        selectionColor: AnticColors.gold.withValues(alpha: 0.3),
-        selectionHandleColor: AnticColors.gold,
+        cursorColor: primary,
+        selectionColor: primary.withValues(alpha: 0.25),
+        selectionHandleColor: primary,
       ),
-      focusColor: AnticColors.gold.withValues(alpha: 0.12),
-      hoverColor: AnticColors.marble.withValues(alpha: 0.04),
-      highlightColor: AnticColors.gold.withValues(alpha: 0.06),
-      splashColor: AnticColors.gold.withValues(alpha: 0.08),
-      dividerTheme: const DividerThemeData(
-        color: AnticColors.hairline,
-        thickness: 1,
-        space: 1,
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? onPrimary
+              : textSec,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? primary
+              : surfaceRaised,
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? primary
+              : borderCol,
+        ),
       ),
+      sliderTheme: SliderThemeData(
+        activeTrackColor: primary,
+        inactiveTrackColor: borderCol,
+        thumbColor: tertiary,
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: surfaceRaised,
+        selectedColor: primary.withValues(alpha: 0.2),
+        side: BorderSide(color: borderCol),
+        labelStyle: TextStyle(color: onSurface, fontSize: 12.5),
+      ),
+      focusColor: primary.withValues(alpha: 0.14),
+      hoverColor: primary.withValues(alpha: 0.10),
+      highlightColor: primary.withValues(alpha: 0.08),
+      splashColor: Colors.transparent,
+      dividerTheme: DividerThemeData(color: borderCol, thickness: 1, space: 1),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(
-          color: AnticColors.surfaceRaised,
+          color: surfaceRaised,
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: AnticColors.hairline),
+          border: Border.all(color: borderCol),
         ),
-        textStyle: const TextStyle(color: AnticColors.marble, fontSize: 12),
+        textStyle: TextStyle(color: onSurface, fontSize: 12),
         waitDuration: const Duration(milliseconds: 500),
       ),
       scrollbarTheme: ScrollbarThemeData(
-        thumbColor: WidgetStatePropertyAll(
-          AnticColors.marble.withValues(alpha: 0.22),
-        ),
+        thumbColor: WidgetStatePropertyAll(textSec.withValues(alpha: 0.28)),
         radius: const Radius.circular(8),
         thickness: const WidgetStatePropertyAll(4),
       ),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: AnticColors.gold,
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: primary,
         linearTrackColor: Colors.transparent,
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: AnticColors.surfaceRaised,
-        contentTextStyle: const TextStyle(color: AnticColors.marble),
+        backgroundColor: surfaceRaised,
+        contentTextStyle: TextStyle(color: onSurface),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AnticRadii.control),
-          side: const BorderSide(color: AnticColors.hairline),
+          side: BorderSide(color: borderCol),
         ),
       ),
       pageTransitionsTheme: PageTransitionsTheme(
@@ -153,4 +188,3 @@ abstract final class AnticTheme {
     );
   }
 }
-

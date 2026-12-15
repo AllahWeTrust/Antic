@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/antic_colors.dart';
 import '../theme/antic_theme.dart';
 
-/// The bordered obsidian container used for primary surfaces.
+/// Theme-aware primary panel container (deep black in dark mode, clean white
+/// in light mode, subtle accent border).
 class AnticPanel extends StatelessWidget {
   const AnticPanel({
     super.key,
@@ -16,35 +17,35 @@ class AnticPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = cs.brightness == Brightness.dark;
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AnticRadii.panel),
-        border: Border.all(color: AnticColors.goldLine),
-        gradient: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [AnticColors.surfaceRaised, AnticColors.surface],
-        ),
+        color: cs.surface,
+        border: Border.all(color: cs.outline),
         boxShadow: [
           BoxShadow(
-            color: AnticColors.gold.withValues(alpha: 0.07),
-            blurRadius: 32,
-            spreadRadius: 1,
+            color: cs.primary.withValues(alpha: isDark ? 0.04 : 0.06),
+            blurRadius: 24,
           ),
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.45),
-            blurRadius: 40,
-            offset: const Offset(0, 18),
+            color: AnticColors.shadow,
+            blurRadius: isDark ? 36 : 22,
+            offset: const Offset(0, 14),
           ),
         ],
       ),
-      child: Padding(padding: padding, child: child),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(padding: padding, child: child),
+      ),
     );
   }
 }
 
-/// Subtle obsidian backdrop: a faint gold wash at the top, patina at the
-/// bottom. No imagery.
+/// Theme-aware application backdrop (pure black with subtle accent vignette in
+/// dark mode; soft mint-white with subtle accent tint in light mode).
 class AnticBackdrop extends StatelessWidget {
   const AnticBackdrop({super.key, required this.child});
 
@@ -52,29 +53,23 @@ class AnticBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = cs.brightness == Brightness.dark;
+    final bg = theme.scaffoldBackgroundColor;
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: AnticColors.obsidian,
+      decoration: BoxDecoration(
+        color: bg,
         gradient: RadialGradient(
-          center: Alignment(0, -1.1),
-          radius: 1.2,
-          colors: [Color(0xFF1B1F18), AnticColors.obsidian],
+          center: const Alignment(0, -1.2),
+          radius: 1.05,
+          colors: [
+            cs.primary.withValues(alpha: isDark ? 0.08 : 0.06),
+            bg,
+          ],
         ),
       ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: RadialGradient(
-            center: const Alignment(0, 1.4),
-            radius: 1.1,
-            colors: [
-              AnticColors.patina.withValues(alpha: 0.07),
-              Colors.transparent,
-            ],
-          ),
-        ),
-        child: child,
-      ),
+      child: child,
     );
   }
 }
-

@@ -1,0 +1,622 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../../domain/model/model_entities.dart';
+import '../../domain/model/model_types.dart';
+import '../../domain/workspace/deployment.dart';
+import '../../domain/workspace/workspace.dart';
+
+/// Handles real model discovery, inspection, disk-space checks, resumable
+/// downloads, Ollama pulls, SHA-256 verification, and workspace-host routing.
+///
+/// Never fakes downloads, checksums, or availability. Never downloads
+/// self-hosted workspace models onto the client computer by mistake.
+class ModelAcquisitionService {
+  ModelAcquisitionService(this._dio);
+
+  final Dio _dio;
+  final Map<String, CancelToken> _cancelTokens = {};
+
+  /// Default local storage folder for a local workspace's downloaded models.
+  Future<String> defaultModelsDirectory(Workspace workspace) async {
+    if (workspace.deployment != DeploymentType.local) {
+      return '${workspace.location}/models (on workspace host)';
+    }
+    if (!kIsWeb && workspace.location.isNotEmpty) {
+      return p.join(workspace.location, 'models');
+    }
+    final appDir = await getApplicationSupportDirectory();
+    return p.join(appDir.path, 'models', workspace.id);
+  }
+
+  /// Checks available disk space in bytes on the local host (returns null if
+  /// unavailable on the current platform).
+  Future<int?> checkAvailableDiskBytes(String directoryPath) async {
+    if (kIsWeb) return null;
+    try {
+      if (Platform.isWindows) {
+        final drive = directoryPath.length >= 2 && directoryPath[1] == ':'
+            ? directoryPath.substring(0, 1).toUpperCase()
+            : 'C';
+        final result = await Process.run('powershell', [
+          '-NoProfile',
+          '-Command',
+          '(Get-PSDrive -Name $drive).Free',
+        ]);
+        if (result.exitCode == 0) {
+          return int.tryParse(result.stdout.toString().trim());
+        }
+      } else if (Platform.isLinux || Platform.isMacOS) {
+        final dir = Directory(directoryPath).existsSync()
+            ? directoryPath
+            : Directory.current.path;
+        final result = await Process.run('df', ['-k', dir]);
+        if (result.exitCode == 0) {
+          final lines = result.stdout.toString().trim().split('\n');
+          if (lines.length >= 2) {
+            final cols = lines[1].trim().split(RegExp(r'\s+'));
+            if (cols.length >= 4) {
+              final kb = int.tryParse(cols[3]);
+              if (kb != null) return kb * 1024;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  // ── 1. Hugging Face Hub API ───────────────────────────────────────────────
+
+  Future<List<RemoteRepoSummary>> searchHuggingFace(
+    String query, {
+    String? token,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    final res = await _dio.get<List<dynamic>>(
+      'https://huggingface.co/api/models',
+      queryParameters: {'search': q, 'limit': 12, 'sort': 'downloads'},
+      options: Options(
+        headers: {
+          if (token != null && token.trim().isNotEmpty)
+            'Authorization': 'Bearer ${token.trim()}',
+        },
+      ),
+    );
+    final list = res.data ?? const [];
+    return list.whereType<Map<String, dynamic>>().map((m) {
+      final id = m['id'] as String? ?? '';
+      return RemoteRepoSummary(
+        repoId: id,
+        author: m['author'] as String? ?? (id.contains('/') ? id.split('/').first : ''),
+        downloads: (m['downloads'] as num?)?.toInt() ?? 0,
+        likes: (m['likes'] as num?)?.toInt() ?? 0,
+        pipelineTag: m['pipeline_tag'] as String? ?? '',
+      );
+    }).toList(growable: false);
+  }
+
+  Future<List<RemoteModelArtifact>> listHuggingFaceFiles(
+    String repoId, {
+    String revision = 'main',
+    String? token,
+  }) async {
+    final cleanRepo = repoId.trim();
+    final cleanRev = revision.trim().isEmpty ? 'main' : revision.trim();
+    final res = await _dio.get<List<dynamic>>(
+      'https://huggingface.co/api/models/$cleanRepo/tree/$cleanRev',
+      queryParameters: {'recursive': true},
+      options: Options(
+        headers: {
+          if (token != null && token.trim().isNotEmpty)
+            'Authorization': 'Bearer ${token.trim()}',
+        },
+      ),
+    );
+    final items = res.data ?? const [];
+    final out = <RemoteModelArtifact>[];
+    for (final raw in items) {
+      if (raw is! Map<String, dynamic>) continue;
+      if (raw['type'] != 'file') continue;
+      final path = raw['path'] as String? ?? '';
+      if (path.isEmpty) continue;
+      final name = p.basename(path);
+      final format = ModelFormat.inferFromFilename(name);
+      final isWeightOrConfig =
+          format != ModelFormat.other ||
+          name.endsWith('.json') ||
+          name.endsWith('.model');
+      if (!isWeightOrConfig) continue;
+      final lfs = raw['lfs'] as Map<String, dynamic>?;
+      final size =
+          (lfs?['size'] as num?)?.toInt() ?? (raw['size'] as num?)?.toInt() ?? 0;
+      final sha = lfs?['oid'] as String? ?? '';
+      out.add(
+        RemoteModelArtifact(
+          name: name,
+          path: path,
+          downloadUrl:
+              'https://huggingface.co/$cleanRepo/resolve/$cleanRev/$path',
+          sizeBytes: size,
+          format: format,
+          quantization: _inferQuantization(name),
+          sha256: sha,
+        ),
+      );
+    }
+    // Sort weight files first, largest first
+    out.sort((a, b) {
+      final aW = a.format != ModelFormat.other ? 0 : 1;
+      final bW = b.format != ModelFormat.other ? 0 : 1;
+      if (aW != bW) return aW.compareTo(bW);
+      return b.sizeBytes.compareTo(a.sizeBytes);
+    });
+    return out;
+  }
+
+  // ── 2. GitHub Releases API (downloadable assets only, never runs scripts) ─
+
+  Future<List<RemoteModelArtifact>> listGitHubReleaseAssets(
+    String ownerRepo, {
+    String? token,
+  }) async {
+    final clean = ownerRepo
+        .trim()
+        .replaceFirst(RegExp(r'^https?://github\.com/'), '')
+        .replaceAll(RegExp(r'/$'), '');
+    final res = await _dio.get<List<dynamic>>(
+      'https://api.github.com/repos/$clean/releases',
+      queryParameters: {'per_page': 5},
+      options: Options(
+        headers: {
+          'Accept': 'application/vnd.github+json',
+          if (token != null && token.trim().isNotEmpty)
+            'Authorization': 'Bearer ${token.trim()}',
+        },
+      ),
+    );
+    final releases = res.data ?? const [];
+    final out = <RemoteModelArtifact>[];
+    for (final rel in releases) {
+      if (rel is! Map<String, dynamic>) continue;
+      final assets = rel['assets'] as List<dynamic>? ?? const [];
+      for (final a in assets) {
+        if (a is! Map<String, dynamic>) continue;
+        final name = a['name'] as String? ?? '';
+        final url = a['browser_download_url'] as String? ?? '';
+        if (name.isEmpty || url.isEmpty) continue;
+        // Never allow executable scripts as model artifacts.
+        final lower = name.toLowerCase();
+        if (lower.endsWith('.sh') ||
+            lower.endsWith('.bat') ||
+            lower.endsWith('.ps1') ||
+            lower.endsWith('.exe')) {
+          continue;
+        }
+        out.add(
+          RemoteModelArtifact(
+            name: name,
+            path: name,
+            downloadUrl: url,
+            sizeBytes: (a['size'] as num?)?.toInt() ?? 0,
+            format: ModelFormat.inferFromFilename(name),
+            quantization: _inferQuantization(name),
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  // ── 3. Ollama API (list & pull with real streaming progress) ──────────────
+
+  Future<List<String>> listOllamaModels(String endpointUrl) async {
+    final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
+    final res = await _dio.get<Map<String, dynamic>>('$base/api/tags');
+    final models = res.data?['models'] as List<dynamic>? ?? const [];
+    return models
+        .whereType<Map<String, dynamic>>()
+        .map((m) => m['name'] as String? ?? '')
+        .where((n) => n.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  Future<void> pullOllamaModel({
+    required Workspace workspace,
+    required String endpointUrl,
+    required String modelIdentifier,
+    required String taskId,
+    required void Function(ModelDownloadTask Function(ModelDownloadTask) update)
+        onUpdate,
+  }) async {
+    final cancel = CancelToken();
+    _cancelTokens[taskId] = cancel;
+    final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
+    final startedAt = DateTime.now();
+
+    try {
+      onUpdate(
+        (t) => t.copyWith(
+          status: DownloadStatus.downloading,
+          statusDetail: 'Connecting to Ollama at $base…',
+        ),
+      );
+      final response = await _dio.post<ResponseBody>(
+        '$base/api/pull',
+        data: {'name': modelIdentifier.trim(), 'stream': true},
+        cancelToken: cancel,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(hours: 6),
+        ),
+      );
+
+      final stream = response.data?.stream;
+      if (stream == null) {
+        throw Exception('Ollama returned an empty response stream.');
+      }
+
+      var buffer = '';
+      await for (final chunk in stream) {
+        buffer += utf8.decode(chunk, allowMalformed: true);
+        final lines = buffer.split('\n');
+        buffer = lines.removeLast();
+        for (final line in lines) {
+          final trimmed = line.trim();
+          if (trimmed.isEmpty) continue;
+          final map = jsonDecode(trimmed) as Map<String, dynamic>;
+          if (map['error'] != null) {
+            throw Exception(map['error'].toString());
+          }
+          final status = map['status'] as String? ?? 'Pulling…';
+          final total = (map['total'] as num?)?.toInt() ?? 0;
+          final completed = (map['completed'] as num?)?.toInt() ?? 0;
+          final elapsedSec =
+              DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
+          final speed = elapsedSec > 0.2 ? completed / elapsedSec : 0.0;
+          final eta = speed > 10 && total > completed
+              ? ((total - completed) / speed).round()
+              : null;
+
+          onUpdate(
+            (t) => t.copyWith(
+              totalBytes: total > 0 ? total : t.totalBytes,
+              downloadedBytes: completed > 0 ? completed : t.downloadedBytes,
+              speedBytesPerSec: speed,
+              etaSeconds: () => eta,
+              status: status == 'success'
+                  ? DownloadStatus.completed
+                  : DownloadStatus.downloading,
+              statusDetail: status,
+            ),
+          );
+        }
+      }
+      onUpdate(
+        (t) => t.copyWith(
+          status: DownloadStatus.completed,
+          statusDetail: 'Pulled into Ollama',
+        ),
+      );
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        onUpdate(
+          (t) => t.copyWith(
+            status: DownloadStatus.cancelled,
+            statusDetail: 'Cancelled',
+          ),
+        );
+      } else {
+        onUpdate(
+          (t) => t.copyWith(
+            status: DownloadStatus.failed,
+            errorMessage: () =>
+                'Ollama pull failed at $base: ${e.message ?? e.type.name}',
+          ),
+        );
+      }
+    } catch (e) {
+      onUpdate(
+        (t) => t.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: () => '$e',
+        ),
+      );
+    } finally {
+      _cancelTokens.remove(taskId);
+    }
+  }
+
+  // ── 4. Direct / Hugging Face / GitHub Artifact Download ───────────────────
+
+  Future<String?> downloadArtifact({
+    required Workspace workspace,
+    required ModelDownloadTask task,
+    String? authToken,
+    required void Function(ModelDownloadTask Function(ModelDownloadTask) update)
+        onUpdate,
+  }) async {
+    // Host guard: NEVER download a self-hosted workspace's model onto the client.
+    if (workspace.deployment != DeploymentType.local) {
+      return _dispatchRemoteHostDownload(
+        workspace: workspace,
+        task: task,
+        onUpdate: onUpdate,
+      );
+    }
+    if (kIsWeb) {
+      onUpdate(
+        (t) => t.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: () =>
+              'Direct local disk downloads are not supported in browser builds. Use a native desktop app or self-hosted workspace.',
+        ),
+      );
+      return null;
+    }
+
+    final cancel = CancelToken();
+    _cancelTokens[task.id] = cancel;
+
+    try {
+      onUpdate(
+        (t) => t.copyWith(
+          status: DownloadStatus.checkingSpace,
+          statusDetail: 'Checking available disk space…',
+        ),
+      );
+
+      final dir = Directory(task.targetDirectory);
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+
+      final fileName = _safeFileName(
+        task.variant.isNotEmpty
+            ? task.variant
+            : Uri.tryParse(task.downloadUrl)?.pathSegments.lastOrNull ??
+                  '${task.modelName}.bin',
+      );
+      final targetPath = p.join(dir.path, fileName);
+      final partFile = File('$targetPath.part');
+      final existingBytes = partFile.existsSync() ? partFile.lengthSync() : 0;
+
+      // Disk space check when totalBytes is known.
+      final freeBytes = await checkAvailableDiskBytes(dir.path);
+      if (freeBytes != null &&
+          task.totalBytes > 0 &&
+          freeBytes < (task.totalBytes - existingBytes) + 64 * 1024 * 1024) {
+        onUpdate(
+          (t) => t.copyWith(
+            status: DownloadStatus.failed,
+            errorMessage: () =>
+                'Insufficient disk space on ${dir.path}. Need ${_fmtBytes(task.totalBytes)}, available ${_fmtBytes(freeBytes)}.',
+          ),
+        );
+        return null;
+      }
+
+      onUpdate(
+        (t) => t.copyWith(
+          targetFilePath: targetPath,
+          downloadedBytes: existingBytes,
+          status: DownloadStatus.downloading,
+          statusDetail: existingBytes > 0 ? 'Resuming download…' : 'Downloading…',
+        ),
+      );
+
+      final headers = <String, dynamic>{
+        if (authToken != null && authToken.trim().isNotEmpty)
+          'Authorization': 'Bearer ${authToken.trim()}',
+        if (existingBytes > 0) 'Range': 'bytes=$existingBytes-',
+      };
+
+      final response = await _dio.get<ResponseBody>(
+        task.downloadUrl,
+        cancelToken: cancel,
+        options: Options(
+          headers: headers,
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(hours: 6),
+          validateStatus: (code) => code == 200 || code == 206,
+        ),
+      );
+
+      final isResumed = response.statusCode == 206 && existingBytes > 0;
+      final contentLen =
+          int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
+      final totalBytes = isResumed
+          ? existingBytes + contentLen
+          : (contentLen > 0 ? contentLen : task.totalBytes);
+      final acceptsRanges =
+          response.headers.value('accept-ranges')?.toLowerCase() == 'bytes';
+
+      final sink = partFile.openWrite(
+        mode: isResumed ? FileMode.append : FileMode.write,
+      );
+      var received = isResumed ? existingBytes : 0;
+      final startedAt = DateTime.now();
+      var lastEmit = DateTime.now();
+
+      try {
+        final stream = response.data?.stream;
+        if (stream == null) throw Exception('Empty download stream.');
+        await for (final chunk in stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          final now = DateTime.now();
+          if (now.difference(lastEmit).inMilliseconds >= 180) {
+            lastEmit = now;
+            final elapsed =
+                now.difference(startedAt).inMilliseconds / 1000.0;
+            final sessionBytes = received - (isResumed ? existingBytes : 0);
+            final speed = elapsed > 0.1 ? sessionBytes / elapsed : 0.0;
+            final eta = speed > 10 && totalBytes > received
+                ? ((totalBytes - received) / speed).round()
+                : null;
+            onUpdate(
+              (t) => t.copyWith(
+                totalBytes: totalBytes,
+                downloadedBytes: received,
+                speedBytesPerSec: speed,
+                etaSeconds: () => eta,
+                canResume: acceptsRanges || isResumed,
+                statusDetail: 'Downloading…',
+              ),
+            );
+          }
+        }
+      } finally {
+        await sink.flush();
+        await sink.close();
+      }
+
+      // Optional SHA-256 verification when checksum is known.
+      var verified = false;
+      if (task.expectedSha256.trim().isNotEmpty) {
+        onUpdate(
+          (t) => t.copyWith(
+            status: DownloadStatus.verifying,
+            statusDetail: 'Verifying SHA-256 integrity…',
+          ),
+        );
+        final digest = await sha256.bind(partFile.openRead()).first;
+        final actual = digest.toString().toLowerCase();
+        final expected = task.expectedSha256.trim().toLowerCase();
+        if (actual != expected) {
+          onUpdate(
+            (t) => t.copyWith(
+              status: DownloadStatus.failed,
+              errorMessage: () =>
+                  'Checksum mismatch: expected ${expected.substring(0, 12)}…, got ${actual.substring(0, 12)}…',
+            ),
+          );
+          return null;
+        }
+        verified = true;
+      }
+
+      final finalFile = File(targetPath);
+      if (finalFile.existsSync()) finalFile.deleteSync();
+      await partFile.rename(targetPath);
+
+      onUpdate(
+        (t) => t.copyWith(
+          targetFilePath: targetPath,
+          totalBytes: totalBytes > 0 ? totalBytes : received,
+          downloadedBytes: received,
+          verifiedChecksum: verified,
+          status: DownloadStatus.completed,
+          statusDetail: verified ? 'Verified & Ready' : 'Downloaded',
+        ),
+      );
+      return targetPath;
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        onUpdate(
+          (t) => t.copyWith(
+            status: DownloadStatus.cancelled,
+            statusDetail: 'Cancelled (partial file kept for resume)',
+            canResume: true,
+          ),
+        );
+      } else {
+        onUpdate(
+          (t) => t.copyWith(
+            status: DownloadStatus.failed,
+            errorMessage: () => e.message ?? 'Download failed (${e.type.name})',
+            canResume: true,
+          ),
+        );
+      }
+      return null;
+    } catch (e) {
+      onUpdate(
+        (t) => t.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: () => '$e',
+        ),
+      );
+      return null;
+    } finally {
+      _cancelTokens.remove(task.id);
+    }
+  }
+
+  Future<String?> _dispatchRemoteHostDownload({
+    required Workspace workspace,
+    required ModelDownloadTask task,
+    required void Function(ModelDownloadTask Function(ModelDownloadTask) update)
+        onUpdate,
+  }) async {
+    onUpdate(
+      (t) => t.copyWith(
+        status: DownloadStatus.downloading,
+        statusDetail:
+            'Requesting download on self-hosted workspace host (${workspace.location})…',
+      ),
+    );
+    try {
+      final base = workspace.location.trim().replaceAll(RegExp(r'/$'), '');
+      final res = await _dio.post<Map<String, dynamic>>(
+        '$base/api/v1/workspaces/${Uri.encodeComponent(workspace.id)}/models/download',
+        data: {
+          'source': task.source.wireName,
+          'repoId': task.repoId,
+          'downloadUrl': task.downloadUrl,
+          'modelName': task.modelName,
+          'variant': task.variant,
+          'format': task.format.wireName,
+          'expectedSha256': task.expectedSha256,
+        },
+      );
+      final hostPath = res.data?['hostPath'] as String? ?? '';
+      onUpdate(
+        (t) => t.copyWith(
+          targetFilePath: hostPath,
+          status: DownloadStatus.completed,
+          statusDetail: 'Downloaded on workspace server',
+        ),
+      );
+      return hostPath;
+    } catch (e) {
+      onUpdate(
+        (t) => t.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: () =>
+              'Self-hosted workspace server (${workspace.location}) could not execute host-side model download. '
+              'Client-side fallback is blocked by design so models stay on the workspace host. ($e)',
+        ),
+      );
+      return null;
+    }
+  }
+
+  void cancelDownload(String taskId) {
+    _cancelTokens[taskId]?.cancel('User cancelled');
+  }
+
+  static String _inferQuantization(String filename) {
+    final m = RegExp(
+      r'(Q\d_[A-Z0-9_]+|FP16|BF16|INT4|INT8|F16|F32)',
+      caseSensitive: false,
+    ).firstMatch(filename);
+    return m?.group(0)?.toUpperCase() ?? '';
+  }
+
+  static String _safeFileName(String raw) =>
+      raw.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
+
+  static String _fmtBytes(int bytes) {
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}

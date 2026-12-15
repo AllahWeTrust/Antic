@@ -1,0 +1,1076 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../application/agent/studio_controller.dart';
+import '../../../core/theme/antic_colors.dart';
+import '../../../core/theme/antic_theme.dart';
+import '../../../domain/agent/agent.dart';
+import '../../../domain/agent/agent_types.dart';
+import '../layouts/hierarchy_layouts.dart';
+import 'agent_node_widget.dart';
+import 'contextual_action_menu.dart';
+
+class _ProjectedPoint {
+  const _ProjectedPoint({
+    required this.screen,
+    required this.depth,
+    required this.scale,
+  });
+
+  final Offset screen;
+  final double depth;
+  final double scale;
+}
+
+/// Centerpiece interactive hierarchy canvas supporting Radial, Tree, and
+/// 3D Force-Directed Graph views with pan, zoom, 3D orbit rotation, persistent
+/// node dragging, viewport culling, and contextual action menu.
+class HierarchyCanvas extends StatefulWidget {
+  const HierarchyCanvas({
+    super.key,
+    required this.agents,
+    required this.relationships,
+    required this.viewMode,
+    required this.treeOrientation,
+    required this.selectedAgentId,
+    required this.connectingFromId,
+    required this.collapsedIds,
+    required this.savedPositions,
+    required this.thinkingAgentIds,
+    required this.activeDelegations,
+    required this.onSelectAgent,
+    required this.onOpenAgent,
+    required this.onToggleCollapse,
+    required this.onNodeMoved,
+    required this.onCompleteConnection,
+    required this.onCancelConnection,
+    required this.onContextualAction,
+    required this.onToggleTreeOrientation,
+    this.initialZoom = 0.92,
+    this.initialPan = Offset.zero,
+    this.onCameraChanged,
+    this.inspectorPopoverBuilder,
+  });
+
+  final List<AgentEntity> agents;
+  final List<AgentRelationship> relationships;
+  final HierarchyViewMode viewMode;
+  final TreeOrientation treeOrientation;
+  final String? selectedAgentId;
+  final String? connectingFromId;
+  final Set<String> collapsedIds;
+  final Map<String, (double, double)> savedPositions;
+  final Set<String> thinkingAgentIds;
+  final List<ActiveDelegation> activeDelegations;
+  final ValueChanged<String?> onSelectAgent;
+  final ValueChanged<AgentEntity> onOpenAgent;
+  final ValueChanged<String> onToggleCollapse;
+  final void Function(String agentId, double x, double y) onNodeMoved;
+  final void Function(String sourceId, String targetId) onCompleteConnection;
+  final VoidCallback onCancelConnection;
+  final void Function(AgentEntity agent, ContextualAgentAction action)
+  onContextualAction;
+  final VoidCallback onToggleTreeOrientation;
+  final double initialZoom;
+  final Offset initialPan;
+  final void Function(double zoom, Offset pan)? onCameraChanged;
+
+  /// Optional builder for a floating inspector popover anchored near the
+  /// selected node when Configure is clicked.
+  final Widget Function(AgentEntity agent, Offset nodeScreenPos, Size canvasSize)?
+  inspectorPopoverBuilder;
+
+  @override
+  State<HierarchyCanvas> createState() => _HierarchyCanvasState();
+}
+
+class _HierarchyCanvasState extends State<HierarchyCanvas>
+    with TickerProviderStateMixin {
+  late Offset _pan = widget.initialPan;
+  late double _zoom = widget.initialZoom;
+  final Map<String, Offset> _dragOverrides = {};
+  late final AnimationController _pulseCtrl;
+  AnimationController? _cinematicCtrl;
+
+  // 3D Graph camera angles (radians)
+  double _yaw = 0.36;
+  double _pitch = -0.24;
+  bool _orbitMode = true;
+
+  static const double _minZoom = 0.35;
+  static const double _maxZoom = 2.2;
+  static const double _cameraDist = 1100.0;
+
+  bool get _is3dGraph => widget.viewMode == HierarchyViewMode.graph;
+  bool get _hasLiveActivity =>
+      widget.activeDelegations.isNotEmpty || widget.thinkingAgentIds.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    if (_hasLiveActivity) _pulseCtrl.repeat();
+  }
+
+  @override
+  void dispose() {
+    _cinematicCtrl?.dispose();
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  /// Smooth cinematic camera zoom toward a node before opening its dedicated
+  /// Agent Workspace (skipped immediately if reduced motion is preferred).
+  Future<void> _openWithCinematicZoom(
+    AgentEntity agent,
+    Offset nodeScreenPos,
+    Size canvasSize,
+  ) async {
+    widget.onCameraChanged?.call(_zoom, _pan);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    if (reducedMotion) {
+      widget.onOpenAgent(agent);
+      return;
+    }
+    final origZoom = _zoom;
+    final origPan = _pan;
+    final targetZoom = (origZoom * 1.45).clamp(_minZoom, _maxZoom);
+    final center = Offset(canvasSize.width / 2, canvasSize.height / 2);
+    final deltaToCenter = center - nodeScreenPos;
+    final targetPan = origPan + deltaToCenter * 0.45;
+
+    _cinematicCtrl?.dispose();
+    final ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+    );
+    _cinematicCtrl = ctrl;
+    final curve = CurvedAnimation(parent: ctrl, curve: Curves.easeOutCubic);
+    ctrl.addListener(() {
+      if (!mounted) return;
+      setState(() {
+        _zoom = origZoom + (targetZoom - origZoom) * curve.value;
+        _pan = Offset.lerp(origPan, targetPan, curve.value)!;
+      });
+    });
+    await ctrl.forward();
+    if (!mounted) return;
+    // Restore original camera coordinates right as we push so returning from
+    // Dedicated Agent Workspace lands cleanly on the saved view.
+    setState(() {
+      _zoom = origZoom;
+      _pan = origPan;
+    });
+    widget.onOpenAgent(agent);
+  }
+
+  @override
+  void didUpdateWidget(HierarchyCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.viewMode != widget.viewMode ||
+        oldWidget.treeOrientation != widget.treeOrientation) {
+      _dragOverrides.clear();
+    }
+    if (_hasLiveActivity && !_pulseCtrl.isAnimating) {
+      _pulseCtrl.repeat();
+    } else if (!_hasLiveActivity && _pulseCtrl.isAnimating) {
+      _pulseCtrl.stop();
+    }
+  }
+
+  double _zForAgent(AgentEntity a) {
+    if (a.type == AgentType.rootOrchestrator) return 0;
+    final h = a.id.hashCode;
+    final sign = h.isEven ? 1.0 : -1.0;
+    final frac = (h.abs() % 100) / 100.0;
+    return a.type == AgentType.orchestrator
+        ? sign * (45.0 + frac * 75.0)
+        : sign * (95.0 + frac * 115.0);
+  }
+
+  _ProjectedPoint _project(
+    Offset worldXY,
+    double worldZ,
+    Offset center,
+  ) {
+    if (!_is3dGraph) {
+      return _ProjectedPoint(
+        screen: center + _pan + worldXY * _zoom,
+        depth: 0,
+        scale: _zoom,
+      );
+    }
+
+    // Rotate around Y (yaw) then X (pitch) with inverted Z-axis movement.
+    final cosY = math.cos(_yaw);
+    final sinY = math.sin(_yaw);
+    final x1 = worldXY.dx * cosY - worldZ * sinY;
+    final z1 = worldXY.dx * sinY + worldZ * cosY;
+
+    final cosX = math.cos(_pitch);
+    final sinX = math.sin(_pitch);
+    final y2 = worldXY.dy * cosX + z1 * sinX;
+    final z2 = -worldXY.dy * sinX + z1 * cosX;
+
+    final persp = (_cameraDist / (_cameraDist + z2)).clamp(0.55, 1.55);
+    return _ProjectedPoint(
+      screen: center + _pan + Offset(x1, y2) * (_zoom * persp),
+      depth: -z2,
+      scale: _zoom * persp,
+    );
+  }
+
+  /// Maps a 2D screen drag delta back into world (x, y) coordinates.
+  Offset _screenDeltaToWorld(Offset delta, double depthScale) {
+    final s = math.max(0.25, depthScale);
+    if (!_is3dGraph) return delta / s;
+    final cosY = math.cos(_yaw);
+    final cosX = math.cos(_pitch);
+    final dx = delta.dx / (s * (cosY.abs() < 0.25 ? (cosY < 0 ? -0.25 : 0.25) : cosY));
+    final dy = delta.dy / (s * (cosX.abs() < 0.25 ? (cosX < 0 ? -0.25 : 0.25) : cosX));
+    return Offset(dx, dy);
+  }
+
+  void _setZoom(double next, {Offset? focal, Size? size}) {
+    final clamped = next.clamp(_minZoom, _maxZoom);
+    if (focal != null && size != null) {
+      final center = Offset(size.width / 2, size.height / 2);
+      final worldBefore = (focal - center - _pan) / _zoom;
+      setState(() {
+        _zoom = clamped;
+        _pan = focal - center - worldBefore * _zoom;
+      });
+    } else {
+      setState(() => _zoom = clamped);
+    }
+  }
+
+  void _fitToView(Map<String, Offset> positions, Size size) {
+    if (positions.isEmpty || size.isEmpty) {
+      setState(() {
+        _pan = Offset.zero;
+        _zoom = 0.92;
+        _yaw = 0.36;
+        _pitch = -0.24;
+      });
+      return;
+    }
+    var minX = double.infinity;
+    var maxX = double.negativeInfinity;
+    var minY = double.infinity;
+    var maxY = double.negativeInfinity;
+    for (final p in positions.values) {
+      if (p.dx < minX) minX = p.dx;
+      if (p.dx > maxX) maxX = p.dx;
+      if (p.dy < minY) minY = p.dy;
+      if (p.dy > maxY) maxY = p.dy;
+    }
+    const pad = 160.0;
+    final spanW = math.max(240.0, (maxX - minX) + pad * 2);
+    final spanH = math.max(200.0, (maxY - minY) + pad * 2);
+    final fitZoom = math
+        .min(size.width / spanW, size.height / spanH)
+        .clamp(_minZoom, 1.15);
+    final mid = Offset((minX + maxX) / 2, (minY + maxY) / 2);
+    setState(() {
+      _zoom = fitZoom;
+      _pan = -mid * fitZoom;
+      if (_is3dGraph) {
+        _yaw = 0.36;
+        _pitch = -0.24;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final layout = switch (widget.viewMode) {
+      HierarchyViewMode.radial => computeRadialLayout(
+        widget.agents,
+        widget.collapsedIds,
+      ),
+      HierarchyViewMode.tree => computeTreeLayout(
+        widget.agents,
+        widget.collapsedIds,
+        widget.treeOrientation,
+      ),
+      HierarchyViewMode.graph => computeGraphLayout(
+        widget.agents,
+        widget.relationships,
+        widget.collapsedIds,
+      ),
+    };
+
+    final positions = <String, Offset>{
+      for (final entry in layout.positions.entries)
+        entry.key: _dragOverrides[entry.key] ??
+            (widget.savedPositions[entry.key] != null
+                ? Offset(
+                    widget.savedPositions[entry.key]!.$1,
+                    widget.savedPositions[entry.key]!.$2,
+                  )
+                : entry.value),
+    };
+
+    final childCounts = <String, int>{};
+    for (final a in widget.agents) {
+      if (a.parentId != null) {
+        childCounts[a.parentId!] = (childCounts[a.parentId!] ?? 0) + 1;
+      }
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        final center = Offset(size.width / 2, size.height / 2);
+
+        final projected = <String, _ProjectedPoint>{};
+        for (final a in widget.agents) {
+          final w = positions[a.id];
+          if (w == null) continue;
+          projected[a.id] = _project(w, _zForAgent(a), center);
+        }
+
+        // Painter's algorithm: sort back-to-front by projected depth in 3D Graph.
+        final orderedAgents = widget.agents
+            .where((a) => projected.containsKey(a.id))
+            .toList()
+          ..sort(
+            (a, b) => projected[a.id]!.depth.compareTo(projected[b.id]!.depth),
+          );
+
+        // Bounding box of all visible nodes (used for both Radial rings & 3D Graph grid).
+        var minX = double.infinity;
+        var maxX = double.negativeInfinity;
+        var minY = double.infinity;
+        var maxY = double.negativeInfinity;
+        var minZ = double.infinity;
+        var maxZ = double.negativeInfinity;
+
+        for (final a in orderedAgents) {
+          final pos = positions[a.id];
+          if (pos == null) continue;
+          final z = _zForAgent(a);
+          if (pos.dx < minX) minX = pos.dx;
+          if (pos.dx > maxX) maxX = pos.dx;
+          if (pos.dy < minY) minY = pos.dy;
+          if (pos.dy > maxY) maxY = pos.dy;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+
+        final hasNodes = minX.isFinite;
+        final gridCenterXY = hasNodes
+            ? Offset((minX + maxX) / 2, (minY + maxY) / 2)
+            : Offset.zero;
+        final gridCenterZ = hasNodes ? (minZ + maxZ) / 2 : 0.0;
+        // Grid spans 3x width x 3x depth = 9x the nodes' occupied area.
+        final contentSpanX = hasNodes ? math.max(180.0, (maxX - minX) + 120.0) : 220.0;
+        final contentSpanZ = hasNodes ? math.max(180.0, (maxZ - minZ) + 120.0) : 220.0;
+        final gridFloorY = hasNodes ? maxY + 95.0 : 180.0;
+
+        // Radial concentric circles always follow the center of everything.
+        final radialOriginXY = gridCenterXY;
+
+        final selectedAgent = widget.selectedAgentId == null
+            ? null
+            : orderedAgents
+                  .where((a) => a.id == widget.selectedAgentId)
+                  .firstOrNull;
+
+        return ClipRect(
+          child: Stack(
+            children: [
+              // Interactive canvas layer (pan, zoom, orbit, nodes).
+              // Overlays (inspector popover, menus, controls) live outside
+              // this Listener so scrolling inside them never zooms the canvas.
+              Positioned.fill(
+                child: Listener(
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent) {
+                      final factor = event.scrollDelta.dy > 0 ? 0.9 : 1.11;
+                      _setZoom(
+                        _zoom * factor,
+                        focal: event.localPosition,
+                        size: size,
+                      );
+                    }
+                  },
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (widget.connectingFromId != null) {
+                        widget.onCancelConnection();
+                      } else {
+                        widget.onSelectAgent(null);
+                      }
+                    },
+                    onPanUpdate: (d) {
+                      setState(() {
+                        if (_is3dGraph && _orbitMode) {
+                          _yaw -= d.delta.dx * 0.0075;
+                          _pitch = (_pitch - d.delta.dy * 0.0065).clamp(
+                            -1.15,
+                            1.15,
+                          );
+                        } else {
+                          _pan += d.delta;
+                        }
+                      });
+                    },
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: AnimatedBuilder(
+                            animation: _pulseCtrl,
+                            builder: (context, _) => CustomPaint(
+                              painter: _CanvasEdgesPainter(
+                                agents: widget.agents,
+                                relationships: widget.relationships,
+                                activeDelegations: widget.activeDelegations,
+                                pulseProgress: _pulseCtrl.value,
+                                projected: projected,
+                                viewMode: widget.viewMode,
+                                treeOrientation: widget.treeOrientation,
+                                selectedAgentId: widget.selectedAgentId,
+                                center: center,
+                                pan: _pan,
+                                zoom: _zoom,
+                                yaw: _yaw,
+                                pitch: _pitch,
+                                radialOriginXY: radialOriginXY,
+                                gridCenterXY: gridCenterXY,
+                                gridCenterZ: gridCenterZ,
+                                gridFloorY: gridFloorY,
+                                contentSpanX: contentSpanX,
+                                contentSpanZ: contentSpanZ,
+                                project3d: (w, z) => _project(w, z, center),
+                              ),
+                            ),
+                          ),
+                        ),
+
+                        for (final agent in orderedAgents)
+                          Builder(
+                            builder: (context) {
+                              final p = projected[agent.id]!;
+                              final nodeSize = AgentNodeWidget.sizeFor(
+                                agent,
+                                widget.viewMode,
+                              );
+                              final scaledW = nodeSize.width * p.scale;
+                              final scaledH = nodeSize.height * p.scale;
+
+                              if (p.screen.dx + scaledW < -40 ||
+                                  p.screen.dx - scaledW > size.width + 40 ||
+                                  p.screen.dy + scaledH < -40 ||
+                                  p.screen.dy - scaledH > size.height + 40) {
+                                return const SizedBox.shrink();
+                              }
+
+                              final depthOpacity = _is3dGraph
+                                  ? (0.68 + ((p.depth + 260) / 520) * 0.32)
+                                      .clamp(0.56, 1.0)
+                                  : 1.0;
+
+                              return Positioned(
+                                left: p.screen.dx - scaledW / 2,
+                                top: p.screen.dy - scaledH / 2,
+                                child: Opacity(
+                                  opacity: agent.id == widget.selectedAgentId
+                                      ? 1.0
+                                      : depthOpacity,
+                                  child: Transform.scale(
+                                    scale: p.scale,
+                                    alignment: Alignment.topLeft,
+                                    child: AgentNodeWidget(
+                                      agent: agent,
+                                      viewMode: widget.viewMode,
+                                      selected:
+                                          agent.id == widget.selectedAgentId,
+                                      isThinking: widget.thinkingAgentIds
+                                          .contains(agent.id),
+                                      isConnectSource:
+                                          agent.id == widget.connectingFromId,
+                                      isConnectingMode:
+                                          widget.connectingFromId != null,
+                                      hasChildren:
+                                          (childCounts[agent.id] ?? 0) > 0,
+                                      isCollapsed: widget.collapsedIds.contains(
+                                        agent.id,
+                                      ),
+                                      hiddenCount:
+                                          layout.hiddenChildCounts[agent.id] ??
+                                          0,
+                                      onTap: () {
+                                        if (widget.connectingFromId != null) {
+                                          if (widget.connectingFromId !=
+                                              agent.id) {
+                                            widget.onCompleteConnection(
+                                              widget.connectingFromId!,
+                                              agent.id,
+                                            );
+                                          } else {
+                                            widget.onCancelConnection();
+                                          }
+                                        } else {
+                                          widget.onSelectAgent(agent.id);
+                                        }
+                                      },
+                                      onDoubleTap: () =>
+                                          _openWithCinematicZoom(
+                                            agent,
+                                            p.screen,
+                                            size,
+                                          ),
+                                      onToggleCollapse: () =>
+                                          widget.onToggleCollapse(agent.id),
+                                      onDragUpdate: (screenDelta) {
+                                        final worldDelta = _screenDeltaToWorld(
+                                          screenDelta,
+                                          p.scale,
+                                        );
+                                        setState(() {
+                                          _dragOverrides[agent.id] =
+                                              (positions[agent.id] ??
+                                                  Offset.zero) +
+                                              worldDelta;
+                                        });
+                                      },
+                                      onDragEnd: () {
+                                        final finalPos =
+                                            _dragOverrides[agent.id];
+                                        if (finalPos != null) {
+                                          widget.onNodeMoved(
+                                            agent.id,
+                                            finalPos.dx,
+                                            finalPos.dy,
+                                          );
+                                          setState(
+                                            () =>
+                                                _dragOverrides.remove(agent.id),
+                                          );
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              if (selectedAgent != null && widget.connectingFromId == null)
+                Builder(
+                  builder: (context) {
+                    final p = projected[selectedAgent.id]!;
+                    final nodeH =
+                        AgentNodeWidget.sizeFor(
+                          selectedAgent,
+                          widget.viewMode,
+                        ).height *
+                        p.scale;
+                    return ContextualActionMenu(
+                      anchor: Offset(p.screen.dx, p.screen.dy - nodeH / 2),
+                      canvasSize: size,
+                      canAddSibling: selectedAgent.parentId != null,
+                      onAction: (action) {
+                        if (action == ContextualAgentAction.open) {
+                          _openWithCinematicZoom(selectedAgent, p.screen, size);
+                        } else {
+                          widget.onContextualAction(selectedAgent, action);
+                        }
+                      },
+                    );
+                  },
+                ),
+
+              if (selectedAgent != null &&
+                  widget.inspectorPopoverBuilder != null)
+                widget.inspectorPopoverBuilder!(
+                  selectedAgent,
+                  projected[selectedAgent.id]!.screen,
+                  size,
+                ),
+
+                  if (widget.connectingFromId != null)
+                    Positioned(
+                      top: 12,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AnticColors.obsidian.withValues(alpha: 0.95),
+                            borderRadius: BorderRadius.circular(
+                              AnticRadii.pill,
+                            ),
+                            border: Border.all(color: AnticColors.patinaBright),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.link_rounded,
+                                size: 16,
+                                color: AnticColors.patinaBright,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Click another agent to create a relationship',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: AnticColors.marble,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              InkWell(
+                                onTap: widget.onCancelConnection,
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: AnticColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: _CanvasZoomControls(
+                      zoom: _zoom,
+                      showTreeOrientation:
+                          widget.viewMode == HierarchyViewMode.tree,
+                      treeOrientation: widget.treeOrientation,
+                      show3dToggle: _is3dGraph,
+                      orbitMode: _orbitMode,
+                      onToggleOrbit: () =>
+                          setState(() => _orbitMode = !_orbitMode),
+                      onZoomOut: () => _setZoom(_zoom * 0.85),
+                      onZoomIn: () => _setZoom(_zoom * 1.18),
+                      onFit: () => _fitToView(positions, size),
+                      onToggleTreeOrientation: widget.onToggleTreeOrientation,
+                    ),
+                  ),
+
+                  Positioned(
+                    left: 14,
+                    bottom: 12,
+                    child: _CanvasPill(
+                      icon: switch (widget.viewMode) {
+                        HierarchyViewMode.radial => Icons.track_changes_rounded,
+                        HierarchyViewMode.tree => Icons.account_tree_outlined,
+                        HierarchyViewMode.graph => Icons.threed_rotation_rounded,
+                      },
+                      label: _is3dGraph
+                          ? '3D Graph View'
+                          : '${widget.viewMode.label} View',
+                    ),
+                  ),
+              Positioned(
+                right: 54,
+                bottom: 12,
+                child: _CanvasPill(
+                  icon: Icons.hub_outlined,
+                  label:
+                      '${widget.agents.length} Agents  ·  '
+                      '${widget.relationships.length} Links',
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CanvasZoomControls extends StatelessWidget {
+  const _CanvasZoomControls({
+    required this.zoom,
+    required this.showTreeOrientation,
+    required this.treeOrientation,
+    required this.show3dToggle,
+    required this.orbitMode,
+    required this.onToggleOrbit,
+    required this.onZoomOut,
+    required this.onZoomIn,
+    required this.onFit,
+    required this.onToggleTreeOrientation,
+  });
+
+  final double zoom;
+  final bool showTreeOrientation;
+  final TreeOrientation treeOrientation;
+  final bool show3dToggle;
+  final bool orbitMode;
+  final VoidCallback onToggleOrbit;
+  final VoidCallback onZoomOut;
+  final VoidCallback onZoomIn;
+  final VoidCallback onFit;
+  final VoidCallback onToggleTreeOrientation;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      decoration: BoxDecoration(
+        color: AnticColors.obsidian.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(AnticRadii.control),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (show3dToggle) ...[
+            Tooltip(
+              message: orbitMode
+                  ? '3D Orbit active (click for Pan)'
+                  : 'Pan active (click for 3D Orbit)',
+              child: InkWell(
+                key: const ValueKey('graph-orbit-toggle'),
+                onTap: onToggleOrbit,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(
+                    orbitMode
+                        ? Icons.threed_rotation_rounded
+                        : Icons.pan_tool_outlined,
+                    size: 16,
+                    color: AnticColors.gold,
+                  ),
+                ),
+              ),
+            ),
+            const VerticalDivider(width: 8, indent: 6, endIndent: 6),
+          ],
+          if (showTreeOrientation) ...[
+            Tooltip(
+              message: treeOrientation == TreeOrientation.vertical
+                  ? 'Switch to horizontal tree'
+                  : 'Switch to vertical tree',
+              child: InkWell(
+                key: const ValueKey('tree-orientation-toggle'),
+                onTap: onToggleTreeOrientation,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(
+                    treeOrientation == TreeOrientation.vertical
+                        ? Icons.swap_horiz_rounded
+                        : Icons.swap_vert_rounded,
+                    size: 16,
+                    color: AnticColors.gold,
+                  ),
+                ),
+              ),
+            ),
+            const VerticalDivider(width: 8, indent: 6, endIndent: 6),
+          ],
+          InkWell(
+            key: const ValueKey('canvas-zoom-out'),
+            onTap: onZoomOut,
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Icon(
+                Icons.remove_rounded,
+                size: 15,
+                color: AnticColors.marble,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              '${(zoom * 100).round()}%',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: AnticColors.textSecondary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          InkWell(
+            key: const ValueKey('canvas-zoom-in'),
+            onTap: onZoomIn,
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Icon(
+                Icons.add_rounded,
+                size: 15,
+                color: AnticColors.marble,
+              ),
+            ),
+          ),
+          const VerticalDivider(width: 8, indent: 6, endIndent: 6),
+          Tooltip(
+            message: 'Fit hierarchy to screen',
+            child: InkWell(
+              key: const ValueKey('canvas-fit'),
+              onTap: onFit,
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  Icons.fit_screen_outlined,
+                  size: 15,
+                  color: AnticColors.marble,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CanvasPill extends StatelessWidget {
+  const _CanvasPill({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: AnticColors.obsidian.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(AnticRadii.pill),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: AnticColors.gold),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: AnticColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CanvasEdgesPainter extends CustomPainter {
+  const _CanvasEdgesPainter({
+    required this.agents,
+    required this.relationships,
+    required this.activeDelegations,
+    required this.pulseProgress,
+    required this.projected,
+    required this.viewMode,
+    required this.treeOrientation,
+    required this.selectedAgentId,
+    required this.center,
+    required this.pan,
+    required this.zoom,
+    required this.yaw,
+    required this.pitch,
+    required this.radialOriginXY,
+    required this.gridCenterXY,
+    required this.gridCenterZ,
+    required this.gridFloorY,
+    required this.contentSpanX,
+    required this.contentSpanZ,
+    required this.project3d,
+  });
+
+  final List<AgentEntity> agents;
+  final List<AgentRelationship> relationships;
+  final List<ActiveDelegation> activeDelegations;
+  final double pulseProgress;
+  final Map<String, _ProjectedPoint> projected;
+  final HierarchyViewMode viewMode;
+  final TreeOrientation treeOrientation;
+  final String? selectedAgentId;
+  final Offset center;
+  final Offset pan;
+  final double zoom;
+  final double yaw;
+  final double pitch;
+  final Offset radialOriginXY;
+  final Offset gridCenterXY;
+  final double gridCenterZ;
+  final double gridFloorY;
+  final double contentSpanX;
+  final double contentSpanZ;
+  final _ProjectedPoint Function(Offset worldXY, double z) project3d;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Radial orbit guides always follow the center of all visible nodes.
+    if (viewMode == HierarchyViewMode.radial) {
+      final origin = center + pan + radialOriginXY * zoom;
+      final ringPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..color = AnticColors.gold.withValues(alpha: 0.11);
+      final maxDist = math.max(
+        395.0,
+        math.max(contentSpanX, contentSpanZ) * 0.52,
+      );
+      for (final f in [0.35, 0.62, 1.0]) {
+        canvas.drawCircle(origin, maxDist * f * zoom, ringPaint);
+      }
+    }
+
+    // 3x3 square 3D grid centered on the nodes with total area = 9x the
+    // occupied content area (3 * spanX by 3 * spanZ).
+    if (viewMode == HierarchyViewMode.graph) {
+      final gridPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9
+        ..color = AnticColors.gold.withValues(alpha: 0.12);
+      final side = math.max(contentSpanX, contentSpanZ);
+      final halfTotal = (side * 1.5).clamp(240.0, 1200.0); // 3 * side total -> 9x area
+      final cell = (halfTotal * 2) / 3.0;
+      for (var i = 0; i <= 3; i++) {
+        final offset = -halfTotal + i * cell;
+        final a = project3d(
+          Offset(gridCenterXY.dx + offset, gridFloorY),
+          gridCenterZ - halfTotal,
+        ).screen;
+        final b = project3d(
+          Offset(gridCenterXY.dx + offset, gridFloorY),
+          gridCenterZ + halfTotal,
+        ).screen;
+        canvas.drawLine(a, b, gridPaint);
+
+        final c = project3d(
+          Offset(gridCenterXY.dx - halfTotal, gridFloorY),
+          gridCenterZ + offset,
+        ).screen;
+        final d = project3d(
+          Offset(gridCenterXY.dx + halfTotal, gridFloorY),
+          gridCenterZ + offset,
+        ).screen;
+        canvas.drawLine(c, d, gridPaint);
+      }
+    }
+
+    // Parent-child hierarchy edges
+    for (final a in agents) {
+      final pid = a.parentId;
+      if (pid == null) continue;
+      final pProj = projected[pid];
+      final cProj = projected[a.id];
+      if (pProj == null || cProj == null) continue;
+
+      final p = pProj.screen;
+      final c = cProj.screen;
+      final isHighlighted = selectedAgentId == a.id || selectedAgentId == pid;
+
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isHighlighted ? 2.0 : 1.3
+        ..color = isHighlighted
+            ? AnticColors.gold.withValues(alpha: 0.85)
+            : AnticColors.gold.withValues(alpha: 0.35);
+
+      if (viewMode == HierarchyViewMode.tree) {
+        final path = Path()..moveTo(p.dx, p.dy);
+        if (treeOrientation == TreeOrientation.vertical) {
+          final midY = (p.dy + c.dy) / 2;
+          path.cubicTo(p.dx, midY, c.dx, midY, c.dx, c.dy);
+        } else {
+          final midX = (p.dx + c.dx) / 2;
+          path.cubicTo(midX, p.dy, midX, c.dy, c.dx, c.dy);
+        }
+        canvas.drawPath(path, paint);
+      } else {
+        canvas.drawLine(p, c, paint);
+      }
+    }
+
+    // Cross-agent relationship edges in 3D Graph View
+    if (viewMode == HierarchyViewMode.graph) {
+      for (final r in relationships) {
+        final sProj = projected[r.sourceAgentId];
+        final tProj = projected[r.targetAgentId];
+        if (sProj == null || tProj == null) continue;
+        final s = sProj.screen;
+        final t = tProj.screen;
+
+        final color = switch (r.type) {
+          RelationshipType.communication => AnticColors.emerald,
+          RelationshipType.delegation => AnticColors.heritageGold,
+          RelationshipType.dependency => AnticColors.steelBright,
+          RelationshipType.sharedResource => AnticColors.softEmerald,
+        };
+        final isSel =
+            selectedAgentId == r.sourceAgentId ||
+            selectedAgentId == r.targetAgentId;
+
+        final mid = Offset((s.dx + t.dx) / 2, (s.dy + t.dy) / 2);
+        final perp = Offset(-(t.dy - s.dy), t.dx - s.dx);
+        final len = math.max(1.0, perp.distance);
+        final ctrl = mid + Offset(perp.dx / len * 26, perp.dy / len * 26);
+
+        final path = Path()
+          ..moveTo(s.dx, s.dy)
+          ..quadraticBezierTo(ctrl.dx, ctrl.dy, t.dx, t.dy);
+
+        final paint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isSel ? 2.0 : 1.3
+          ..color = color.withValues(alpha: isSel ? 0.85 : 0.48);
+        canvas.drawPath(path, paint);
+      }
+    }
+
+    // Live delegation energy pulses animated across Radial, Tree, and 3D Graph!
+    for (final d in activeDelegations) {
+      final sProj = projected[d.sourceAgentId];
+      final tProj = projected[d.targetAgentId];
+      if (sProj == null || tProj == null) continue;
+      final s = sProj.screen;
+      final t = tProj.screen;
+
+      final beamPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6
+        ..color = AnticColors.emerald.withValues(alpha: 0.78);
+      canvas.drawLine(s, t, beamPaint);
+
+      final pos = Offset.lerp(s, t, pulseProgress)!;
+      final haloPaint = Paint()
+        ..color = AnticColors.emerald.withValues(alpha: 0.45)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
+      canvas.drawCircle(pos, 10, haloPaint);
+
+      final corePaint = Paint()..color = AnticColors.heritageGold;
+      canvas.drawCircle(pos, 4.2, corePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CanvasEdgesPainter old) => true;
+}

@@ -18,6 +18,16 @@ abstract interface class LocalWorkspaceStorage {
 
   /// Whether a workspace still exists at [location].
   Future<bool> exists(String location);
+
+  /// Updates the manifest file at [location] if present.
+  Future<void> updateManifest(String location, WorkspaceManifest manifest);
+
+  /// Moves a local workspace folder from [from] to [to], removing [from] only
+  /// after [to] is safely written.
+  Future<void> move(String from, String to);
+
+  /// Deletes the workspace folder at [location] from local storage.
+  Future<void> delete(String location);
 }
 
 class WorkspaceStorageException implements Exception {

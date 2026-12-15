@@ -39,6 +39,7 @@ class AnticSegmented<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    AnticColors.of(context);
     final children = [
       for (final s in segments)
         _wrap(
@@ -73,7 +74,7 @@ class AnticSegmented<T> extends StatelessWidget {
   Widget _wrap(Widget w) => expand ? Expanded(child: w) : w;
 }
 
-class _Segment<T> extends StatelessWidget {
+class _Segment<T> extends StatefulWidget {
   const _Segment({
     super.key,
     required this.segment,
@@ -86,52 +87,77 @@ class _Segment<T> extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_Segment<T>> createState() => _SegmentState<T>();
+}
+
+class _SegmentState<T> extends State<_Segment<T>> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    final fg = selected ? AnticColors.marble : AnticColors.textSecondary;
+    AnticColors.of(context);
+    final fg = widget.selected || _hovered
+        ? AnticColors.marble
+        : AnticColors.textSecondary;
     return Semantics(
       button: true,
-      selected: selected,
+      selected: widget.selected,
       inMutuallyExclusiveGroup: true,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(AnticRadii.pill),
-          child: AnimatedContainer(
-            duration: AnticMotion.fast,
-            curve: AnticMotion.curve,
-            constraints: const BoxConstraints(minHeight: 34),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: selected
-                  ? AnticColors.gold.withValues(alpha: 0.16)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(AnticRadii.pill),
-              border: Border.all(
-                color: selected ? AnticColors.goldLine : Colors.transparent,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: widget.onTap,
+            borderRadius: BorderRadius.circular(AnticRadii.pill),
+            child: AnimatedContainer(
+              duration: AnticMotion.fast,
+              curve: AnticMotion.curve,
+              constraints: const BoxConstraints(minHeight: 34),
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              decoration: BoxDecoration(
+                color: widget.selected
+                    ? AnticColors.gold.withValues(alpha: _hovered ? 0.22 : 0.16)
+                    : _hovered
+                    ? AnticColors.gold.withValues(alpha: 0.09)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(AnticRadii.pill),
+                border: Border.all(
+                  color: widget.selected
+                      ? AnticColors.goldLine
+                      : _hovered
+                      ? AnticColors.gold.withValues(alpha: 0.35)
+                      : Colors.transparent,
+                ),
               ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (segment.icon != null) ...[
-                  Icon(segment.icon, size: 15, color: fg),
-                  const SizedBox(width: 6),
-                ],
-                Flexible(
-                  child: Text(
-                    segment.label,
-                    overflow: TextOverflow.fade,
-                    softWrap: false,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: fg,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (widget.segment.icon != null) ...[
+                    Icon(widget.segment.icon, size: 15, color: fg),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        widget.segment.label,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: fg,
+                          fontWeight: widget.selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

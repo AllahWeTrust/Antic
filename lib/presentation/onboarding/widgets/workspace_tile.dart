@@ -4,6 +4,7 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/utils/relative_time.dart';
 import '../../../core/widgets/deployment_style.dart';
+import '../../../core/widgets/hover_particles.dart';
 import '../../../domain/workspace/workspace.dart';
 
 /// One row of the virtualized workspace list. Fixed height per layout so the
@@ -15,6 +16,8 @@ class WorkspaceTile extends StatelessWidget {
     required this.highlighted,
     required this.compact,
     required this.onOpen,
+    required this.onEdit,
+    required this.onDelete,
     required this.onHighlight,
     this.now,
   });
@@ -23,6 +26,8 @@ class WorkspaceTile extends StatelessWidget {
   final bool highlighted;
   final bool compact;
   final VoidCallback onOpen;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
   final ValueChanged<bool> onHighlight;
   final DateTime? now;
 
@@ -47,31 +52,34 @@ class WorkspaceTile extends StatelessWidget {
             '${ws.location}, ${ws.status.label}, last used $lastUsed',
         hint: 'Open workspace',
         excludeSemantics: true,
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            key: ValueKey('workspace-tile-${ws.id}'),
-            onTap: onOpen,
-            onHover: onHighlight,
-            onFocusChange: (f) {
-              if (f) onHighlight(true);
-            },
-            borderRadius: BorderRadius.circular(AnticRadii.control + 2),
-            child: AnimatedContainer(
-              duration: AnticMotion.fast,
-              curve: AnticMotion.curve,
-              padding: const EdgeInsets.symmetric(horizontal: Gap.md),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AnticRadii.control + 2),
-                color: highlighted
-                    ? AnticColors.gold.withValues(alpha: 0.08)
-                    : AnticColors.obsidian.withValues(alpha: 0.35),
-                border: Border.all(
-                  color: highlighted ? AnticColors.goldLine : AnticColors.hairline,
-                  width: highlighted ? 1.2 : 1,
+        child: HoverParticles(
+          borderRadius: BorderRadius.circular(AnticRadii.control + 2),
+          onHoverChanged: onHighlight,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              key: ValueKey('workspace-tile-${ws.id}'),
+              onTap: onOpen,
+              onFocusChange: (f) {
+                if (f) onHighlight(true);
+              },
+              borderRadius: BorderRadius.circular(AnticRadii.control + 2),
+              child: AnimatedContainer(
+                duration: AnticMotion.fast,
+                curve: AnticMotion.curve,
+                padding: EdgeInsets.symmetric(horizontal: compact ? Gap.sm : Gap.md),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AnticRadii.control + 2),
+                  color: highlighted
+                      ? AnticColors.gold.withValues(alpha: 0.13)
+                      : AnticColors.canvasBlack.withValues(alpha: 0.55),
+                  border: Border.all(
+                    color: highlighted ? AnticColors.gold : AnticColors.hairline,
+                    width: highlighted ? 1.2 : 1,
+                  ),
                 ),
+                child: compact ? _compact(lastUsed) : _regular(lastUsed),
               ),
-              child: compact ? _compact(lastUsed) : _regular(lastUsed),
             ),
           ),
         ),
@@ -111,7 +119,7 @@ class WorkspaceTile extends StatelessWidget {
                 'Last used $lastUsed',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12,
                   color: AnticColors.textSecondary,
                 ),
@@ -119,7 +127,14 @@ class WorkspaceTile extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: Gap.md),
+        const SizedBox(width: Gap.sm),
+        _TileActions(
+          workspaceId: ws.id,
+          highlighted: highlighted,
+          onEdit: onEdit,
+          onDelete: onDelete,
+        ),
+        const SizedBox(width: Gap.xs),
         _Chevron(highlighted: highlighted),
       ],
     );
@@ -130,7 +145,7 @@ class WorkspaceTile extends StatelessWidget {
     return Row(
       children: [
         _Avatar(ws, highlighted: highlighted),
-        const SizedBox(width: Gap.md),
+        const SizedBox(width: Gap.sm),
         Expanded(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -144,20 +159,13 @@ class WorkspaceTile extends StatelessWidget {
                 children: [
                   Icon(ws.deployment.icon, size: 12, color: ws.deployment.accent),
                   const SizedBox(width: 4),
-                  Text(
-                    ws.deployment.label,
-                    style: TextStyle(fontSize: 11.5, color: ws.deployment.accent),
-                  ),
-                  const SizedBox(width: Gap.sm),
-                  ConnectionIndicator(ws.status, compact: true),
-                  const SizedBox(width: 4),
                   Flexible(
                     child: Text(
-                      '${ws.status.label} · $lastUsed',
+                      '${ws.deployment.label} · ${ws.status.label} · $lastUsed',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11.5,
+                      style: TextStyle(
+                        fontSize: 11,
                         color: AnticColors.textSecondary,
                       ),
                     ),
@@ -167,7 +175,52 @@ class WorkspaceTile extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: Gap.sm),
+        const SizedBox(width: 2),
+        SizedBox(
+          width: 28,
+          height: 28,
+          child: PopupMenuButton<String>(
+            key: ValueKey('workspace-menu-${ws.id}'),
+            tooltip: 'Workspace actions',
+            padding: EdgeInsets.zero,
+            color: AnticColors.obsidian,
+            icon: Icon(
+              Icons.more_vert_rounded,
+              size: 18,
+              color: AnticColors.textSecondary,
+            ),
+          onSelected: (v) {
+            if (v == 'edit') onEdit();
+            if (v == 'delete') onDelete();
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              value: 'edit',
+              child: Row(
+                children: [
+                  Icon(Icons.edit_outlined, size: 16, color: AnticColors.marble),
+                  const SizedBox(width: Gap.sm),
+                  const Text('Edit'),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'delete',
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.delete_outline_rounded,
+                    size: 16,
+                    color: AnticColors.danger,
+                  ),
+                  const SizedBox(width: Gap.sm),
+                  Text('Delete', style: TextStyle(color: AnticColors.danger)),
+                ],
+              ),
+            ),
+          ],
+        ),
+        ),
         _Chevron(highlighted: highlighted),
       ],
     );
@@ -209,7 +262,7 @@ class _Title extends StatelessWidget {
             ws.name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 14.5,
               fontWeight: FontWeight.w600,
               color: AnticColors.marble,
@@ -224,7 +277,7 @@ class _Title extends StatelessWidget {
               borderRadius: BorderRadius.circular(4),
               border: Border.all(color: AnticColors.hairline),
             ),
-            child: const Text(
+            child: Text(
               'DEMO',
               style: TextStyle(
                 fontSize: 9.5,
@@ -255,8 +308,59 @@ class _Subtitle extends StatelessWidget {
         text,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 12, color: AnticColors.textSecondary),
+        style: TextStyle(fontSize: 12, color: AnticColors.textSecondary),
       ),
+    );
+  }
+}
+
+class _TileActions extends StatelessWidget {
+  const _TileActions({
+    required this.workspaceId,
+    required this.highlighted,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final String workspaceId;
+  final bool highlighted;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final baseColor =
+        highlighted ? AnticColors.textSecondary : AnticColors.textMuted;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Tooltip(
+          message: 'Edit workspace',
+          child: IconButton(
+            key: ValueKey('workspace-edit-$workspaceId'),
+            onPressed: onEdit,
+            icon: const Icon(Icons.edit_outlined, size: 16),
+            color: baseColor,
+            hoverColor: AnticColors.gold.withValues(alpha: 0.14),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+            padding: EdgeInsets.zero,
+          ),
+        ),
+        Tooltip(
+          message: 'Delete workspace',
+          child: IconButton(
+            key: ValueKey('workspace-delete-$workspaceId'),
+            onPressed: onDelete,
+            icon: const Icon(Icons.delete_outline_rounded, size: 16),
+            color: baseColor,
+            hoverColor: AnticColors.danger.withValues(alpha: 0.16),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+            padding: EdgeInsets.zero,
+          ),
+        ),
+      ],
     );
   }
 }

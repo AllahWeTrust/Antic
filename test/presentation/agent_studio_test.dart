@@ -1,0 +1,263 @@
+import 'package:antic/app/app.dart';
+import 'package:antic/application/providers.dart';
+import 'package:antic/domain/workspace/deployment.dart';
+import 'package:antic/domain/workspace/local_workspace_storage.dart';
+import 'package:antic/domain/workspace/remote_workspace_gateway.dart';
+import 'package:antic/domain/workspace/workspace.dart';
+import 'package:antic/domain/workspace/workspace_manifest.dart';
+import 'package:antic/domain/workspace/workspace_query.dart';
+import 'package:antic/domain/workspace/workspace_repository.dart';
+import 'package:antic/infrastructure/workspace/ssh_workspace_provisioner_stub.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../helpers/memory_agent_repository.dart';
+
+class _SingleWsRepo implements WorkspaceRepository {
+  _SingleWsRepo(this.ws);
+
+  final Workspace ws;
+
+  @override
+  Future<WorkspacePage> fetchPage({
+    WorkspaceQuery query = const WorkspaceQuery(),
+    String? cursor,
+    int limit = 20,
+  }) async => WorkspacePage(items: [ws]);
+  @override
+  Future<Workspace?> findById(String id) async => id == ws.id ? ws : null;
+  @override
+  Future<Workspace?> findByLocation(DeploymentType d, String l) async => null;
+  @override
+  Future<void> save(Workspace workspace) async {}
+  @override
+  Future<void> markUsed(String id, DateTime at) async {}
+  @override
+  Future<void> updateStatus(String id, ConnectionStatus status) async {}
+  @override
+  Future<void> delete(String id) async {}
+}
+
+class _StubStorage implements LocalWorkspaceStorage {
+  @override
+  bool get supportsCustomLocation => true;
+  @override
+  Future<String> suggestLocation(String name) async => '/antic/$name';
+  @override
+  Future<void> initialize(String location, WorkspaceManifest manifest) async {}
+  @override
+  Future<bool> exists(String location) async => true;
+  @override
+  Future<void> updateManifest(String l, WorkspaceManifest m) async {}
+  @override
+  Future<void> move(String from, String to) async {}
+  @override
+  Future<void> delete(String location) async {}
+}
+
+class _StubGateway implements RemoteWorkspaceGateway {
+  @override
+  Future<List<RemoteWorkspaceInfo>> listAccessibleWorkspaces(
+    Uri e, {
+    String? credential,
+  }) async => const [];
+  @override
+  Future<List<RemoteWorkspaceInfo>> resolveInvitation(
+    String i, {
+    String? accessToken,
+  }) async => const [];
+  @override
+  Future<RemoteWorkspaceInfo> createWorkspace(
+    Uri e, {
+    required String name,
+    String? description,
+    required String apiKey,
+    String? region,
+  }) async => throw const RemoteWorkspaceException(
+    RemoteFailureKind.unreachable,
+    'offline',
+  );
+}
+
+void main() {
+  late _SingleWsRepo wsRepo;
+  late MemoryAgentRepository agentRepo;
+
+  setUp(() {
+    final now = DateTime.now();
+    wsRepo = _SingleWsRepo(
+      Workspace(
+        id: 'ws-main',
+        name: 'My Intelligence',
+        deployment: DeploymentType.local,
+        location: '/antic/my-intelligence',
+        status: ConnectionStatus.ready,
+        createdAt: now,
+        lastUsedAt: now,
+        isDemo: true,
+      ),
+    );
+    agentRepo = MemoryAgentRepository();
+  });
+
+  Future<void> pumpAtSize(WidgetTester tester, Size size) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        key: UniqueKey(),
+        overrides: [
+          workspaceRepositoryProvider.overrideWithValue(wsRepo),
+          agentRepositoryProvider.overrideWithValue(agentRepo),
+          localWorkspaceStorageProvider.overrideWithValue(_StubStorage()),
+          remoteWorkspaceGatewayProvider.overrideWithValue(_StubGateway()),
+          sshWorkspaceProvisionerProvider.overrideWithValue(
+            const UnimplementedSshWorkspaceProvisioner(),
+          ),
+        ],
+        child: const AnticApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Agent Studio supports Radial, Tree, Graph views, contextual menu, create agent, and Agent Workspace',
+    (tester) async {
+      await pumpAtSize(tester, const Size(1440, 900));
+
+      await tester.tap(find.byKey(const ValueKey('workspace-tile-ws-main')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('floating-sidebar')), findsOneWidget);
+      expect(find.text('Radial View'), findsOneWidget);
+      expect(find.byKey(const ValueKey('contextual-action-menu')), findsOneWidget);
+      // Unified Agent Panel starts closed until opened
+      expect(find.byKey(const ValueKey('unified-agent-panel')), findsNothing);
+
+      // Open Unified Agent Panel on Configure tab
+      await tester.tap(find.byKey(const ValueKey('ctx-configure')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('unified-agent-panel')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cfg-tab-soul')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cfg-tab-brain')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cfg-tab-memory')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cfg-tab-models')), findsOneWidget);
+
+      // Switch to Chat tab inside the same Unified Agent Panel
+      await tester.tap(find.byKey(const ValueKey('panel-tab-chat')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-filter-mixed')), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-filter-human')), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-filter-agent')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('chat-filter-agent')));
+      await tester.pumpAndSettle();
+
+      // Spawns floating by default (no dock buttons); drag header to left edge to auto-dock
+      expect(find.byKey(const ValueKey('panel-dock-left')), findsNothing);
+      await tester.drag(
+        find.byKey(const ValueKey('panel-drag-header')),
+        const Offset(-400, 0),
+      );
+      await tester.pumpAndSettle();
+      // Drag header away from left edge to undock back to floating
+      await tester.drag(
+        find.byKey(const ValueKey('panel-drag-header')),
+        const Offset(300, 80),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('panel-maximize')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('panel-maximize')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('panel-collapse')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('panel-close')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('unified-agent-panel')), findsNothing);
+
+      await tester.tap(
+        find.byKey(const ValueKey('studio-view-HierarchyViewMode.tree')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Tree View'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('tree-orientation-toggle')),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('studio-view-HierarchyViewMode.graph')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('3D Graph View'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('studio-add-agent')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('agent-editor-name')),
+        'Synthesis Agent',
+      );
+      await tester.tap(find.byKey(const ValueKey('agent-editor-submit')));
+      await tester.pumpAndSettle();
+      expect(find.text('Synthesis Agent'), findsWidgets);
+
+      // Open Dedicated Agent Workspace via ctx-open (cinematic zoom) and return cleanly
+      await tester.tap(find.byKey(const ValueKey('ctx-open')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('agent-tab-soul')), findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-tab-conversations')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('agent-ws-back')));
+      await tester.pumpAndSettle();
+
+      // Open Models sidebar destination and verify Hub, Playground & Providers
+      await tester.tap(find.byKey(const ValueKey('nav-models')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('hf-search-input')), findsOneWidget);
+      await tester.tap(find.text('Playground'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('playground-input')), findsOneWidget);
+      await tester.tap(find.text('Providers'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('provider-save-btn')), findsOneWidget);
+    },
+  );
+
+  // Responsive sweep across all 5 worst-case aspect-ratio tiers from responsive_check.py
+  final worstCaseViewports = <(String, Size)>[
+    ('Tier 1 phone 250x388', const Size(250, 388)),
+    ('Tier 1 phone 360x584', const Size(360, 584)),
+    ('Tier 2 tilted phone 444x206', const Size(444, 206)),
+    ('Tier 2 portrait tablet 444x754', const Size(444, 754)),
+    ('Tier 3 landscape 666x213', const Size(666, 213)),
+    ('Tier 3 portrait tablet 768x1024', const Size(768, 1024)),
+    ('Tier 4 desktop 21:9 1024x367', const Size(1024, 367)),
+    ('Tier 4 desktop 1440x900', const Size(1440, 900)),
+    ('Tier 5 ultrawide 32:9 2000x491', const Size(2000, 491)),
+    ('Tier 5 super-ultrawide 3000x772', const Size(3000, 772)),
+  ];
+
+  testWidgets(
+    'Zero layout overflow across all 5 responsive tiers (Onboarding + Studio)',
+    (tester) async {
+      for (final (label, size) in worstCaseViewports) {
+        await pumpAtSize(tester, size);
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Onboarding overflow at $label',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('workspace-tile-ws-main')));
+        await tester.pumpAndSettle();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Agent Studio overflow at $label',
+        );
+      }
+    },
+  );
+}

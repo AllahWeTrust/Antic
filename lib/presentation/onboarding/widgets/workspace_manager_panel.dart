@@ -1,25 +1,30 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/routes.dart';
+import '../../../application/providers.dart';
+import '../../../application/workspace/workspace_list_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_panel.dart';
+import '../../../core/widgets/hover_particles.dart';
 import '../../../domain/workspace/workspace.dart';
 import 'connect_workspace_form.dart';
 import 'create_workspace_form.dart';
-import 'join_workspace_form.dart';
+import 'delete_workspace_dialog.dart';
+import 'edit_workspace_form.dart';
 import 'workspace_browser.dart';
 
-/// What the central rectangle currently shows.
-enum PanelMode { list, collapsed, create, join, connect }
+/// The two primary onboarding actions: Create Workspace and Connect to Workspace.
+enum WorkspaceActionForm { create, connect }
 
-/// The single central workspace manager: action header + list or form.
-///
-/// Create / Join / Connect replace the list in place; the header stays
-/// visible and the toggle returns to the list.
-class WorkspaceManagerPanel extends StatefulWidget {
+/// The single central workspace manager:
+/// - Default: two-action header + unified workspace list.
+/// - When Create / Connect or Edit is selected: spawns an opaque overlay on
+///   top of the entire list area with a Close (`×`) button to return to the list.
+class WorkspaceManagerPanel extends ConsumerStatefulWidget {
   const WorkspaceManagerPanel({
     super.key,
     required this.compact,
@@ -32,12 +37,16 @@ class WorkspaceManagerPanel extends StatefulWidget {
   final double rowExtent;
 
   @override
-  State<WorkspaceManagerPanel> createState() => _WorkspaceManagerPanelState();
+  ConsumerState<WorkspaceManagerPanel> createState() =>
+      _WorkspaceManagerPanelState();
 }
 
-class _WorkspaceManagerPanelState extends State<WorkspaceManagerPanel> {
-  PanelMode _mode = PanelMode.list;
+class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
+  WorkspaceActionForm? _activeForm;
+  Workspace? _editingWorkspace;
   final FocusNode _searchFocus = FocusNode(debugLabel: 'workspace-search');
+
+  bool get _hasOverlay => _activeForm != null || _editingWorkspace != null;
 
   @override
   void dispose() {
@@ -45,62 +54,94 @@ class _WorkspaceManagerPanelState extends State<WorkspaceManagerPanel> {
     super.dispose();
   }
 
-  bool get _isForm =>
-      _mode == PanelMode.create ||
-      _mode == PanelMode.join ||
-      _mode == PanelMode.connect;
+  void _toggleForm(WorkspaceActionForm target) => setState(() {
+    _editingWorkspace = null;
+    _activeForm = _activeForm == target ? null : target;
+  });
 
-  void _select(PanelMode mode) =>
-      setState(() => _mode = _mode == mode ? PanelMode.list : mode);
+  void _openEdit(Workspace ws) => setState(() {
+    _activeForm = null;
+    _editingWorkspace = ws;
+  });
 
-  void _toggle() => setState(
-    () => _mode = _mode == PanelMode.list ? PanelMode.collapsed : PanelMode.list,
-  );
+  void _closeOverlay() {
+    if (_hasOverlay) {
+      setState(() {
+        _activeForm = null;
+        _editingWorkspace = null;
+      });
+    }
+  }
 
   void _open(Workspace ws) => context.go(AppRoutes.workspace(ws.id));
 
   void _focusSearch() {
-    if (_mode != PanelMode.list) setState(() => _mode = PanelMode.list);
+    _closeOverlay();
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _searchFocus.requestFocus(),
     );
   }
 
+  Future<void> _onEdited(Workspace updated) async {
+    _closeOverlay();
+    await ref.read(workspaceListControllerProvider.notifier).refresh();
+  }
+
+  Future<void> _confirmDelete(Workspace ws) async {
+    final service = ref.read(workspaceServiceProvider);
+    final choice = await showDeleteWorkspaceDialog(
+      context,
+      workspace: ws,
+      supportsLocalFiles: service.supportsCustomLocalPath,
+    );
+    if (choice == null || !mounted) return;
+    try {
+      await service.delete(ws.id, deleteLocalFiles: choice.deleteLocalFiles);
+      if (!mounted) return;
+      if (_editingWorkspace?.id == ws.id) _closeOverlay();
+      await ref.read(workspaceListControllerProvider.notifier).refresh();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not delete workspace: $e')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final body = switch (_mode) {
-      PanelMode.list => WorkspaceBrowser(
-        key: const ValueKey('browser'),
-        compact: widget.compact,
-        listHeight: widget.listHeight,
-        rowExtent: widget.rowExtent,
-        searchFocusNode: _searchFocus,
-        onOpen: _open,
-        onCreateRequested: () => _select(PanelMode.create),
-      ),
-      PanelMode.collapsed => const SizedBox(
-        key: ValueKey('collapsed'),
-        width: double.infinity,
-      ),
-      PanelMode.create => CreateWorkspaceForm(
-        key: const ValueKey('create'),
-        onCreated: _open,
-      ),
-      PanelMode.join => JoinWorkspaceForm(
-        key: const ValueKey('join'),
-        onJoined: _open,
-      ),
-      PanelMode.connect => ConnectWorkspaceForm(
-        key: const ValueKey('connect'),
-        onConnected: _open,
-      ),
-    };
+    final form = _activeForm;
+    final editing = _editingWorkspace;
+    final hasOverlay = _hasOverlay;
+
+    final Widget? overlayContent = editing != null
+        ? EditWorkspaceForm(
+            key: ValueKey('edit-${editing.id}'),
+            workspace: editing,
+            onSaved: _onEdited,
+            onDeleteRequested: () => _confirmDelete(editing),
+          )
+        : switch (form) {
+            null => null,
+            WorkspaceActionForm.create => CreateWorkspaceForm(
+              key: const ValueKey('create'),
+              onCreated: _open,
+            ),
+            WorkspaceActionForm.connect => ConnectWorkspaceForm(
+              key: const ValueKey('connect'),
+              onConnected: _open,
+            ),
+          };
+
+    final overlayKey = editing != null
+        ? ValueKey('overlay-edit-${editing.id}')
+        : form != null
+        ? ValueKey('overlay-${form.name}')
+        : const ValueKey('no-overlay');
 
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (_isForm) setState(() => _mode = PanelMode.list);
-        },
+        const SingleActivator(LogicalKeyboardKey.escape): _closeOverlay,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
             _focusSearch,
         const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
@@ -113,35 +154,66 @@ class _WorkspaceManagerPanelState extends State<WorkspaceManagerPanel> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _ActionRow(
-                mode: _mode,
+                activeForm: form,
                 compact: widget.compact,
-                onSelect: _select,
-                onToggle: _toggle,
+                onSelect: _toggleForm,
               ),
-              AnimatedSize(
-                duration: AnticMotion.medium,
-                curve: AnticMotion.curve,
-                alignment: Alignment.topCenter,
-                child: AnimatedSwitcher(
-                  duration: AnticMotion.medium,
-                  switchInCurve: AnticMotion.curve,
-                  switchOutCurve: Curves.easeIn,
-                  layoutBuilder: (current, previous) => Stack(
-                    alignment: Alignment.topCenter,
-                    children: [...previous, ?current],
-                  ),
-                  transitionBuilder: (child, anim) =>
-                      FadeTransition(opacity: anim, child: child),
-                  child: _mode == PanelMode.collapsed
-                      ? body
-                      : Padding(
-                          key: ValueKey('body-$_mode'),
-                          padding: EdgeInsets.only(
-                            top: widget.compact ? Gap.md : Gap.xl,
-                          ),
-                          child: body,
+              SizedBox(height: widget.compact ? Gap.md : Gap.xl),
+              Stack(
+                children: [
+                  IgnorePointer(
+                    ignoring: hasOverlay,
+                    child: ExcludeSemantics(
+                      excluding: hasOverlay,
+                      child: Visibility(
+                        visible: !hasOverlay,
+                        maintainState: true,
+                        maintainAnimation: true,
+                        maintainSize: true,
+                        child: WorkspaceBrowser(
+                          key: const ValueKey('browser'),
+                          compact: widget.compact,
+                          listHeight: widget.listHeight,
+                          rowExtent: widget.rowExtent,
+                          searchFocusNode: _searchFocus,
+                          onOpen: _open,
+                          onEdit: _openEdit,
+                          onDelete: _confirmDelete,
+                          onCreateRequested: () =>
+                              _toggleForm(WorkspaceActionForm.create),
                         ),
-                ),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      ignoring: !hasOverlay,
+                      child: AnimatedSwitcher(
+                        duration: AnticMotion.medium,
+                        switchInCurve: AnticMotion.curve,
+                        switchOutCurve: Curves.easeIn,
+                        transitionBuilder: (child, anim) => FadeTransition(
+                          opacity: anim,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, -0.04),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        ),
+                        child: overlayContent == null
+                            ? const SizedBox.shrink(key: ValueKey('no-overlay'))
+                            : _FormOverlay(
+                                key: overlayKey,
+                                compact: widget.compact,
+                                onClose: _closeOverlay,
+                                child: overlayContent,
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -151,64 +223,109 @@ class _WorkspaceManagerPanelState extends State<WorkspaceManagerPanel> {
   }
 }
 
-class _ActionRow extends StatelessWidget {
-  const _ActionRow({
-    required this.mode,
+class _FormOverlay extends StatelessWidget {
+  const _FormOverlay({
+    super.key,
     required this.compact,
-    required this.onSelect,
-    required this.onToggle,
+    required this.onClose,
+    required this.child,
   });
 
-  final PanelMode mode;
   final bool compact;
-  final ValueChanged<PanelMode> onSelect;
-  final VoidCallback onToggle;
+  final VoidCallback onClose;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final showingList = mode == PanelMode.list;
-    final noForm = mode == PanelMode.list || mode == PanelMode.collapsed;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(AnticRadii.control + 2),
+        color: AnticColors.obsidian,
+        border: Border.all(color: AnticColors.goldLine.withValues(alpha: 0.7)),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(compact ? Gap.md : Gap.lg),
+              child: child,
+            ),
+          ),
+          Positioned(
+            top: Gap.sm,
+            right: Gap.sm,
+            child: Tooltip(
+              message: 'Close (Esc)',
+              child: IconButton(
+                key: const ValueKey('overlay-close'),
+                onPressed: onClose,
+                icon: const Icon(Icons.close_rounded, size: 20),
+                color: AnticColors.marble,
+                hoverColor: AnticColors.gold.withValues(alpha: 0.14),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ActionRow extends StatelessWidget {
+  const _ActionRow({
+    required this.activeForm,
+    required this.compact,
+    required this.onSelect,
+  });
+
+  final WorkspaceActionForm? activeForm;
+  final bool compact;
+  final ValueChanged<WorkspaceActionForm> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
     final gap = compact ? Gap.sm : Gap.md;
 
-    Widget tab(PanelMode m, IconData icon, String label, String short) =>
-        Expanded(
-          child: _ActionTab(
-            key: ValueKey('action-${m.name}'),
-            icon: icon,
-            label: compact ? short : label,
-            semanticLabel: label,
-            selected: mode == m,
-            // Create is the primary call-to-action while no form is open.
-            emphasized: noForm && m == PanelMode.create,
-            compact: compact,
-            onTap: () => onSelect(m),
-          ),
-        );
+    Widget tab(
+      WorkspaceActionForm action,
+      IconData icon,
+      String label,
+      String short,
+    ) => Expanded(
+      child: _ActionTab(
+        key: ValueKey('action-${action.name}'),
+        icon: icon,
+        label: compact ? short : label,
+        semanticLabel: label,
+        selected: activeForm == action,
+        emphasized: activeForm == null && action == WorkspaceActionForm.create,
+        compact: compact,
+        onTap: () => onSelect(action),
+      ),
+    );
 
     return Row(
       children: [
-        tab(PanelMode.create, Icons.add_rounded, 'Create Workspace', 'Create'),
+        tab(
+          WorkspaceActionForm.create,
+          Icons.add_rounded,
+          'Create Workspace',
+          'Create',
+        ),
         SizedBox(width: gap),
-        tab(PanelMode.join, Icons.group_outlined, 'Join Workspace', 'Join'),
-        SizedBox(width: gap),
-        tab(PanelMode.connect, Icons.link_rounded, 'Connect Workspace', 'Connect'),
-        SizedBox(width: gap),
-        _ToggleButton(
-          expanded: showingList,
-          tooltip: switch (mode) {
-            PanelMode.list => 'Collapse workspace list',
-            PanelMode.collapsed => 'Show workspaces',
-            _ => 'Back to workspaces',
-          },
-          onTap: onToggle,
-          size: compact ? 44 : 46,
+        tab(
+          WorkspaceActionForm.connect,
+          Icons.link_rounded,
+          'Connect to Workspace',
+          'Connect',
         ),
       ],
     );
   }
 }
 
-class _ActionTab extends StatelessWidget {
+class _ActionTab extends StatefulWidget {
   const _ActionTab({
     super.key,
     required this.icon,
@@ -229,106 +346,84 @@ class _ActionTab extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
-    final active = selected || emphasized;
-    final fg = active ? AnticColors.marble : AnticColors.textSecondary;
-    final iconColor = active ? AnticColors.gold : AnticColors.textSecondary;
-
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: semanticLabel,
-      excludeSemantics: true,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(AnticRadii.control + 2),
-          child: AnimatedContainer(
-            duration: AnticMotion.fast,
-            curve: AnticMotion.curve,
-            height: compact ? 44 : 46,
-            padding: const EdgeInsets.symmetric(horizontal: Gap.sm),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AnticRadii.control + 2),
-              color: active
-                  ? AnticColors.gold.withValues(alpha: selected ? 0.16 : 0.11)
-                  : AnticColors.obsidian.withValues(alpha: 0.45),
-              border: Border.all(
-                color: active ? AnticColors.goldLine : AnticColors.hairline,
-                width: selected ? 1.3 : 1,
-              ),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: compact ? 18 : 20, color: iconColor),
-                SizedBox(width: compact ? 6 : Gap.sm),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: fg,
-                      fontSize: compact ? 13 : 14,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  State<_ActionTab> createState() => _ActionTabState();
 }
 
-class _ToggleButton extends StatelessWidget {
-  const _ToggleButton({
-    required this.expanded,
-    required this.tooltip,
-    required this.onTap,
-    required this.size,
-  });
-
-  final bool expanded;
-  final String tooltip;
-  final VoidCallback onTap;
-  final double size;
+class _ActionTabState extends State<_ActionTab> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        expanded: expanded,
-        label: tooltip,
-        excludeSemantics: true,
+    final active = widget.selected || widget.emphasized;
+    final lit = active || _hovered;
+    final fg = lit ? AnticColors.marble : AnticColors.textSecondary;
+    final iconColor = lit ? AnticColors.gold : AnticColors.textSecondary;
+    final radius = BorderRadius.circular(AnticRadii.control + 2);
+
+    final bg = widget.selected
+        ? AnticColors.gold.withValues(alpha: _hovered ? 0.22 : 0.16)
+        : widget.emphasized
+        ? AnticColors.gold.withValues(alpha: _hovered ? 0.18 : 0.10)
+        : _hovered
+        ? AnticColors.gold.withValues(alpha: 0.11)
+        : AnticColors.canvasBlack.withValues(alpha: 0.55);
+
+    final borderColor = widget.selected || _hovered
+        ? AnticColors.gold
+        : widget.emphasized
+        ? AnticColors.goldLine
+        : AnticColors.hairline;
+
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      label: widget.semanticLabel,
+      excludeSemantics: true,
+      child: HoverParticles(
+        borderRadius: radius,
+        onHoverChanged: (h) => setState(() => _hovered = h),
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
-            key: const ValueKey('panel-toggle'),
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(AnticRadii.control),
-            child: Container(
-              width: size,
-              height: size,
+            onTap: widget.onTap,
+            borderRadius: radius,
+            child: AnimatedContainer(
+              duration: AnticMotion.fast,
+              curve: AnticMotion.curve,
+              height: widget.compact ? 44 : 46,
+              padding: const EdgeInsets.symmetric(horizontal: Gap.sm),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AnticRadii.control),
-                color: AnticColors.obsidian.withValues(alpha: 0.45),
-                border: Border.all(color: AnticColors.hairline),
-              ),
-              child: AnimatedRotation(
-                turns: expanded ? 0 : 0.5,
-                duration: AnticMotion.medium,
-                curve: AnticMotion.curve,
-                child: const Icon(
-                  Icons.keyboard_arrow_up_rounded,
-                  color: AnticColors.marble,
+                borderRadius: radius,
+                color: bg,
+                border: Border.all(
+                  color: borderColor,
+                  width: widget.selected ? 1.3 : 1,
                 ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    widget.icon,
+                    size: widget.compact ? 16 : 20,
+                    color: iconColor,
+                  ),
+                  SizedBox(width: widget.compact ? 4 : Gap.sm),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: widget.compact ? 12.5 : 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -337,4 +432,3 @@ class _ToggleButton extends StatelessWidget {
     );
   }
 }
-

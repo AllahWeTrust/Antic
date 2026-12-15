@@ -83,4 +83,105 @@ class IoLocalWorkspaceStorage implements LocalWorkspaceStorage {
       return false;
     }
   }
+
+  @override
+  Future<void> updateManifest(
+    String location,
+    WorkspaceManifest manifest,
+  ) async {
+    final dir = Directory(location);
+    if (!await dir.exists()) return;
+    final manifestFile = File(p.join(dir.path, WorkspaceManifest.fileName));
+    try {
+      final tmp = File('${manifestFile.path}.tmp');
+      await tmp.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(manifest.toJson()),
+        flush: true,
+      );
+      await tmp.rename(manifestFile.path);
+    } on FileSystemException catch (e) {
+      throw WorkspaceStorageException(
+        'Could not update the workspace manifest: ${e.osError?.message ?? e.message}',
+      );
+    }
+  }
+
+  @override
+  Future<void> move(String from, String to) async {
+    if (to.trim().isEmpty || !p.isAbsolute(to)) {
+      throw const WorkspaceStorageException(
+        'Choose an absolute folder path for the workspace.',
+      );
+    }
+    final normalizedFrom = p.normalize(from);
+    final normalizedTo = p.normalize(to);
+    if (p.equals(normalizedFrom, normalizedTo)) return;
+    if (p.isWithin(normalizedFrom, normalizedTo)) {
+      throw const WorkspaceStorageException(
+        'Cannot move a workspace inside its own folder.',
+      );
+    }
+
+    final src = Directory(normalizedFrom);
+    final dst = Directory(normalizedTo);
+
+    try {
+      if (await dst.exists() && !await dst.list().isEmpty) {
+        throw const WorkspaceStorageException(
+          'The destination folder is not empty. Choose an empty or new folder.',
+        );
+      }
+      await Directory(p.dirname(normalizedTo)).create(recursive: true);
+
+      if (!await src.exists()) {
+        await dst.create(recursive: true);
+        return;
+      }
+
+      // If an empty destination folder already exists, remove it so rename works.
+      if (await dst.exists()) {
+        await dst.delete();
+      }
+
+      try {
+        await src.rename(normalizedTo);
+      } on FileSystemException {
+        // Cross-volume move (e.g. C:\ -> D:\): copy first, then remove source.
+        await _copyDirectory(src, dst);
+        await src.delete(recursive: true);
+      }
+    } on WorkspaceStorageException {
+      rethrow;
+    } on FileSystemException catch (e) {
+      throw WorkspaceStorageException(
+        'Could not move the workspace folder: ${e.osError?.message ?? e.message}',
+      );
+    }
+  }
+
+  Future<void> _copyDirectory(Directory src, Directory dst) async {
+    await dst.create(recursive: true);
+    await for (final entity in src.list(followLinks: false)) {
+      final targetPath = p.join(dst.path, p.basename(entity.path));
+      if (entity is File) {
+        await entity.copy(targetPath);
+      } else if (entity is Directory) {
+        await _copyDirectory(entity, Directory(targetPath));
+      }
+    }
+  }
+
+  @override
+  Future<void> delete(String location) async {
+    final dir = Directory(location);
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } on FileSystemException catch (e) {
+      throw WorkspaceStorageException(
+        'Could not delete the workspace folder: ${e.osError?.message ?? e.message}',
+      );
+    }
+  }
 }

@@ -1,0 +1,284 @@
+import 'model_types.dart';
+
+/// Workspace-scoped provider connection (API credentials + endpoint).
+class ProviderConnection {
+  const ProviderConnection({
+    required this.id,
+    required this.workspaceId,
+    required this.kind,
+    required this.name,
+    required this.endpointUrl,
+    this.apiKey = '',
+    this.isConnected = false,
+    this.lastVerifiedAt,
+    this.lastError,
+  });
+
+  final String id;
+  final String workspaceId;
+  final ProviderKind kind;
+  final String name;
+  final String endpointUrl;
+  final String apiKey;
+  final bool isConnected;
+  final DateTime? lastVerifiedAt;
+  final String? lastError;
+
+  ProviderConnection copyWith({
+    String? name,
+    String? endpointUrl,
+    String? apiKey,
+    bool? isConnected,
+    DateTime? Function()? lastVerifiedAt,
+    String? Function()? lastError,
+  }) => ProviderConnection(
+    id: id,
+    workspaceId: workspaceId,
+    kind: kind,
+    name: name ?? this.name,
+    endpointUrl: endpointUrl ?? this.endpointUrl,
+    apiKey: apiKey ?? this.apiKey,
+    isConnected: isConnected ?? this.isConnected,
+    lastVerifiedAt: lastVerifiedAt != null
+        ? lastVerifiedAt()
+        : this.lastVerifiedAt,
+    lastError: lastError != null ? lastError() : this.lastError,
+  );
+}
+
+/// A model registered in a workspace's Model Hub.
+class WorkspaceModel {
+  const WorkspaceModel({
+    required this.id,
+    required this.workspaceId,
+    required this.name,
+    required this.modelIdentifier,
+    this.variant = '',
+    required this.category,
+    required this.source,
+    required this.format,
+    this.quantization = '',
+    this.providerConnectionId,
+    this.sourceRepo = '',
+    this.localPath = '',
+    this.sizeBytes,
+    this.checksumSha256 = '',
+    required this.createdAt,
+  });
+
+  final String id;
+  final String workspaceId;
+  final String name;
+  final String modelIdentifier;
+  final String variant;
+  final ModelCategory category;
+  final ModelAcquisitionSource source;
+  final ModelFormat format;
+  final String quantization;
+  final String? providerConnectionId;
+  final String sourceRepo;
+  final String localPath;
+  final int? sizeBytes;
+  final String checksumSha256;
+  final DateTime createdAt;
+
+  String get formattedSize {
+    final b = sizeBytes;
+    if (b == null || b <= 0) return '—';
+    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
+    if (b < 1024 * 1024 * 1024) {
+      return '${(b / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(b / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'modelIdentifier': modelIdentifier,
+    'variant': variant,
+    'category': category.wireName,
+    'source': source.wireName,
+    'format': format.wireName,
+    'quantization': quantization,
+    'sourceRepo': sourceRepo,
+    'localPath': localPath,
+    'sizeBytes': sizeBytes,
+    'checksumSha256': checksumSha256,
+  };
+}
+
+/// Direct human-to-model conversation owned exclusively by Model Playground.
+/// Never duplicated into Agent Conversations.
+class ModelPlaygroundConversation {
+  const ModelPlaygroundConversation({
+    required this.id,
+    required this.workspaceId,
+    required this.modelId,
+    required this.title,
+    this.systemPrompt = '',
+    this.temperature = 0.7,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String workspaceId;
+  final String modelId;
+  final String title;
+  final String systemPrompt;
+  final double temperature;
+  final DateTime updatedAt;
+}
+
+class ModelPlaygroundMessage {
+  const ModelPlaygroundMessage({
+    required this.id,
+    required this.conversationId,
+    required this.role,
+    required this.content,
+    this.modelRef = '',
+    required this.createdAt,
+  });
+
+  final String id;
+  final String conversationId;
+  final String role;
+  final String content;
+  final String modelRef;
+  final DateTime createdAt;
+}
+
+/// Live state for a single model download / pull job.
+class ModelDownloadTask {
+  const ModelDownloadTask({
+    required this.id,
+    required this.workspaceId,
+    required this.source,
+    required this.repoId,
+    required this.modelName,
+    this.variant = '',
+    required this.format,
+    this.quantization = '',
+    required this.downloadUrl,
+    required this.targetDirectory,
+    this.targetFilePath = '',
+    this.totalBytes = 0,
+    this.downloadedBytes = 0,
+    this.speedBytesPerSec = 0,
+    this.etaSeconds,
+    this.status = DownloadStatus.queued,
+    this.statusDetail = '',
+    this.expectedSha256 = '',
+    this.verifiedChecksum = false,
+    this.errorMessage,
+    this.canResume = false,
+  });
+
+  final String id;
+  final String workspaceId;
+  final ModelAcquisitionSource source;
+  final String repoId;
+  final String modelName;
+  final String variant;
+  final ModelFormat format;
+  final String quantization;
+  final String downloadUrl;
+  final String targetDirectory;
+  final String targetFilePath;
+  final int totalBytes;
+  final int downloadedBytes;
+  final double speedBytesPerSec;
+  final int? etaSeconds;
+  final DownloadStatus status;
+  final String statusDetail;
+  final String expectedSha256;
+  final bool verifiedChecksum;
+  final String? errorMessage;
+  final bool canResume;
+
+  double? get progress =>
+      totalBytes > 0 ? (downloadedBytes / totalBytes).clamp(0.0, 1.0) : null;
+
+  ModelDownloadTask copyWith({
+    String? targetFilePath,
+    int? totalBytes,
+    int? downloadedBytes,
+    double? speedBytesPerSec,
+    int? Function()? etaSeconds,
+    DownloadStatus? status,
+    String? statusDetail,
+    bool? verifiedChecksum,
+    String? Function()? errorMessage,
+    bool? canResume,
+  }) => ModelDownloadTask(
+    id: id,
+    workspaceId: workspaceId,
+    source: source,
+    repoId: repoId,
+    modelName: modelName,
+    variant: variant,
+    format: format,
+    quantization: quantization,
+    downloadUrl: downloadUrl,
+    targetDirectory: targetDirectory,
+    targetFilePath: targetFilePath ?? this.targetFilePath,
+    totalBytes: totalBytes ?? this.totalBytes,
+    downloadedBytes: downloadedBytes ?? this.downloadedBytes,
+    speedBytesPerSec: speedBytesPerSec ?? this.speedBytesPerSec,
+    etaSeconds: etaSeconds != null ? etaSeconds() : this.etaSeconds,
+    status: status ?? this.status,
+    statusDetail: statusDetail ?? this.statusDetail,
+    expectedSha256: expectedSha256,
+    verifiedChecksum: verifiedChecksum ?? this.verifiedChecksum,
+    errorMessage: errorMessage != null ? errorMessage() : this.errorMessage,
+    canResume: canResume ?? this.canResume,
+  );
+}
+
+/// Inspected remote file from Hugging Face Hub or GitHub Releases.
+class RemoteModelArtifact {
+  const RemoteModelArtifact({
+    required this.name,
+    required this.path,
+    required this.downloadUrl,
+    required this.sizeBytes,
+    required this.format,
+    this.quantization = '',
+    this.sha256 = '',
+  });
+
+  final String name;
+  final String path;
+  final String downloadUrl;
+  final int sizeBytes;
+  final ModelFormat format;
+  final String quantization;
+  final String sha256;
+
+  String get formattedSize {
+    if (sizeBytes <= 0) return 'Unknown size';
+    if (sizeBytes < 1024 * 1024) {
+      return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    }
+    if (sizeBytes < 1024 * 1024 * 1024) {
+      return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(sizeBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}
+
+class RemoteRepoSummary {
+  const RemoteRepoSummary({
+    required this.repoId,
+    this.author = '',
+    this.downloads = 0,
+    this.likes = 0,
+    this.pipelineTag = '',
+  });
+
+  final String repoId;
+  final String author;
+  final int downloads;
+  final int likes;
+  final String pipelineTag;
+}

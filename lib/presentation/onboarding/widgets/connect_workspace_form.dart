@@ -2,11 +2,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/providers.dart';
+import '../../../core/theme/antic_colors.dart';
+import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../domain/workspace/remote_workspace_gateway.dart';
 import '../../../domain/workspace/workspace.dart';
 import 'onboarding_form.dart';
 
+/// Unified Connect to Workspace flow:
+/// 1. Authenticate using Server URL + API access token (or invitation URL/code).
+/// 2. Retrieve available workspaces from the server.
+/// 3. Select a workspace and connect, persisting connection metadata.
 class ConnectWorkspaceForm extends ConsumerStatefulWidget {
   const ConnectWorkspaceForm({super.key, required this.onConnected});
 
@@ -17,138 +23,268 @@ class ConnectWorkspaceForm extends ConsumerStatefulWidget {
       _ConnectWorkspaceFormState();
 }
 
-enum _Phase { idle, verifying, verified, connecting }
+enum _ConnectPhase { idle, authenticating, ready, connecting }
 
 class _ConnectWorkspaceFormState extends ConsumerState<ConnectWorkspaceForm> {
   final _formKey = GlobalKey<FormState>();
-  final _address = TextEditingController();
-  final _token = TextEditingController();
+  final _serverOrInvite = TextEditingController();
+  final _credential = TextEditingController();
 
-  _Phase _phase = _Phase.idle;
-  RemoteWorkspaceInfo? _verified;
+  _ConnectPhase _phase = _ConnectPhase.idle;
+  List<RemoteWorkspaceInfo> _available = const [];
+  String? _selectedId;
   String? _error;
 
   @override
   void dispose() {
-    _address.dispose();
-    _token.dispose();
+    _serverOrInvite.dispose();
+    _credential.dispose();
     super.dispose();
   }
 
-  /// Any edit invalidates a previous verification.
+  /// Editing the server or credential invalidates previously fetched workspaces.
   void _invalidate(String _) {
-    if (_verified != null || _error != null) {
+    if (_available.isNotEmpty || _error != null) {
       setState(() {
-        _verified = null;
+        _available = const [];
+        _selectedId = null;
         _error = null;
-        _phase = _Phase.idle;
+        _phase = _ConnectPhase.idle;
       });
     }
   }
 
-  Future<void> _verify() async {
-    if (_phase == _Phase.verifying ||
+  Future<void> _authenticate() async {
+    if (_phase == _ConnectPhase.authenticating ||
         !(_formKey.currentState?.validate() ?? false)) {
       return;
     }
     setState(() {
-      _phase = _Phase.verifying;
+      _phase = _ConnectPhase.authenticating;
       _error = null;
-      _verified = null;
+      _available = const [];
+      _selectedId = null;
     });
     try {
-      final info = await ref
+      final list = await ref
           .read(workspaceServiceProvider)
-          .verifyServer(_address.text, accessToken: _token.text);
+          .discoverRemoteWorkspaces(
+            serverOrInvitation: _serverOrInvite.text,
+            credential: _credential.text,
+          );
       if (!mounted) return;
+      if (list.isEmpty) {
+        setState(() {
+          _phase = _ConnectPhase.idle;
+          _error =
+              'Authenticated, but no workspaces are accessible with this credential.';
+        });
+        return;
+      }
       setState(() {
-        _verified = info;
-        _phase = _Phase.verified;
+        _available = list;
+        _selectedId = list.first.id;
+        _phase = _ConnectPhase.ready;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = describeError(e);
-        _phase = _Phase.idle;
+        _phase = _ConnectPhase.idle;
       });
     }
   }
 
-  Future<void> _connect() async {
-    if (_verified == null) return;
-    setState(() => _phase = _Phase.connecting);
+  Future<void> _connectSelected() async {
+    final target = _available.where((w) => w.id == _selectedId).firstOrNull;
+    if (target == null || _phase == _ConnectPhase.connecting) return;
+    setState(() {
+      _phase = _ConnectPhase.connecting;
+      _error = null;
+    });
     try {
       final ws = await ref
           .read(workspaceServiceProvider)
-          .connect(_address.text, accessToken: _token.text);
+          .connectSelectedWorkspace(target);
       if (mounted) widget.onConnected(ws);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = describeError(e);
-        _verified = null;
-        _phase = _Phase.idle;
+        _phase = _ConnectPhase.ready;
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final verified = _verified;
+    final hasSelection =
+        _available.isNotEmpty &&
+        _available.any((w) => w.id == _selectedId);
+
     return Form(
       key: _formKey,
       child: OnboardingFormLayout(
-        title: 'Connect a workspace',
+        title: 'Connect to Workspace',
         subtitle:
-            'Connect to an existing ANTIC installation or your own server.',
+            'Authenticate with an existing ANTIC server using an API access '
+            'token or invitation URL.',
         fields: [
           AnticTextField(
             key: const ValueKey('connect-address'),
-            controller: _address,
-            label: 'Server address',
-            hint: '192.168.1.20:8080 or https://antic.example.com',
+            controller: _serverOrInvite,
+            label: 'Server URL or invitation URL',
+            hint: 'https://antic.example.com or …/invite/<code>',
             icon: Icons.dns_outlined,
             autofocus: true,
             keyboardType: TextInputType.url,
             onChanged: _invalidate,
             validator: (v) => (v == null || v.trim().isEmpty)
-                ? 'Enter a server address.'
+                ? 'Enter a server URL or invitation URL.'
                 : null,
           ),
           AnticTextField(
             key: const ValueKey('connect-token'),
-            controller: _token,
-            label: 'Access token (if required)',
+            controller: _credential,
+            label: 'API access token or invitation credential',
             icon: Icons.key_outlined,
             obscure: true,
             textInputAction: TextInputAction.done,
             onChanged: _invalidate,
-            onSubmitted: (_) => verified == null ? _verify() : _connect(),
+            onSubmitted: (_) =>
+                hasSelection ? _connectSelected() : _authenticate(),
           ),
-          if (verified != null)
-            InlineMessage.success(
-              'Verified: “${verified.name}” · ANTIC API v${verified.apiVersion}',
-            ),
+          if (_available.isNotEmpty) _SelectableWorkspaceList(
+            workspaces: _available,
+            selectedId: _selectedId,
+            onSelect: (id) => setState(() => _selectedId = id),
+          ),
           if (_error != null) InlineMessage.error(_error!),
         ],
         actions: [
           AnticButton(
             key: const ValueKey('connect-verify'),
-            label: 'Verify connection',
-            icon: Icons.wifi_tethering_rounded,
+            label: _available.isEmpty ? 'Authenticate' : 'Refresh list',
+            icon: Icons.verified_user_outlined,
             variant: AnticButtonVariant.outline,
-            busy: _phase == _Phase.verifying,
-            onPressed: _phase == _Phase.connecting ? null : _verify,
+            busy: _phase == _ConnectPhase.authenticating,
+            onPressed: _phase == _ConnectPhase.connecting
+                ? null
+                : _authenticate,
           ),
           AnticButton(
             key: const ValueKey('connect-submit'),
-            label: 'Connect Workspace',
+            label: 'Connect to Workspace',
             icon: Icons.link_rounded,
-            busy: _phase == _Phase.connecting,
-            onPressed: verified == null ? null : _connect,
+            busy: _phase == _ConnectPhase.connecting,
+            onPressed: hasSelection ? _connectSelected : null,
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SelectableWorkspaceList extends StatelessWidget {
+  const _SelectableWorkspaceList({
+    required this.workspaces,
+    required this.selectedId,
+    required this.onSelect,
+  });
+
+  final List<RemoteWorkspaceInfo> workspaces;
+  final String? selectedId;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Select a workspace (${workspaces.length} available)',
+          style: TextStyle(
+            fontSize: 12.5,
+            color: AnticColors.gold,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: Gap.sm),
+        for (final ws in workspaces)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Gap.xs),
+            child: InkWell(
+              key: ValueKey('connect-option-${ws.id}'),
+              onTap: () => onSelect(ws.id),
+              borderRadius: BorderRadius.circular(AnticRadii.control),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Gap.md,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AnticRadii.control),
+                  color: ws.id == selectedId
+                      ? AnticColors.gold.withValues(alpha: 0.12)
+                      : AnticColors.canvasBlack.withValues(alpha: 0.55),
+                  border: Border.all(
+                    color: ws.id == selectedId
+                        ? AnticColors.goldLine
+                        : AnticColors.hairline,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      ws.id == selectedId
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                      size: 18,
+                      color: ws.id == selectedId
+                          ? AnticColors.gold
+                          : AnticColors.textMuted,
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            ws.name,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.marble,
+                            ),
+                          ),
+                          if (ws.description != null &&
+                              ws.description!.isNotEmpty)
+                            Text(
+                              ws.description!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AnticColors.textSecondary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      'API v${ws.apiVersion}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

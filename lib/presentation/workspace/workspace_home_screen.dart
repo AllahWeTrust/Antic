@@ -126,7 +126,7 @@ class _Body extends StatelessWidget {
               SelectableText(
                 ws.location,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12.5,
                   color: AnticColors.textSecondary,
                 ),
@@ -135,15 +135,15 @@ class _Body extends StatelessWidget {
               AnticPanel(
                 child: Column(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.hourglass_empty_rounded,
                       color: AnticColors.gold,
                       size: 28,
                     ),
                     const SizedBox(height: Gap.md),
-                    const Text(
+                    Text(
                       'Coming soon',
-                      key: ValueKey('coming-soon'),
+                      key: const ValueKey('coming-soon'),
                       style: TextStyle(
                         fontFamily: AnticTheme.displayFont,
                         fontSize: 20,
@@ -159,7 +159,7 @@ class _Body extends StatelessWidget {
                                 'workspace is not connected yet.'
                           : 'Agent Studio for this workspace is under construction.',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13.5,
                         color: AnticColors.textSecondary,
                         height: 1.4,
@@ -189,12 +189,12 @@ class _NotFound extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.error_outline_rounded, color: AnticColors.danger),
+            Icon(Icons.error_outline_rounded, color: AnticColors.danger),
             const SizedBox(height: Gap.md),
             Text(
               message,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: AnticColors.textSecondary),
+              style: TextStyle(color: AnticColors.textSecondary),
             ),
             const SizedBox(height: Gap.lg),
             AnticButton(

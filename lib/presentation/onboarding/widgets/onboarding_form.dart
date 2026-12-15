@@ -27,7 +27,7 @@ class OnboardingFormLayout extends StatelessWidget {
         children: [
           Text(
             title,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w600,
               color: AnticColors.marble,
@@ -36,7 +36,7 @@ class OnboardingFormLayout extends StatelessWidget {
           const SizedBox(height: Gap.xs),
           Text(
             subtitle,
-            style: const TextStyle(fontSize: 13, color: AnticColors.textSecondary),
+            style: TextStyle(fontSize: 13, color: AnticColors.textSecondary),
           ),
           const SizedBox(height: Gap.lg),
           for (final (i, c) in fields.indexed) ...[
@@ -115,7 +115,7 @@ class AnticTextField extends StatelessWidget {
         hintText: hint,
         helperText: helper,
         helperMaxLines: 2,
-        helperStyle: const TextStyle(color: AnticColors.textMuted, fontSize: 12),
+        helperStyle: TextStyle(color: AnticColors.textMuted, fontSize: 12),
         prefixIcon: icon == null ? null : Icon(icon, size: 19),
         counterText: '',
       ),

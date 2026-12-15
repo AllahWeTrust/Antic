@@ -2,9 +2,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/app_prefs_provider.dart';
+import '../core/theme/antic_colors.dart';
 import '../core/theme/antic_theme.dart';
 import '../presentation/onboarding/onboarding_screen.dart';
-import '../presentation/workspace/workspace_home_screen.dart';
+import '../presentation/settings/app_settings_screen.dart';
+import '../presentation/studio/agent_studio_screen.dart';
+import '../presentation/studio/agent_workspace_screen.dart';
 import 'routes.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -17,10 +21,25 @@ final routerProvider = Provider<GoRouter>((ref) {
             _fade(state, const OnboardingScreen()),
       ),
       GoRoute(
+        path: AppRoutes.settings,
+        pageBuilder: (context, state) =>
+            _fade(state, const AppSettingsScreen()),
+      ),
+      GoRoute(
         path: AppRoutes.workspacePattern,
         pageBuilder: (context, state) => _fade(
           state,
-          WorkspaceHomeScreen(workspaceId: state.pathParameters['id']!),
+          AgentStudioScreen(workspaceId: state.pathParameters['id']!),
+        ),
+      ),
+      GoRoute(
+        path: AppRoutes.agentWorkspacePattern,
+        pageBuilder: (context, state) => _fade(
+          state,
+          AgentWorkspaceScreen(
+            workspaceId: state.pathParameters['id']!,
+            agentId: state.pathParameters['agentId']!,
+          ),
         ),
       ),
     ],
@@ -46,12 +65,14 @@ class AnticApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final prefs = ref.watch(appPrefsProvider);
+    AnticColors.apply(prefs.activePalette);
     return MaterialApp.router(
       title: 'ANTIC',
       debugShowCheckedModeBanner: false,
-      theme: AnticTheme.dark(),
-      darkTheme: AnticTheme.dark(),
-      themeMode: ThemeMode.dark,
+      theme: AnticTheme.fromPalette(prefs.lightPalette),
+      darkTheme: AnticTheme.fromPalette(prefs.darkPalette),
+      themeMode: prefs.themeMode,
       routerConfig: ref.watch(routerProvider),
     );
   }

@@ -26,17 +26,18 @@ class AnticButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    AnticColors.of(context);
     final enabled = onPressed != null && !busy;
     final (bg, fg, border) = switch (variant) {
       AnticButtonVariant.primary => (
-        AnticColors.gold,
-        AnticColors.obsidian,
-        AnticColors.gold,
+        AnticColors.emerald,
+        AnticColors.onPrimary,
+        AnticColors.emerald,
       ),
       AnticButtonVariant.outline => (
-        Colors.transparent,
-        AnticColors.marble,
-        AnticColors.goldLine,
+        AnticColors.surfaceRaised,
+        AnticColors.textPrimary,
+        AnticColors.mutedEmerald,
       ),
       AnticButtonVariant.ghost => (
         Colors.transparent,
@@ -99,26 +100,34 @@ class AnticButton extends StatelessWidget {
   }
 }
 
+enum _InlineMessageKind { error, success, info }
+
 /// Inline status message (error / success / info).
 class InlineMessage extends StatelessWidget {
   const InlineMessage.error(this.message, {super.key})
-    : color = AnticColors.danger,
+    : _kind = _InlineMessageKind.error,
       icon = Icons.error_outline_rounded;
 
   const InlineMessage.success(this.message, {super.key})
-    : color = AnticColors.patinaBright,
+    : _kind = _InlineMessageKind.success,
       icon = Icons.check_circle_outline_rounded;
 
   const InlineMessage.info(this.message, {super.key})
-    : color = AnticColors.textSecondary,
+    : _kind = _InlineMessageKind.info,
       icon = Icons.info_outline_rounded;
 
   final String message;
-  final Color color;
+  final _InlineMessageKind _kind;
   final IconData icon;
 
   @override
   Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final color = switch (_kind) {
+      _InlineMessageKind.error => AnticColors.danger,
+      _InlineMessageKind.success => AnticColors.patinaBright,
+      _InlineMessageKind.info => AnticColors.textSecondary,
+    };
     return Semantics(
       liveRegion: true,
       child: Container(

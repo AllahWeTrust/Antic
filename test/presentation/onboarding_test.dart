@@ -3,6 +3,7 @@ import 'package:antic/application/providers.dart';
 import 'package:antic/domain/workspace/deployment.dart';
 import 'package:antic/domain/workspace/local_workspace_storage.dart';
 import 'package:antic/domain/workspace/remote_workspace_gateway.dart';
+import 'package:antic/domain/workspace/ssh_workspace_provisioner.dart';
 import 'package:antic/domain/workspace/workspace.dart';
 import 'package:antic/domain/workspace/workspace_manifest.dart';
 import 'package:antic/domain/workspace/workspace_query.dart';
@@ -11,6 +12,8 @@ import 'package:antic/presentation/onboarding/widgets/workspace_tile.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../helpers/memory_agent_repository.dart';
 
 class _MemoryRepository implements WorkspaceRepository {
   _MemoryRepository(this.items);
@@ -83,38 +86,96 @@ class _FakeStorage implements LocalWorkspaceStorage {
 
   @override
   Future<bool> exists(String location) async => true;
+
+  @override
+  Future<void> updateManifest(
+    String location,
+    WorkspaceManifest manifest,
+  ) async {}
+
+  @override
+  Future<void> move(String from, String to) async {}
+
+  @override
+  Future<void> delete(String location) async {}
 }
 
-class _OfflineGateway implements RemoteWorkspaceGateway {
+class _FakeGateway implements RemoteWorkspaceGateway {
+  _FakeGateway({this.fail = false});
+
+  final bool fail;
+
   static const _error = RemoteWorkspaceException(
     RemoteFailureKind.unreachable,
     'Could not reach the server.',
   );
 
   @override
-  Future<RemoteWorkspaceInfo> verify(Uri e, {String? accessToken}) async =>
-      throw _error;
+  Future<List<RemoteWorkspaceInfo>> listAccessibleWorkspaces(
+    Uri endpoint, {
+    String? credential,
+  }) async {
+    if (fail) throw _error;
+    return [
+      RemoteWorkspaceInfo(
+        id: 'remote-1',
+        name: 'Server Alpha',
+        description: 'Main agent cluster',
+        endpoint: endpoint,
+      ),
+      RemoteWorkspaceInfo(
+        id: 'remote-2',
+        name: 'Server Beta',
+        endpoint: endpoint,
+      ),
+    ];
+  }
 
   @override
-  Future<RemoteWorkspaceInfo> acceptInvitation(
-    String i, {
+  Future<List<RemoteWorkspaceInfo>> resolveInvitation(
+    String invitation, {
     String? accessToken,
-  }) async => throw _error;
+  }) async => listAccessibleWorkspaces(
+    Uri.parse('https://antic.example.com'),
+    credential: accessToken,
+  );
 
   @override
   Future<RemoteWorkspaceInfo> createWorkspace(
-    Uri e, {
+    Uri endpoint, {
     required String name,
     String? description,
-    String? accessToken,
-  }) async => throw _error;
+    required String apiKey,
+    String? region,
+  }) async {
+    if (fail) throw _error;
+    return RemoteWorkspaceInfo(
+      id: 'created-remote',
+      name: name,
+      description: description,
+      endpoint: endpoint,
+    );
+  }
+}
+
+class _FakeSshProvisioner implements SshWorkspaceProvisioner {
+  @override
+  Future<SshProvisionResult> provision(
+    SshProvisionRequest request, {
+    void Function(SshProvisionStage stage)? onStage,
+  }) async => throw const SshProvisionException(
+    SshProvisionStage.verifyConnectivity,
+    'SSH provisioning unavailable in test.',
+  );
 }
 
 void main() {
   final now = DateTime.now();
   late _MemoryRepository repo;
+  late MemoryAgentRepository agentRepo;
 
   setUp(() {
+    agentRepo = MemoryAgentRepository();
     repo = _MemoryRepository([
       for (var i = 0; i < 60; i++)
         Workspace(
@@ -129,7 +190,7 @@ void main() {
     ]);
   });
 
-  Future<void> pumpApp(WidgetTester tester) async {
+  Future<void> pumpApp(WidgetTester tester, {bool remoteOffline = true}) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -137,8 +198,14 @@ void main() {
       ProviderScope(
         overrides: [
           workspaceRepositoryProvider.overrideWithValue(repo),
+          agentRepositoryProvider.overrideWithValue(agentRepo),
           localWorkspaceStorageProvider.overrideWithValue(_FakeStorage()),
-          remoteWorkspaceGatewayProvider.overrideWithValue(_OfflineGateway()),
+          remoteWorkspaceGatewayProvider.overrideWithValue(
+            _FakeGateway(fail: remoteOffline),
+          ),
+          sshWorkspaceProvisionerProvider.overrideWithValue(
+            _FakeSshProvisioner(),
+          ),
         ],
         child: const AnticApp(),
       ),
@@ -184,39 +251,88 @@ void main() {
     expect(find.byType(WorkspaceTile), findsOneWidget);
   });
 
-  testWidgets('actions reveal forms in place; toggle returns to list', (
+  testWidgets('only Create and Connect actions exist; Your Server separates API and SSH', (
     tester,
   ) async {
     await pumpApp(tester);
 
+    expect(find.byKey(const ValueKey('action-create')), findsOneWidget);
+    expect(find.byKey(const ValueKey('action-connect')), findsOneWidget);
+    expect(find.byKey(const ValueKey('action-join')), findsNothing);
+
     await tester.tap(find.byKey(const ValueKey('action-create')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('create-name')), findsOneWidget);
-    expect(find.byKey(const ValueKey('workspace-list')), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('action-join')));
+    // Switch to Your Server -> API mode by default (no SSH fields)
+    await tester.tap(
+      find.byKey(const ValueKey('create-deployment-DeploymentType.custom')),
+    );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('join-invitation')), findsOneWidget);
+    expect(find.byKey(const ValueKey('create-server-url')), findsOneWidget);
+    expect(find.byKey(const ValueKey('create-server-api-key')), findsOneWidget);
+    expect(find.byKey(const ValueKey('create-ssh-host')), findsNothing);
 
+    // Switch to SSH mode -> shows SSH fields, hides API fields
+    await tester.tap(find.text('SSH — Fresh Server'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('create-ssh-host')), findsOneWidget);
+    expect(find.byKey(const ValueKey('create-server-url')), findsNothing);
+    expect(find.byKey(const ValueKey('create-server-api-key')), findsNothing);
+
+    // Switch to Connect overlay and verify unreachable error
     await tester.tap(find.byKey(const ValueKey('action-connect')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('connect-address')), findsOneWidget);
-
-    // Unreachable server: error shown, Connect stays disabled.
     await tester.enterText(
       find.byKey(const ValueKey('connect-address')),
       '10.0.0.9:8080',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('connect-token')),
+      'tok-123',
     );
     await tester.tap(find.byKey(const ValueKey('connect-verify')));
     await tester.pumpAndSettle();
     expect(find.text('Could not reach the server.'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('panel-toggle')));
+    await tester.tap(find.byKey(const ValueKey('overlay-close')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('connect-address')), findsNothing);
     expect(find.byKey(const ValueKey('workspace-list')), findsOneWidget);
   });
 
-  testWidgets('creating a local workspace opens the Coming soon screen', (
+  testWidgets('Connect authenticates, lists accessible workspaces, and connects selected', (
+    tester,
+  ) async {
+    await pumpApp(tester, remoteOffline: false);
+
+    await tester.tap(find.byKey(const ValueKey('action-connect')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('connect-address')),
+      'https://antic.example.com',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('connect-token')),
+      'valid-token',
+    );
+    await tester.tap(find.byKey(const ValueKey('connect-verify')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('connect-option-remote-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('connect-option-remote-2')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('connect-option-remote-2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('connect-submit')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('studio-add-agent')), findsOneWidget);
+    expect(find.text('Server Beta'), findsOneWidget);
+    expect(repo.items.any((w) => w.id == 'remote-2'), isTrue);
+  });
+
+  testWidgets('creating a local workspace opens Agent Studio', (
     tester,
   ) async {
     await pumpApp(tester);
@@ -227,23 +343,47 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('create-submit')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('coming-soon')), findsOneWidget);
+    expect(find.byKey(const ValueKey('studio-add-agent')), findsOneWidget);
     expect(find.text('Atlas'), findsOneWidget);
     expect(repo.items.any((w) => w.name == 'Atlas'), isTrue);
   });
 
-  testWidgets('selecting a workspace opens Coming soon; switch returns', (
+  testWidgets('selecting a workspace opens Agent Studio; switch returns', (
     tester,
   ) async {
     await pumpApp(tester);
 
     await tester.tap(find.byKey(const ValueKey('workspace-tile-w0')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('coming-soon')), findsOneWidget);
+    expect(find.byKey(const ValueKey('studio-add-agent')), findsOneWidget);
     expect(find.byKey(const ValueKey('workspace-name')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('switch-workspace')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('workspace-list')), findsOneWidget);
+  });
+
+  testWidgets('edit and delete workspaces from the list', (tester) async {
+    await pumpApp(tester);
+
+    // Edit Nexwise -> Nexwise Lab
+    await tester.tap(find.byKey(const ValueKey('workspace-edit-w0')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edit-name')), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('edit-name')),
+      'Nexwise Lab',
+    );
+    await tester.tap(find.byKey(const ValueKey('edit-submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('Nexwise Lab'), findsOneWidget);
+
+    // Delete Nexwise Lab
+    await tester.tap(find.byKey(const ValueKey('workspace-delete-w0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('Nexwise Lab'), findsNothing);
+    expect(repo.items.any((w) => w.id == 'w0'), isFalse);
   });
 }

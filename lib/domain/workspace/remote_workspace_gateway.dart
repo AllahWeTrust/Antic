@@ -1,27 +1,33 @@
-/// Contract for talking to remote (cloud / custom) ANTIC workspace servers.
+/// Contract for talking to remote (ANTIC Cloud / Your Server) ANTIC APIs.
 ///
 /// Implementations must perform real network round-trips. A workspace is
-/// only considered connected after a successful response.
+/// never marked connected or created without a successful server response.
 abstract interface class RemoteWorkspaceGateway {
-  /// Verifies that [endpoint] is a reachable ANTIC workspace server.
-  Future<RemoteWorkspaceInfo> verify(Uri endpoint, {String? accessToken});
+  /// Authenticates against an existing ANTIC server (using an API token or
+  /// invitation credential) and returns the workspaces the caller may access.
+  Future<List<RemoteWorkspaceInfo>> listAccessibleWorkspaces(
+    Uri endpoint, {
+    String? credential,
+  });
 
-  /// Redeems an invitation (code or URL) and returns the joined workspace.
-  Future<RemoteWorkspaceInfo> acceptInvitation(
+  /// Redeems an invitation URL or code and returns accessible workspaces.
+  Future<List<RemoteWorkspaceInfo>> resolveInvitation(
     String invitation, {
     String? accessToken,
   });
 
-  /// Provisions a new workspace on the server at [endpoint].
+  /// Verifies that the caller is authorized to provision a new workspace on
+  /// an existing ANTIC server, then creates it and returns its metadata.
   Future<RemoteWorkspaceInfo> createWorkspace(
     Uri endpoint, {
     required String name,
     String? description,
-    String? accessToken,
+    required String apiKey,
+    String? region,
   });
 }
 
-/// Workspace description returned by a remote server.
+/// Workspace description returned by a remote ANTIC server.
 class RemoteWorkspaceInfo {
   const RemoteWorkspaceInfo({
     required this.id,
@@ -42,6 +48,7 @@ enum RemoteFailureKind {
   invalidAddress,
   unreachable,
   unauthorized,
+  forbidden,
   notFound,
   incompatible,
   unavailable,
@@ -53,9 +60,10 @@ class RemoteWorkspaceException implements Exception {
   final RemoteFailureKind kind;
   final String message;
 
-  bool get requiresAuthentication => kind == RemoteFailureKind.unauthorized;
+  bool get requiresAuthentication =>
+      kind == RemoteFailureKind.unauthorized ||
+      kind == RemoteFailureKind.forbidden;
 
   @override
   String toString() => message;
 }
-

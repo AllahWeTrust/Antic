@@ -26,9 +26,15 @@ extension DeploymentStyle on DeploymentType {
   };
 
   Color get accent => switch (this) {
-    DeploymentType.local => AnticColors.patinaBright,
+    DeploymentType.local => AnticColors.softEmerald,
     DeploymentType.cloud => AnticColors.steelBright,
-    DeploymentType.custom => AnticColors.gold,
+    DeploymentType.custom => AnticColors.heritageGold,
+  };
+
+  Color get baseAccent => switch (this) {
+    DeploymentType.local => AnticColors.deepEmerald,
+    DeploymentType.cloud => AnticColors.steel,
+    DeploymentType.custom => AnticColors.heritageBronze,
   };
 }
 
@@ -43,7 +49,8 @@ extension ConnectionStatusStyle on ConnectionStatus {
   };
 
   Color get color => switch (this) {
-    ConnectionStatus.ready || ConnectionStatus.online => AnticColors.patinaBright,
+    ConnectionStatus.ready ||
+    ConnectionStatus.online => AnticColors.heritageGold,
     ConnectionStatus.notVerified => AnticColors.textMuted,
     ConnectionStatus.missing ||
     ConnectionStatus.unreachable ||
@@ -60,12 +67,13 @@ class DeploymentBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = type.accent;
+    final base = type.baseAccent;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: c.withValues(alpha: 0.10),
+        color: base.withValues(alpha: 0.22),
         borderRadius: BorderRadius.circular(AnticRadii.pill),
-        border: Border.all(color: c.withValues(alpha: 0.38)),
+        border: Border.all(color: base.withValues(alpha: 0.65)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

@@ -20,6 +20,8 @@ class WorkspaceBrowser extends ConsumerStatefulWidget {
     required this.rowExtent,
     required this.searchFocusNode,
     required this.onOpen,
+    required this.onEdit,
+    required this.onDelete,
     required this.onCreateRequested,
   });
 
@@ -28,6 +30,8 @@ class WorkspaceBrowser extends ConsumerStatefulWidget {
   final double rowExtent;
   final FocusNode searchFocusNode;
   final ValueChanged<Workspace> onOpen;
+  final ValueChanged<Workspace> onEdit;
+  final ValueChanged<Workspace> onDelete;
   final VoidCallback onCreateRequested;
 
   @override
@@ -217,6 +221,8 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
                 compact: widget.compact,
                 highlighted: ws.id == highlightedId,
                 onOpen: () => widget.onOpen(ws),
+                onEdit: () => widget.onEdit(ws),
+                onDelete: () => widget.onDelete(ws),
                 onHighlight: (on) {
                   if (on && _highlightedId != ws.id) {
                     setState(() => _highlightedId = ws.id);
@@ -280,15 +286,15 @@ class _SearchField extends StatelessWidget {
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AnticRadii.pill),
-          borderSide: const BorderSide(color: AnticColors.hairline),
+          borderSide: BorderSide(color: AnticColors.hairline),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AnticRadii.pill),
-          borderSide: const BorderSide(color: AnticColors.hairline),
+          borderSide: BorderSide(color: AnticColors.hairline),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AnticRadii.pill),
-          borderSide: const BorderSide(color: AnticColors.goldLine, width: 1.2),
+          borderSide: BorderSide(color: AnticColors.goldLine, width: 1.2),
         ),
       ),
     );
@@ -303,16 +309,16 @@ class _Footer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const style = TextStyle(fontSize: 12.5, color: AnticColors.textSecondary);
+    final style = TextStyle(fontSize: 12.5, color: AnticColors.textSecondary);
     final Widget child;
     if (state.loadMoreError != null) {
       child = Row(
         key: const ValueKey('footer-error'),
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.error_outline_rounded, size: 15, color: AnticColors.danger),
+          Icon(Icons.error_outline_rounded, size: 15, color: AnticColors.danger),
           const SizedBox(width: 6),
-          const Text('Couldn’t load more.', style: style),
+          Text('Couldn’t load more.', style: style),
           TextButton(
             key: const ValueKey('footer-retry'),
             onPressed: onRetry,
@@ -321,25 +327,29 @@ class _Footer extends StatelessWidget {
         ],
       );
     } else if (state.isLoadingMore) {
-      child = const Row(
-        key: ValueKey('footer-loading'),
+      child = Row(
+        key: const ValueKey('footer-loading'),
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox.square(
+          const SizedBox.square(
             dimension: 12,
             child: CircularProgressIndicator(strokeWidth: 1.6),
           ),
-          SizedBox(width: Gap.sm),
+          const SizedBox(width: Gap.sm),
           Text('Loading more workspaces…', style: style),
         ],
       );
     } else if (state.hasMore) {
-      child = const Row(
-        key: ValueKey('footer-more'),
+      child = Row(
+        key: const ValueKey('footer-more'),
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AnticColors.textSecondary),
-          SizedBox(width: 4),
+          Icon(
+            Icons.keyboard_arrow_down_rounded,
+            size: 18,
+            color: AnticColors.textSecondary,
+          ),
+          const SizedBox(width: 4),
           Text('Scroll to load more workspaces', style: style),
         ],
       );
@@ -368,11 +378,11 @@ class _CenteredState extends StatelessWidget {
     required this.title,
     required this.message,
     this.action,
-    this.iconColor = AnticColors.gold,
+    this.iconColor,
   });
 
   final IconData icon;
-  final Color iconColor;
+  final Color? iconColor;
   final String title;
   final String message;
   final Widget? action;
@@ -385,12 +395,12 @@ class _CenteredState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 30, color: iconColor),
+            Icon(icon, size: 30, color: iconColor ?? AnticColors.gold),
             const SizedBox(height: Gap.md),
             Text(
               title,
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w600,
                 color: AnticColors.marble,
@@ -400,7 +410,7 @@ class _CenteredState extends StatelessWidget {
             Text(
               message,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, color: AnticColors.textSecondary),
+              style: TextStyle(fontSize: 13, color: AnticColors.textSecondary),
             ),
             if (action != null) ...[const SizedBox(height: Gap.lg), action!],
           ],

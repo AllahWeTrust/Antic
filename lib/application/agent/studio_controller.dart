@@ -1,0 +1,1060 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' show Offset, Size;
+import 'package:uuid/uuid.dart';
+
+import '../../domain/agent/agent.dart';
+import '../../domain/agent/agent_repository.dart';
+import '../../domain/agent/agent_types.dart';
+import '../../infrastructure/agent/agent_templates.dart';
+import '../../infrastructure/agent/sample_agent_seeder.dart';
+import '../providers.dart';
+
+/// A model configured at the workspace level (either running directly inside
+/// ANTIC's built-in local runtime or via a configured remote provider).
+class WorkspaceModelEntry {
+  const WorkspaceModelEntry({
+    required this.id,
+    required this.name,
+    required this.source,
+    required this.isLocal,
+  });
+
+  final String id;
+  final String name;
+  final String source; // e.g. 'Local Runtime (Built-in)' or 'OpenAI'
+  final bool isLocal;
+
+  String get displayLabel =>
+      isLocal ? '$name · Local (Built-in)' : '$name · $source';
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'source': source,
+    'isLocal': isLocal,
+  };
+
+  factory WorkspaceModelEntry.fromJson(Map<String, dynamic> j) =>
+      WorkspaceModelEntry(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        source: j['source'] as String? ?? 'Local Runtime',
+        isLocal: j['isLocal'] as bool? ?? true,
+      );
+}
+
+const List<WorkspaceModelEntry> kDefaultWorkspaceModels = [
+  WorkspaceModelEntry(
+    id: 'local-llama-8b',
+    name: 'Llama 3.3 8B (GGUF)',
+    source: 'Local Runtime',
+    isLocal: true,
+  ),
+  WorkspaceModelEntry(
+    id: 'local-qwen-14b',
+    name: 'Qwen 2.5 Coder 14B (GGUF)',
+    source: 'Local Runtime',
+    isLocal: true,
+  ),
+  WorkspaceModelEntry(
+    id: 'cloud-gpt-4.1',
+    name: 'gpt-4.1',
+    source: 'OpenAI',
+    isLocal: false,
+  ),
+  WorkspaceModelEntry(
+    id: 'cloud-claude-3.7',
+    name: 'claude-3.7-sonnet',
+    source: 'Anthropic',
+    isLocal: false,
+  ),
+];
+
+/// State of one open floating/dockable agent chat window.
+class ChatWindowState {
+  const ChatWindowState({
+    required this.agentId,
+    required this.offset,
+    required this.size,
+    this.dock = ChatWindowDock.floating,
+    required this.zOrder,
+  });
+
+  final String agentId;
+  final Offset offset;
+  final Size size;
+  final ChatWindowDock dock;
+  final int zOrder;
+
+  ChatWindowState copyWith({
+    Offset? offset,
+    Size? size,
+    ChatWindowDock? dock,
+    int? zOrder,
+  }) => ChatWindowState(
+    agentId: agentId,
+    offset: offset ?? this.offset,
+    size: size ?? this.size,
+    dock: dock ?? this.dock,
+    zOrder: zOrder ?? this.zOrder,
+  );
+}
+
+/// Persisted geometry, docking, and tab state for the Unified Agent Panel.
+class AgentPanelState {
+  const AgentPanelState({
+    this.isOpen = false,
+    this.agentId,
+    this.openAgentIds = const [],
+    this.activeTab = AgentPanelTab.chat,
+    this.dock = AgentPanelDock.floating,
+    this.floatingOffset = const Offset(86, 54),
+    this.floatingSize = const Size(520, 560),
+    this.dockWidth = 440,
+    this.dockHeight = 340,
+    this.collapsed = false,
+    this.maximized = false,
+  });
+
+  final bool isOpen;
+  final String? agentId;
+  final List<String> openAgentIds;
+  final AgentPanelTab activeTab;
+  final AgentPanelDock dock;
+  final Offset floatingOffset;
+  final Size floatingSize;
+  final double dockWidth;
+  final double dockHeight;
+  final bool collapsed;
+  final bool maximized;
+
+  AgentPanelState copyWith({
+    bool? isOpen,
+    String? Function()? agentId,
+    List<String>? openAgentIds,
+    AgentPanelTab? activeTab,
+    AgentPanelDock? dock,
+    Offset? floatingOffset,
+    Size? floatingSize,
+    double? dockWidth,
+    double? dockHeight,
+    bool? collapsed,
+    bool? maximized,
+  }) => AgentPanelState(
+    isOpen: isOpen ?? this.isOpen,
+    agentId: agentId != null ? agentId() : this.agentId,
+    openAgentIds: openAgentIds ?? this.openAgentIds,
+    activeTab: activeTab ?? this.activeTab,
+    dock: dock ?? this.dock,
+    floatingOffset: floatingOffset ?? this.floatingOffset,
+    floatingSize: floatingSize ?? this.floatingSize,
+    dockWidth: dockWidth ?? this.dockWidth,
+    dockHeight: dockHeight ?? this.dockHeight,
+    collapsed: collapsed ?? this.collapsed,
+    maximized: maximized ?? this.maximized,
+  );
+
+  Map<String, dynamic> toPrefsJson() => {
+    'tab': activeTab.wireName,
+    'dock': dock.wireName,
+    'fx': floatingOffset.dx,
+    'fy': floatingOffset.dy,
+    'fw': floatingSize.width,
+    'fh': floatingSize.height,
+    'dw': dockWidth,
+    'dh': dockHeight,
+  };
+
+  static AgentPanelState fromPrefsJson(String? raw) {
+    if (raw == null || raw.isEmpty) return const AgentPanelState();
+    try {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      return AgentPanelState(
+        activeTab: AgentPanelTab.fromWire(m['tab'] as String?),
+        dock: AgentPanelDock.fromWire(m['dock'] as String?),
+        floatingOffset: Offset(
+          (m['fx'] as num?)?.toDouble() ?? 86,
+          (m['fy'] as num?)?.toDouble() ?? 54,
+        ),
+        floatingSize: Size(
+          ((m['fw'] as num?)?.toDouble() ?? 520).clamp(320.0, 1200.0),
+          ((m['fh'] as num?)?.toDouble() ?? 560).clamp(260.0, 960.0),
+        ),
+        dockWidth: ((m['dw'] as num?)?.toDouble() ?? 440).clamp(300.0, 760.0),
+        dockHeight: ((m['dh'] as num?)?.toDouble() ?? 340).clamp(220.0, 620.0),
+      );
+    } catch (_) {
+      return const AgentPanelState();
+    }
+  }
+}
+
+/// Active delegation pulse animated across Radial, Tree, and 3D Graph edges.
+class ActiveDelegation {
+  const ActiveDelegation({
+    required this.id,
+    required this.sourceAgentId,
+    required this.targetAgentId,
+    required this.label,
+  });
+
+  final String id;
+  final String sourceAgentId;
+  final String targetAgentId;
+  final String label;
+}
+
+class StudioState {
+  const StudioState({
+    required this.workspaceId,
+    this.agents = const [],
+    this.relationships = const [],
+    this.viewMode = HierarchyViewMode.radial,
+    this.treeOrientation = TreeOrientation.vertical,
+    this.selectedAgentId,
+    this.connectingFromId,
+    this.collapsedIds = const {},
+    this.customPositions = const {},
+    this.openChatWindows = const [],
+    this.agentPanel = const AgentPanelState(),
+    this.workspaceModels = kDefaultWorkspaceModels,
+    this.thinkingAgentIds = const {},
+    this.activeDelegations = const [],
+    this.sidebarDock = SidebarDockSide.left,
+    this.sidebarExpanded = false,
+    this.inspectorOpen = false,
+    this.activeSection = StudioSection.agentStudio,
+    this.canvasZoom = 0.92,
+    this.canvasPan = Offset.zero,
+    this.isLoading = true,
+    this.error,
+  });
+
+  final String workspaceId;
+  final List<AgentEntity> agents;
+  final List<AgentRelationship> relationships;
+  final HierarchyViewMode viewMode;
+  final TreeOrientation treeOrientation;
+  final String? selectedAgentId;
+
+  /// When non-null, clicking another node creates a relationship edge from this node.
+  final String? connectingFromId;
+  final Set<String> collapsedIds;
+
+  /// Persisted per-view custom node positions (`viewMode -> {agentId: (x, y)}`).
+  final Map<HierarchyViewMode, Map<String, (double, double)>> customPositions;
+  final List<ChatWindowState> openChatWindows;
+  final AgentPanelState agentPanel;
+  final List<WorkspaceModelEntry> workspaceModels;
+  final Set<String> thinkingAgentIds;
+  final List<ActiveDelegation> activeDelegations;
+  final SidebarDockSide sidebarDock;
+  final bool sidebarExpanded;
+  final bool inspectorOpen;
+  final StudioSection activeSection;
+  final double canvasZoom;
+  final Offset canvasPan;
+  final bool isLoading;
+  final Object? error;
+
+  AgentEntity? get selectedAgent => selectedAgentId == null
+      ? null
+      : agents.where((a) => a.id == selectedAgentId).firstOrNull;
+
+  AgentEntity? get panelAgent {
+    final id = agentPanel.agentId;
+    if (id == null) return null;
+    return agents.where((a) => a.id == id).firstOrNull;
+  }
+
+  StudioState copyWith({
+    List<AgentEntity>? agents,
+    List<AgentRelationship>? relationships,
+    HierarchyViewMode? viewMode,
+    TreeOrientation? treeOrientation,
+    String? Function()? selectedAgentId,
+    String? Function()? connectingFromId,
+    Set<String>? collapsedIds,
+    Map<HierarchyViewMode, Map<String, (double, double)>>? customPositions,
+    List<ChatWindowState>? openChatWindows,
+    AgentPanelState? agentPanel,
+    List<WorkspaceModelEntry>? workspaceModels,
+    Set<String>? thinkingAgentIds,
+    List<ActiveDelegation>? activeDelegations,
+    SidebarDockSide? sidebarDock,
+    bool? sidebarExpanded,
+    bool? inspectorOpen,
+    StudioSection? activeSection,
+    double? canvasZoom,
+    Offset? canvasPan,
+    bool? isLoading,
+    Object? Function()? error,
+  }) => StudioState(
+    workspaceId: workspaceId,
+    agents: agents ?? this.agents,
+    relationships: relationships ?? this.relationships,
+    viewMode: viewMode ?? this.viewMode,
+    treeOrientation: treeOrientation ?? this.treeOrientation,
+    selectedAgentId: selectedAgentId != null
+        ? selectedAgentId()
+        : this.selectedAgentId,
+    connectingFromId: connectingFromId != null
+        ? connectingFromId()
+        : this.connectingFromId,
+    collapsedIds: collapsedIds ?? this.collapsedIds,
+    customPositions: customPositions ?? this.customPositions,
+    openChatWindows: openChatWindows ?? this.openChatWindows,
+    agentPanel: agentPanel ?? this.agentPanel,
+    workspaceModels: workspaceModels ?? this.workspaceModels,
+    thinkingAgentIds: thinkingAgentIds ?? this.thinkingAgentIds,
+    activeDelegations: activeDelegations ?? this.activeDelegations,
+    sidebarDock: sidebarDock ?? this.sidebarDock,
+    sidebarExpanded: sidebarExpanded ?? this.sidebarExpanded,
+    inspectorOpen: inspectorOpen ?? this.inspectorOpen,
+    activeSection: activeSection ?? this.activeSection,
+    canvasZoom: canvasZoom ?? this.canvasZoom,
+    canvasPan: canvasPan ?? this.canvasPan,
+    isLoading: isLoading ?? this.isLoading,
+    error: error != null ? error() : this.error,
+  );
+}
+
+class CreateAgentInput {
+  const CreateAgentInput({
+    required this.name,
+    this.description,
+    required this.iconKey,
+    required this.type,
+    this.parentId,
+    this.modelProvider = 'OpenAI',
+    this.modelName = 'gpt-4.1',
+    this.readKnowledge = true,
+    this.executeTools = true,
+    this.canDelegate = false,
+    this.canCommunicate = true,
+  });
+
+  final String name;
+  final String? description;
+  final String iconKey;
+  final AgentType type;
+  final String? parentId;
+  final String modelProvider;
+  final String modelName;
+  final bool readKnowledge;
+  final bool executeTools;
+  final bool canDelegate;
+  final bool canCommunicate;
+}
+
+class StudioController extends Notifier<StudioState> {
+  StudioController(this.workspaceId);
+
+  final String workspaceId;
+  static const _uuid = Uuid();
+  int _nextZ = 1;
+  final List<Timer> _pulseTimers = [];
+
+  AgentRepository get _repo => ref.read(agentRepositoryProvider);
+
+  @override
+  StudioState build() {
+    ref.onDispose(() {
+      for (final t in _pulseTimers) {
+        t.cancel();
+      }
+    });
+    Future.microtask(_load);
+    return StudioState(workspaceId: workspaceId);
+  }
+
+  Future<void> _load() async {
+    try {
+      // Only seed sample agents for demo workspaces. Real user-created
+      // workspaces start empty unless the user explicitly loads a template.
+      final ws = await ref.read(workspaceRepositoryProvider).findById(workspaceId);
+      if (ws?.isDemo == true) {
+        await SampleAgentSeeder(_repo).seedIfEmpty(workspaceId);
+      }
+      final agents = await _repo.listByWorkspace(workspaceId);
+      final rels = await _repo.listRelationships(workspaceId);
+      final dockRaw = await _repo.readStudioPref(workspaceId, 'sidebar_dock');
+      final expRaw = await _repo.readStudioPref(
+        workspaceId,
+        'sidebar_expanded',
+      );
+      final viewRaw = await _repo.readStudioPref(workspaceId, 'view_mode');
+      final panelRaw = await _repo.readStudioPref(
+        workspaceId,
+        'agent_panel_prefs',
+      );
+
+      final loadedPositions = <HierarchyViewMode, Map<String, (double, double)>>{};
+      for (final mode in HierarchyViewMode.values) {
+        final raw = await _repo.readStudioPref(
+          workspaceId,
+          'node_positions_${mode.wireName}',
+        );
+        if (raw != null && raw.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(raw) as Map<String, dynamic>;
+            loadedPositions[mode] = {
+              for (final e in decoded.entries)
+                if (e.value is List && (e.value as List).length == 2)
+                  e.key: (
+                    ((e.value as List)[0] as num).toDouble(),
+                    ((e.value as List)[1] as num).toDouble(),
+                  ),
+            };
+          } catch (_) {
+            // Ignore malformed pref and fall back to computed layout.
+          }
+        }
+      }
+
+      final modelsRaw = await _repo.readStudioPref(
+        workspaceId,
+        'workspace_models',
+      );
+      List<WorkspaceModelEntry> models = kDefaultWorkspaceModels;
+      if (modelsRaw != null && modelsRaw.isNotEmpty) {
+        try {
+          final list = jsonDecode(modelsRaw) as List<dynamic>;
+          models = list
+              .whereType<Map<String, dynamic>>()
+              .map(WorkspaceModelEntry.fromJson)
+              .toList(growable: false);
+        } catch (_) {}
+      }
+
+      if (!ref.mounted) return;
+      final defaultSelected = agents.length > 1
+          ? agents[1].id
+          : agents.firstOrNull?.id;
+      state = state.copyWith(
+        agents: agents,
+        relationships: rels,
+        customPositions: loadedPositions,
+        agentPanel: AgentPanelState.fromPrefsJson(panelRaw),
+        workspaceModels: models.isEmpty ? kDefaultWorkspaceModels : models,
+        viewMode: viewRaw == null
+            ? state.viewMode
+            : HierarchyViewMode.fromWire(viewRaw),
+        sidebarDock: SidebarDockSide.fromWire(dockRaw),
+        sidebarExpanded: expRaw == 'true',
+        selectedAgentId: () => state.selectedAgentId ?? defaultSelected,
+        isLoading: false,
+        error: () => null,
+      );
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(isLoading: false, error: () => e);
+    }
+  }
+
+  Future<void> refresh() => _load();
+
+  /// Loads one of the curated templates from [AgentTemplateCatalog].
+  Future<void> loadTemplate(String templateId) async {
+    await AgentTemplateCatalog.applyTemplate(_repo, workspaceId, templateId);
+    await _load();
+  }
+
+  Future<void> addWorkspaceModel({
+    required String name,
+    required String source,
+    required bool isLocal,
+  }) async {
+    final entry = WorkspaceModelEntry(
+      id: _uuid.v4(),
+      name: name.trim(),
+      source: isLocal ? 'Local Runtime' : source.trim(),
+      isLocal: isLocal,
+    );
+    final next = [...state.workspaceModels, entry];
+    state = state.copyWith(workspaceModels: next);
+    await _repo.writeStudioPref(
+      workspaceId,
+      'workspace_models',
+      jsonEncode(next.map((m) => m.toJson()).toList()),
+    );
+  }
+
+  Future<void> removeWorkspaceModel(String modelId) async {
+    final next = state.workspaceModels
+        .where((m) => m.id != modelId)
+        .toList(growable: false);
+    state = state.copyWith(workspaceModels: next);
+    await _repo.writeStudioPref(
+      workspaceId,
+      'workspace_models',
+      jsonEncode(next.map((m) => m.toJson()).toList()),
+    );
+  }
+
+  void setSection(StudioSection section) =>
+      state = state.copyWith(activeSection: section);
+
+  Future<void> setViewMode(HierarchyViewMode mode) async {
+    state = state.copyWith(viewMode: mode, connectingFromId: () => null);
+    await _repo.writeStudioPref(workspaceId, 'view_mode', mode.wireName);
+  }
+
+  void toggleTreeOrientation() => state = state.copyWith(
+    treeOrientation: state.treeOrientation == TreeOrientation.vertical
+        ? TreeOrientation.horizontal
+        : TreeOrientation.vertical,
+  );
+
+  void selectAgent(String? agentId, {bool openPanel = false}) {
+    if (agentId == null) {
+      // Clicking empty canvas clears node selection without destroying the open panel.
+      state = state.copyWith(selectedAgentId: () => null);
+      return;
+    }
+    final shouldUpdatePanel = openPanel || state.agentPanel.isOpen;
+    final nextTabs = state.agentPanel.openAgentIds.contains(agentId)
+        ? state.agentPanel.openAgentIds
+        : [...state.agentPanel.openAgentIds, agentId];
+    state = state.copyWith(
+      selectedAgentId: () => agentId,
+      agentPanel: shouldUpdatePanel
+          ? state.agentPanel.copyWith(
+              isOpen: true,
+              agentId: () => agentId,
+              openAgentIds: nextTabs,
+              collapsed: false,
+            )
+          : state.agentPanel,
+    );
+  }
+
+  void setInspectorOpen(bool open) {
+    final targetId = state.selectedAgentId ?? state.agentPanel.agentId;
+    if (open && targetId != null) {
+      openAgentPanel(targetId, tab: AgentPanelTab.configure);
+    } else {
+      closeAgentPanel();
+    }
+  }
+
+  void openAgentPanel(String agentId, {AgentPanelTab? tab}) {
+    final nextTabs = state.agentPanel.openAgentIds.contains(agentId)
+        ? state.agentPanel.openAgentIds
+        : [...state.agentPanel.openAgentIds, agentId];
+    final nextPanel = state.agentPanel.copyWith(
+      isOpen: true,
+      agentId: () => agentId,
+      openAgentIds: nextTabs,
+      activeTab: tab ?? state.agentPanel.activeTab,
+      collapsed: false,
+    );
+    state = state.copyWith(
+      selectedAgentId: () => agentId,
+      agentPanel: nextPanel,
+    );
+    if (tab != null) _persistAgentPanel(nextPanel);
+  }
+
+  void focusAgentTab(String agentId) {
+    if (!state.agentPanel.openAgentIds.contains(agentId)) return;
+    state = state.copyWith(
+      selectedAgentId: () => agentId,
+      agentPanel: state.agentPanel.copyWith(
+        agentId: () => agentId,
+        collapsed: false,
+      ),
+    );
+  }
+
+  void closeAgentTab(String agentId) {
+    final nextTabs = state.agentPanel.openAgentIds
+        .where((id) => id != agentId)
+        .toList(growable: false);
+    if (nextTabs.isEmpty) {
+      state = state.copyWith(
+        agentPanel: state.agentPanel.copyWith(
+          isOpen: false,
+          agentId: () => null,
+          openAgentIds: const [],
+          maximized: false,
+        ),
+      );
+      return;
+    }
+    final nextActive = state.agentPanel.agentId == agentId
+        ? nextTabs.last
+        : state.agentPanel.agentId;
+    state = state.copyWith(
+      agentPanel: state.agentPanel.copyWith(
+        agentId: () => nextActive,
+        openAgentIds: nextTabs,
+      ),
+    );
+  }
+
+  void saveCanvasCamera(double zoom, Offset pan) {
+    state = state.copyWith(canvasZoom: zoom, canvasPan: pan);
+  }
+
+  void setAgentPanelTab(AgentPanelTab tab) {
+    final nextPanel = state.agentPanel.copyWith(activeTab: tab);
+    state = state.copyWith(agentPanel: nextPanel);
+    _persistAgentPanel(nextPanel);
+  }
+
+  void closeAgentPanel() {
+    state = state.copyWith(
+      agentPanel: state.agentPanel.copyWith(isOpen: false, maximized: false),
+    );
+  }
+
+  void toggleAgentPanelCollapsed() {
+    final nextCollapsed = !state.agentPanel.collapsed;
+    state = state.copyWith(
+      agentPanel: state.agentPanel.copyWith(
+        collapsed: nextCollapsed,
+        maximized: nextCollapsed ? false : state.agentPanel.maximized,
+      ),
+    );
+  }
+
+  void toggleAgentPanelMaximized() {
+    final nextMax = !state.agentPanel.maximized;
+    state = state.copyWith(
+      agentPanel: state.agentPanel.copyWith(
+        maximized: nextMax,
+        collapsed: nextMax ? false : state.agentPanel.collapsed,
+      ),
+    );
+  }
+
+  void updateAgentPanelGeometry({
+    Offset? floatingOffset,
+    Size? floatingSize,
+    AgentPanelDock? dock,
+    double? dockWidth,
+    double? dockHeight,
+    bool persist = true,
+  }) {
+    final nextPanel = state.agentPanel.copyWith(
+      floatingOffset: floatingOffset,
+      floatingSize: floatingSize,
+      dock: dock,
+      dockWidth: dockWidth?.clamp(300.0, 760.0),
+      dockHeight: dockHeight?.clamp(220.0, 620.0),
+      maximized: dock != null ? false : state.agentPanel.maximized,
+    );
+    state = state.copyWith(agentPanel: nextPanel);
+    if (persist) _persistAgentPanel(nextPanel);
+  }
+
+  Future<void> _persistAgentPanel(AgentPanelState panel) async {
+    await _repo.writeStudioPref(
+      workspaceId,
+      'agent_panel_prefs',
+      jsonEncode(panel.toPrefsJson()),
+    );
+  }
+
+  void toggleBranchCollapse(String agentId) {
+    final next = {...state.collapsedIds};
+    if (!next.remove(agentId)) next.add(agentId);
+    state = state.copyWith(collapsedIds: next);
+  }
+
+  Future<void> setSidebarDock(SidebarDockSide side) async {
+    state = state.copyWith(sidebarDock: side);
+    await _repo.writeStudioPref(workspaceId, 'sidebar_dock', side.wireName);
+  }
+
+  Future<void> toggleSidebarExpanded() async {
+    final next = !state.sidebarExpanded;
+    state = state.copyWith(sidebarExpanded: next);
+    await _repo.writeStudioPref(workspaceId, 'sidebar_expanded', '$next');
+  }
+
+  void startConnecting(String sourceAgentId) =>
+      state = state.copyWith(connectingFromId: () => sourceAgentId);
+
+  void cancelConnecting() =>
+      state = state.copyWith(connectingFromId: () => null);
+
+  /// Prevents circular parent-child relationships.
+  bool wouldCreateCycle(String agentId, String? newParentId) {
+    if (newParentId == null) return false;
+    if (newParentId == agentId) return true;
+    final byId = {for (final a in state.agents) a.id: a};
+    String? cur = newParentId;
+    final visited = <String>{agentId};
+    while (cur != null) {
+      if (!visited.add(cur)) return true;
+      cur = byId[cur]?.parentId;
+    }
+    return false;
+  }
+
+  Future<AgentEntity> createAgent(CreateAgentInput input) async {
+    final name = input.name.trim();
+    if (name.isEmpty) {
+      throw const HierarchyValidationException('Enter an agent name.');
+    }
+    final now = DateTime.now();
+    final id = _uuid.v4();
+    final agent = AgentEntity(
+      id: id,
+      workspaceId: workspaceId,
+      parentId: input.parentId,
+      name: name,
+      description: input.description?.trim().isEmpty == true
+          ? null
+          : input.description?.trim(),
+      iconKey: input.iconKey,
+      type: input.type,
+      status: AgentStatus.active,
+      createdAt: now,
+      updatedAt: now,
+      isSample: false,
+    );
+    await _repo.saveAgent(agent);
+    await _repo.saveSoul(
+      AgentSoul(agentId: id, purpose: agent.description ?? ''),
+    );
+    await _repo.saveBrain(
+      AgentBrain(
+        agentId: id,
+        provider: input.modelProvider,
+        modelName: input.modelName,
+      ),
+    );
+    await _repo.savePermissions(
+      AgentPermissions(
+        agentId: id,
+        readKnowledge: input.readKnowledge,
+        executeTools: input.executeTools,
+        canDelegate: input.canDelegate,
+        canCommunicate: input.canCommunicate,
+      ),
+    );
+    final agents = await _repo.listByWorkspace(workspaceId);
+    if (ref.mounted) {
+      state = state.copyWith(
+        agents: agents,
+        selectedAgentId: () => id,
+        inspectorOpen: true,
+      );
+    }
+    return agent;
+  }
+
+  Future<void> updateAgent(AgentEntity updated) async {
+    if (updated.name.trim().isEmpty) {
+      throw const HierarchyValidationException('Agent name cannot be empty.');
+    }
+    if (wouldCreateCycle(updated.id, updated.parentId)) {
+      throw const HierarchyValidationException(
+        'Invalid hierarchy: an agent cannot be placed under itself or its own descendant.',
+      );
+    }
+    final saved = updated.copyWith(
+      name: updated.name.trim(),
+      updatedAt: DateTime.now(),
+    );
+    await _repo.saveAgent(saved);
+    final agents = await _repo.listByWorkspace(workspaceId);
+    if (ref.mounted) {
+      state = state.copyWith(agents: agents);
+    }
+  }
+
+  Future<AgentEntity> duplicateAgent(String sourceId) async {
+    final src = state.agents.where((a) => a.id == sourceId).firstOrNull;
+    if (src == null) {
+      throw const HierarchyValidationException('Agent not found.');
+    }
+    final res = await _repo.loadResources(src.id);
+    return createAgent(
+      CreateAgentInput(
+        name: '${src.name} (Copy)',
+        description: src.description,
+        iconKey: src.iconKey,
+        type: src.type == AgentType.rootOrchestrator
+            ? AgentType.orchestrator
+            : src.type,
+        parentId: src.parentId,
+        modelProvider: res.brain.provider,
+        modelName: res.brain.modelName,
+        readKnowledge: res.permissions.readKnowledge,
+        executeTools: res.permissions.executeTools,
+        canDelegate: res.permissions.canDelegate,
+        canCommunicate: res.permissions.canCommunicate,
+      ),
+    );
+  }
+
+  Future<void> deleteAgent(String agentId) async {
+    await _repo.deleteAgent(agentId);
+    final agents = await _repo.listByWorkspace(workspaceId);
+    final rels = await _repo.listRelationships(workspaceId);
+    if (!ref.mounted) return;
+    final deletedWasPanel = state.agentPanel.agentId == agentId;
+    final nextSelected = state.selectedAgentId == agentId
+        ? agents.firstOrNull?.id
+        : state.selectedAgentId;
+    state = state.copyWith(
+      agents: agents,
+      relationships: rels,
+      selectedAgentId: () => nextSelected,
+      agentPanel: deletedWasPanel
+          ? state.agentPanel.copyWith(
+              isOpen: agents.isNotEmpty && state.agentPanel.isOpen,
+              agentId: () => agents.firstOrNull?.id,
+            )
+          : state.agentPanel,
+      connectingFromId: () =>
+          state.connectingFromId == agentId ? null : state.connectingFromId,
+    );
+  }
+
+  Future<void> updateNodePosition(
+    HierarchyViewMode mode,
+    String agentId,
+    double x,
+    double y,
+  ) async {
+    final modeMap = <String, (double, double)>{
+      ...?state.customPositions[mode],
+      agentId: (x, y),
+    };
+    final nextCustom = <HierarchyViewMode, Map<String, (double, double)>>{
+      ...state.customPositions,
+      mode: modeMap,
+    };
+
+    // Optimistically update in memory so it stays put immediately.
+    state = state.copyWith(
+      customPositions: nextCustom,
+      agents: mode == HierarchyViewMode.graph
+          ? [
+              for (final a in state.agents)
+                if (a.id == agentId)
+                  a.copyWith(posX: () => x, posY: () => y)
+                else
+                  a,
+            ]
+          : state.agents,
+    );
+
+    final encoded = jsonEncode({
+      for (final e in modeMap.entries) e.key: [e.value.$1, e.value.$2],
+    });
+    await _repo.writeStudioPref(
+      workspaceId,
+      'node_positions_${mode.wireName}',
+      encoded,
+    );
+    if (mode == HierarchyViewMode.graph) {
+      await _repo.updatePosition(agentId, x, y);
+    }
+  }
+
+  Future<void> resetPositionsForMode(HierarchyViewMode mode) async {
+    final nextCustom = <HierarchyViewMode, Map<String, (double, double)>>{
+      ...state.customPositions,
+      mode: const {},
+    };
+    state = state.copyWith(customPositions: nextCustom);
+    await _repo.writeStudioPref(
+      workspaceId,
+      'node_positions_${mode.wireName}',
+      '{}',
+    );
+  }
+
+  Future<void> createRelationship({
+    required String sourceId,
+    required String targetId,
+    required RelationshipType type,
+    String? label,
+  }) async {
+    if (sourceId == targetId) return;
+    final rel = AgentRelationship(
+      id: _uuid.v4(),
+      workspaceId: workspaceId,
+      sourceAgentId: sourceId,
+      targetAgentId: targetId,
+      type: type,
+      label: label?.trim().isEmpty == true ? type.label : label?.trim(),
+      isSample: false,
+    );
+    await _repo.saveRelationship(rel);
+    final rels = await _repo.listRelationships(workspaceId);
+    if (ref.mounted) {
+      state = state.copyWith(relationships: rels, connectingFromId: () => null);
+    }
+  }
+
+  Future<void> deleteRelationship(String relationshipId) async {
+    await _repo.deleteRelationship(relationshipId);
+    final rels = await _repo.listRelationships(workspaceId);
+    if (ref.mounted) {
+      state = state.copyWith(relationships: rels);
+    }
+  }
+
+  // ---- Floating / Dockable Multi-Agent Chat Windows ----
+
+  void openChatWindow(String agentId) {
+    final existing = state.openChatWindows
+        .where((w) => w.agentId == agentId)
+        .firstOrNull;
+    if (existing != null) {
+      focusChatWindow(agentId);
+      return;
+    }
+    final cascade = (state.openChatWindows.length % 5) * 28.0;
+    final win = ChatWindowState(
+      agentId: agentId,
+      offset: Offset(86.0 + cascade, 54.0 + cascade),
+      size: const Size(440, 480),
+      zOrder: _nextZ++,
+    );
+    state = state.copyWith(
+      openChatWindows: [...state.openChatWindows, win],
+    );
+  }
+
+  void closeChatWindow(String agentId) {
+    state = state.copyWith(
+      openChatWindows: state.openChatWindows
+          .where((w) => w.agentId != agentId)
+          .toList(growable: false),
+    );
+  }
+
+  void focusChatWindow(String agentId) {
+    final z = _nextZ++;
+    state = state.copyWith(
+      openChatWindows: [
+        for (final w in state.openChatWindows)
+          if (w.agentId == agentId) w.copyWith(zOrder: z) else w,
+      ],
+    );
+  }
+
+  void updateChatWindow(
+    String agentId, {
+    Offset? offset,
+    Size? size,
+    ChatWindowDock? dock,
+  }) {
+    state = state.copyWith(
+      openChatWindows: [
+        for (final w in state.openChatWindows)
+          if (w.agentId == agentId)
+            w.copyWith(offset: offset, size: size, dock: dock)
+          else
+            w,
+      ],
+    );
+  }
+
+  /// Delegates a prompt from [fromAgentId] to [toAgentId], persisting it into
+  /// an `agent`-channel conversation (resuming [resumeConversationId] if given
+  /// or starting a new thread) and animating the delegation pulse on canvas.
+  Future<String> delegatePrompt({
+    required String fromAgentId,
+    required String toAgentId,
+    required String prompt,
+    String? resumeConversationId,
+  }) async {
+    final now = DateTime.now();
+    final fromAgent = state.agents.where((a) => a.id == fromAgentId).firstOrNull;
+    final convId = resumeConversationId ?? _uuid.v4();
+    if (resumeConversationId == null) {
+      await _repo.saveConversation(
+        AgentConversation(
+          id: convId,
+          agentId: toAgentId,
+          title: 'Delegated from ${fromAgent?.name ?? 'Orchestrator'}',
+          channel: ConversationChannel.agent,
+          peerAgentId: fromAgentId,
+          updatedAt: now,
+        ),
+      );
+    }
+    await _repo.addMessage(
+      AgentMessage(
+        id: _uuid.v4(),
+        conversationId: convId,
+        role: 'delegator',
+        content: 'From ${fromAgent?.name ?? 'Orchestrator'}: $prompt',
+        createdAt: now,
+      ),
+    );
+    ref.invalidate(agentResourcesProvider(toAgentId));
+
+    // Trigger live delegation edge pulse + thinking rings on canvas.
+    final pulseId = _uuid.v4();
+    state = state.copyWith(
+      thinkingAgentIds: {...state.thinkingAgentIds, fromAgentId, toAgentId},
+      activeDelegations: [
+        ...state.activeDelegations,
+        ActiveDelegation(
+          id: pulseId,
+          sourceAgentId: fromAgentId,
+          targetAgentId: toAgentId,
+          label: prompt,
+        ),
+      ],
+    );
+
+    final timer = Timer(const Duration(seconds: 4), () {
+      if (!ref.mounted) return;
+      final remaining = state.activeDelegations
+          .where((d) => d.id != pulseId)
+          .toList(growable: false);
+      final stillThinking = <String>{
+        for (final d in remaining) ...[d.sourceAgentId, d.targetAgentId],
+      };
+      state = state.copyWith(
+        activeDelegations: remaining,
+        thinkingAgentIds: stillThinking,
+      );
+    });
+    _pulseTimers.add(timer);
+    return convId;
+  }
+
+  /// Pulse a single agent as "thinking" briefly when a user sends a prompt.
+  void pulseAgentThinking(String agentId) {
+    state = state.copyWith(
+      thinkingAgentIds: {...state.thinkingAgentIds, agentId},
+    );
+    final timer = Timer(const Duration(seconds: 3), () {
+      if (!ref.mounted) return;
+      final stillFromDelegations = <String>{
+        for (final d in state.activeDelegations) ...[
+          d.sourceAgentId,
+          d.targetAgentId,
+        ],
+      };
+      final next = {...state.thinkingAgentIds}..remove(agentId);
+      next.addAll(stillFromDelegations);
+      state = state.copyWith(thinkingAgentIds: next);
+    });
+    _pulseTimers.add(timer);
+  }
+}
+
+final studioControllerProvider = NotifierProvider.autoDispose
+    .family<StudioController, StudioState, String>(StudioController.new);
+
+/// Lazy-loaded per-agent resources bundle.
+final agentResourcesProvider = FutureProvider.autoDispose
+    .family<AgentResourcesBundle, String>(
+      (ref, agentId) => ref.watch(agentRepositoryProvider).loadResources(agentId),
+    );

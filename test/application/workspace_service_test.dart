@@ -8,6 +8,7 @@ import 'package:antic/infrastructure/persistence/app_database.dart';
 import 'package:antic/infrastructure/workspace/drift_workspace_repository.dart';
 import 'package:antic/infrastructure/workspace/http_remote_workspace_gateway.dart';
 import 'package:antic/infrastructure/workspace/local_workspace_storage_io.dart';
+import 'package:antic/infrastructure/workspace/ssh_workspace_provisioner_stub.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +31,7 @@ void main() {
     remote: HttpRemoteWorkspaceGateway(
       Dio(BaseOptions(connectTimeout: const Duration(seconds: 2))),
     ),
+    sshProvisioner: const UnimplementedSshWorkspaceProvisioner(),
   );
 
   test('local workspace persists across restarts with a manifest', () async {
@@ -78,10 +80,13 @@ void main() {
     await db.close();
   });
 
-  test('connect never fakes success when the server is unreachable', () async {
+  test('discoverRemoteWorkspaces never fakes success when unreachable', () async {
     final db = AppDatabase(NativeDatabase.memory());
     await expectLater(
-      service(db).connect('http://127.0.0.1:9'),
+      service(db).discoverRemoteWorkspaces(
+        serverOrInvitation: 'http://127.0.0.1:9',
+        credential: 'test-token',
+      ),
       throwsA(
         isA<RemoteWorkspaceException>().having(
           (e) => e.kind,
@@ -108,5 +113,85 @@ void main() {
     final parsed = parseInvitation('https://lab.example.com:8443/antic/invite/XYZ9');
     expect(parsed.code, 'XYZ9');
     expect(parsed.endpoint.toString(), 'https://lab.example.com:8443/antic');
+  });
+
+  test('update modifies workspace name, description, and local manifest', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final svc = service(db);
+    final created = await svc.create(
+      const CreateWorkspaceRequest(
+        name: 'Alpha',
+        deployment: DeploymentType.local,
+      ),
+    );
+    final updated = await svc.update(
+      UpdateWorkspaceRequest(
+        id: created.id,
+        name: 'Alpha Prime',
+        description: 'Renamed workspace',
+      ),
+    );
+    expect(updated.name, 'Alpha Prime');
+    expect(updated.description, 'Renamed workspace');
+    final manifestJson = File(
+      p.join(created.location, WorkspaceManifest.fileName),
+    ).readAsStringSync();
+    expect(manifestJson, contains('Alpha Prime'));
+    expect(manifestJson, contains('Renamed workspace'));
+    await db.close();
+  });
+
+  test('delete removes workspace and optionally deletes local folder', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final svc = service(db);
+    final a = await svc.create(
+      const CreateWorkspaceRequest(name: 'KeepFiles', deployment: DeploymentType.local),
+    );
+    final b = await svc.create(
+      const CreateWorkspaceRequest(name: 'DropFiles', deployment: DeploymentType.local),
+    );
+
+    await svc.delete(a.id, deleteLocalFiles: false);
+    expect(await svc.findById(a.id), isNull);
+    expect(Directory(a.location).existsSync(), isTrue);
+
+    await svc.delete(b.id, deleteLocalFiles: true);
+    expect(await svc.findById(b.id), isNull);
+    expect(Directory(b.location).existsSync(), isFalse);
+    await db.close();
+  });
+
+  test('changing a local workspace folder moves files and removes old folder', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final svc = service(db);
+    final created = await svc.create(
+      const CreateWorkspaceRequest(
+        name: 'Movable',
+        deployment: DeploymentType.local,
+      ),
+    );
+    final oldDir = created.location;
+    final extraFile = File(p.join(oldDir, 'notes.txt'))
+      ..writeAsStringSync('keep me');
+    expect(extraFile.existsSync(), isTrue);
+
+    final newDir = p.join(temp.path, 'Relocated', 'MovableMoved');
+    final moved = await svc.update(
+      UpdateWorkspaceRequest(
+        id: created.id,
+        name: 'Movable Moved',
+        localLocation: newDir,
+      ),
+    );
+
+    expect(moved.location, newDir);
+    expect(moved.status, ConnectionStatus.ready);
+    expect(Directory(oldDir).existsSync(), isFalse);
+    expect(File(p.join(newDir, 'notes.txt')).readAsStringSync(), 'keep me');
+    expect(
+      File(p.join(newDir, WorkspaceManifest.fileName)).readAsStringSync(),
+      contains('Movable Moved'),
+    );
+    await db.close();
   });
 }

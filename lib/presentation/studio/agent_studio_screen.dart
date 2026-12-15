@@ -1,0 +1,879 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/routes.dart';
+import '../../application/agent/studio_controller.dart';
+import '../../application/app_prefs_provider.dart';
+import '../../application/workspace/opened_workspace.dart';
+import '../../core/layout/responsive_scale.dart';
+import '../../core/theme/antic_colors.dart';
+import '../../core/theme/antic_theme.dart';
+import '../../core/widgets/agent_icons.dart';
+import '../../core/widgets/antic_brand.dart';
+import '../../core/widgets/antic_button.dart';
+import '../../core/widgets/antic_panel.dart';
+import '../../core/widgets/antic_segmented.dart';
+import '../../core/widgets/deployment_style.dart';
+import '../../domain/agent/agent.dart';
+import '../../domain/agent/agent_types.dart';
+import '../../domain/workspace/workspace.dart';
+import '../../infrastructure/agent/agent_templates.dart';
+import 'widgets/agent_editor_dialog.dart';
+import 'widgets/contextual_action_menu.dart';
+import 'widgets/floating_sidebar.dart';
+import 'widgets/hierarchy_canvas.dart';
+import 'widgets/models_hub_view.dart';
+import 'widgets/studio_settings_view.dart';
+import 'widgets/unified_agent_panel.dart';
+import 'widgets/workspace_section_view.dart';
+
+/// Main ANTIC Agent Studio interface:
+/// - Compact top bar (ANTIC identity, workspace switcher, Radial/Tree/Graph
+///   view switcher, + Add Agent).
+/// - Floating draggable edge-snapping sidebar (Agent Studio / Workspace / Settings).
+/// - Centerpiece interactive hierarchy canvas.
+/// - Collapsible right-side Agent Inspector.
+class AgentStudioScreen extends ConsumerWidget {
+  const AgentStudioScreen({super.key, required this.workspaceId});
+
+  final String workspaceId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final workspaceAsync = ref.watch(openedWorkspaceProvider(workspaceId));
+    final studio = ref.watch(studioControllerProvider(workspaceId));
+    final controller = ref.read(studioControllerProvider(workspaceId).notifier);
+    final appPrefs = ref.watch(appPrefsProvider);
+    final rs = ResponsiveScale.of(context);
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (studio.connectingFromId != null) {
+            controller.cancelConnecting();
+          } else {
+            controller.selectAgent(null);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.digit1): () =>
+            controller.setViewMode(HierarchyViewMode.radial),
+        const SingleActivator(LogicalKeyboardKey.digit2): () =>
+            controller.setViewMode(HierarchyViewMode.tree),
+        const SingleActivator(LogicalKeyboardKey.digit3): () =>
+            controller.setViewMode(HierarchyViewMode.graph),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          body: AnticBackdrop(
+            child: SafeArea(
+              child: workspaceAsync.when(
+                loading: () => const Center(
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                error: (e, _) => Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('$e'),
+                      const SizedBox(height: Gap.md),
+                      AnticButton(
+                        label: 'Back to workspaces',
+                        variant: AnticButtonVariant.outline,
+                        onPressed: () => context.go(AppRoutes.onboarding),
+                      ),
+                    ],
+                  ),
+                ),
+                data: (ws) => Column(
+                  children: [
+                    _StudioTopBar(
+                      workspace: ws,
+                      studio: studio,
+                      rs: rs,
+                      onSwitchWorkspace: () => context.go(AppRoutes.onboarding),
+                      onViewChanged: controller.setViewMode,
+                      onAddAgent: () =>
+                          _openCreateAgent(context, studio, controller),
+                      themeMode: appPrefs.themeMode,
+                      onToggleTheme: () => ref
+                          .read(appPrefsProvider.notifier)
+                          .setThemeMode(
+                            appPrefs.themeMode == ThemeMode.dark
+                                ? ThemeMode.light
+                                : ThemeMode.dark,
+                          ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: _StudioBody(
+                        workspace: ws,
+                        studio: studio,
+                        controller: controller,
+                        rs: rs,
+                        onCreateAgent: (parentId) => _openCreateAgent(
+                          context,
+                          studio,
+                          controller,
+                          initialParentId: parentId,
+                        ),
+                        onEditAgent: (agent) =>
+                            _openEditAgent(context, studio, controller, agent),
+                        onOpenAgent: (agent) => context.push(
+                          AppRoutes.agentWorkspace(workspaceId, agent.id),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openCreateAgent(
+    BuildContext context,
+    StudioState studio,
+    StudioController controller, {
+    String? initialParentId,
+  }) async {
+    final result = await showAgentEditorDialog(
+      context,
+      allAgents: studio.agents,
+      workspaceModels: studio.workspaceModels,
+      initialParentId: initialParentId,
+      wouldCreateCycle: controller.wouldCreateCycle,
+    );
+    if (result == null) return;
+    await controller.createAgent(result.input);
+  }
+
+  Future<void> _openEditAgent(
+    BuildContext context,
+    StudioState studio,
+    StudioController controller,
+    AgentEntity agent,
+  ) async {
+    final result = await showAgentEditorDialog(
+      context,
+      allAgents: studio.agents,
+      workspaceModels: studio.workspaceModels,
+      editing: agent,
+      wouldCreateCycle: controller.wouldCreateCycle,
+    );
+    if (result == null) return;
+    await controller.updateAgent(
+      agent.copyWith(
+        name: result.input.name,
+        description: () => result.input.description,
+        iconKey: result.input.iconKey,
+        type: result.input.type,
+        parentId: () => result.input.parentId,
+      ),
+    );
+  }
+}
+
+class _StudioTopBar extends StatelessWidget {
+  const _StudioTopBar({
+    required this.workspace,
+    required this.studio,
+    required this.rs,
+    required this.onSwitchWorkspace,
+    required this.onViewChanged,
+    required this.onAddAgent,
+    required this.themeMode,
+    required this.onToggleTheme,
+  });
+
+  final Workspace workspace;
+  final StudioState studio;
+  final ResponsiveScale rs;
+  final VoidCallback onSwitchWorkspace;
+  final ValueChanged<HierarchyViewMode> onViewChanged;
+  final VoidCallback onAddAgent;
+  final ThemeMode themeMode;
+  final VoidCallback onToggleTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = rs.size.width < 760;
+    final veryNarrow = rs.size.width < 480;
+    final barHeight = rs.sp(54).clamp(44.0, 56.0);
+
+    return Container(
+      height: barHeight,
+      padding: EdgeInsets.symmetric(horizontal: rs.gap(10)),
+      color: AnticColors.obsidian.withValues(alpha: 0.85),
+      child: Row(
+        children: [
+          if (!veryNarrow) ...[
+            AnticBrand(scale: (0.34 * rs.scale).clamp(0.24, 0.38)),
+            SizedBox(width: rs.gap(8)),
+          ],
+          // Workspace switcher pill
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: InkWell(
+                key: const ValueKey('switch-workspace'),
+                onTap: onSwitchWorkspace,
+                borderRadius: BorderRadius.circular(AnticRadii.pill),
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: rs.gap(8),
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AnticColors.canvasBlack.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(AnticRadii.pill),
+                    border: Border.all(color: AnticColors.hairline),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        workspace.deployment.icon,
+                        size: 13,
+                        color: workspace.deployment.accent,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          workspace.name,
+                          key: const ValueKey('workspace-name'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: rs.sp(12).clamp(10.5, 13.5),
+                            fontWeight: FontWeight.w600,
+                            color: AnticColors.marble,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 13,
+                        color: AnticColors.textSecondary,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (studio.activeSection == StudioSection.agentStudio) ...[
+            const SizedBox(width: 6),
+            AnticSegmented<HierarchyViewMode>(
+              keyPrefix: 'studio-view',
+              semanticLabel: 'Hierarchy visualization mode',
+              selected: studio.viewMode,
+              onChanged: onViewChanged,
+              segments: [
+                AnticSegment(
+                  value: HierarchyViewMode.radial,
+                  label: veryNarrow ? 'R' : (compact ? 'Rad' : 'Radial'),
+                  icon: compact ? null : Icons.track_changes_rounded,
+                ),
+                AnticSegment(
+                  value: HierarchyViewMode.tree,
+                  label: veryNarrow ? 'T' : 'Tree',
+                  icon: compact ? null : Icons.account_tree_outlined,
+                ),
+                AnticSegment(
+                  value: HierarchyViewMode.graph,
+                  label: veryNarrow ? 'G' : 'Graph',
+                  icon: compact ? null : Icons.hub_outlined,
+                ),
+              ],
+            ),
+            SizedBox(width: rs.gap(8)),
+            if (veryNarrow)
+              IconButton(
+                key: const ValueKey('studio-add-agent'),
+                tooltip: 'Add Agent',
+                onPressed: onAddAgent,
+                icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
+                color: AnticColors.gold,
+                visualDensity: VisualDensity.compact,
+              )
+            else
+              SizedBox(
+                height: 34,
+                child: AnticButton(
+                  key: const ValueKey('studio-add-agent'),
+                  label: compact ? 'Add' : 'Add Agent',
+                  icon: Icons.add_rounded,
+                  onPressed: onAddAgent,
+                ),
+              ),
+          ],
+          if (!veryNarrow) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              key: const ValueKey('studio-toggle-theme'),
+              tooltip: themeMode == ThemeMode.dark
+                  ? 'Switch to Light theme'
+                  : 'Switch to Dark theme',
+              onPressed: onToggleTheme,
+              icon: Icon(
+                themeMode == ThemeMode.dark
+                    ? Icons.light_mode_outlined
+                    : Icons.dark_mode_outlined,
+                size: 19,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _StudioBody extends StatefulWidget {
+  const _StudioBody({
+    required this.workspace,
+    required this.studio,
+    required this.controller,
+    required this.rs,
+    required this.onCreateAgent,
+    required this.onEditAgent,
+    required this.onOpenAgent,
+  });
+
+  final Workspace workspace;
+  final StudioState studio;
+  final StudioController controller;
+  final ResponsiveScale rs;
+  final ValueChanged<String?> onCreateAgent;
+  final ValueChanged<AgentEntity> onEditAgent;
+  final ValueChanged<AgentEntity> onOpenAgent;
+
+  @override
+  State<_StudioBody> createState() => _StudioBodyState();
+}
+
+class _StudioBodyState extends State<_StudioBody> {
+  AgentPanelDock? _snapPreview;
+
+  Workspace get workspace => widget.workspace;
+  StudioState get studio => widget.studio;
+  StudioController get controller => widget.controller;
+  ResponsiveScale get rs => widget.rs;
+  ValueChanged<String?> get onCreateAgent => widget.onCreateAgent;
+  ValueChanged<AgentEntity> get onEditAgent => widget.onEditAgent;
+  ValueChanged<AgentEntity> get onOpenAgent => widget.onOpenAgent;
+
+  @override
+  Widget build(BuildContext context) {
+    final panel = studio.agentPanel;
+    final panelAgent = studio.panelAgent;
+    final showPanel =
+        studio.activeSection == StudioSection.agentStudio &&
+        panel.isOpen &&
+        panelAgent != null;
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        // Canvas + floating sidebar measure their own remaining box so docking
+        // automatically resizes BOTH the hierarchy canvas and sidebar bounds.
+        final canvasArea = LayoutBuilder(
+          builder: (context, canvasBox) => Stack(
+            children: [
+              Positioned.fill(child: _buildMainContent(context)),
+              FloatingStudioSidebar(
+                dockSide: studio.sidebarDock,
+                expanded: studio.sidebarExpanded,
+                activeSection: studio.activeSection,
+                containerSize: canvasBox.biggest,
+                onDockChanged: controller.setSidebarDock,
+                onToggleExpanded: controller.toggleSidebarExpanded,
+                onSectionSelected: controller.setSection,
+              ),
+              Positioned(
+                right: 10,
+                bottom: 8,
+                child: Tooltip(
+                  message: 'App Settings',
+                  child: IconButton(
+                    key: const ValueKey('studio-app-settings'),
+                    onPressed: () => context.push(AppRoutes.settings),
+                    icon: Icon(
+                      Icons.settings_outlined,
+                      size: 19,
+                      color: AnticColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+        Widget buildUnifiedPanel(Size available) => UnifiedAgentPanel(
+          workspaceId: workspace.id,
+          agent: panelAgent!,
+          allAgents: studio.agents,
+          workspaceModels: studio.workspaceModels,
+          panelState: panel,
+          canvasSize: available,
+          isThinking: studio.thinkingAgentIds.contains(panelAgent.id),
+          onTabChanged: controller.setAgentPanelTab,
+          onClose: controller.closeAgentPanel,
+          onToggleCollapsed: controller.toggleAgentPanelCollapsed,
+          onToggleMaximized: controller.toggleAgentPanelMaximized,
+          onUpdateGeometry: controller.updateAgentPanelGeometry,
+          onFocusAgentTab: controller.focusAgentTab,
+          onCloseAgentTab: controller.closeAgentTab,
+          onOpenModelsHub: () => controller.setSection(StudioSection.models),
+          onSnapPreviewChanged: (dock) {
+            if (_snapPreview != dock) setState(() => _snapPreview = dock);
+          },
+          onSaveAgent: controller.updateAgent,
+          onDelegateToChild: ({
+            required toAgentId,
+            required prompt,
+            resumeConversationId,
+          }) => controller.delegatePrompt(
+            fromAgentId: panelAgent.id,
+            toAgentId: toAgentId,
+            prompt: prompt,
+            resumeConversationId: resumeConversationId,
+          ),
+          onPromptSent: () => controller.pulseAgentThinking(panelAgent.id),
+        );
+
+        // Maximized or Floating mode overlays the canvas inside a Stack.
+        if (!showPanel ||
+            panel.maximized ||
+            panel.dock == AgentPanelDock.floating) {
+          return Stack(
+            children: [
+              Positioned.fill(child: canvasArea),
+              if (showPanel && _snapPreview != null)
+                _buildSnapZoneOverlay(_snapPreview!, box.biggest, panel),
+              if (showPanel) buildUnifiedPanel(box.biggest),
+            ],
+          );
+        }
+
+        // Docked Left / Right / Bottom resizes the hierarchy canvas cleanly.
+        if (panel.dock == AgentPanelDock.left ||
+            panel.dock == AgentPanelDock.right) {
+          final isLeft = panel.dock == AgentPanelDock.left;
+          final maxDockW = (box.maxWidth * 0.65).clamp(240.0, 760.0);
+          final dockW = panel.collapsed
+              ? (box.maxWidth < 360 ? 180.0 : 240.0)
+              : panel.dockWidth.clamp(240.0, maxDockW);
+          final dockedPanel = SizedBox(
+            width: dockW,
+            child: buildUnifiedPanel(Size(dockW, box.maxHeight)),
+          );
+          final splitter = _DockSplitter(
+            axis: Axis.vertical,
+            onDelta: (dx) {
+              if (panel.collapsed) return;
+              final nextW = isLeft ? dockW + dx : dockW - dx;
+              controller.updateAgentPanelGeometry(
+                dockWidth: nextW.clamp(240.0, maxDockW),
+                persist: false,
+              );
+            },
+            onEnd: () => controller.updateAgentPanelGeometry(
+              dockWidth: panel.dockWidth,
+              persist: true,
+            ),
+          );
+          return Row(
+            children: isLeft
+                ? [dockedPanel, splitter, Expanded(child: canvasArea)]
+                : [Expanded(child: canvasArea), splitter, dockedPanel],
+          );
+        }
+
+        // Docked Bottom
+        final maxDockH = (box.maxHeight * 0.72).clamp(180.0, 620.0);
+        final dockH = panel.collapsed
+            ? 48.0
+            : panel.dockHeight.clamp(180.0, maxDockH);
+        final dockedPanel = SizedBox(
+          height: dockH,
+          child: buildUnifiedPanel(Size(box.maxWidth, dockH)),
+        );
+        final splitter = _DockSplitter(
+          axis: Axis.horizontal,
+          onDelta: (dy) {
+            if (panel.collapsed) return;
+            controller.updateAgentPanelGeometry(
+              dockHeight: (dockH - dy).clamp(180.0, maxDockH),
+              persist: false,
+            );
+          },
+          onEnd: () => controller.updateAgentPanelGeometry(
+            dockHeight: panel.dockHeight,
+            persist: true,
+          ),
+        );
+        return Column(
+          children: [Expanded(child: canvasArea), splitter, dockedPanel],
+        );
+      },
+    );
+  }
+
+  Widget _buildSnapZoneOverlay(
+    AgentPanelDock dock,
+    Size containerSize,
+    AgentPanelState panel,
+  ) {
+    final maxW = (containerSize.width * 0.65).clamp(240.0, 760.0);
+    final maxH = (containerSize.height * 0.72).clamp(180.0, 620.0);
+    final previewW = panel.dockWidth.clamp(240.0, maxW);
+    final previewH = panel.dockHeight.clamp(180.0, maxH);
+
+    final (left, top, width, height) = switch (dock) {
+      AgentPanelDock.left => (8.0, 8.0, previewW - 8, containerSize.height - 16),
+      AgentPanelDock.right => (
+        containerSize.width - previewW,
+        8.0,
+        previewW - 8,
+        containerSize.height - 16,
+      ),
+      AgentPanelDock.bottom => (
+        8.0,
+        containerSize.height - previewH,
+        containerSize.width - 16,
+        previewH - 8,
+      ),
+      AgentPanelDock.floating => (0.0, 0.0, 0.0, 0.0),
+    };
+
+    return Positioned(
+      left: left,
+      top: top,
+      width: width,
+      height: height,
+      child: IgnorePointer(
+        child: Container(
+          decoration: BoxDecoration(
+            color: AnticColors.emerald.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: AnticColors.emerald.withValues(alpha: 0.65),
+              width: 1.5,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMainContent(BuildContext context) {
+    if (studio.activeSection == StudioSection.models) {
+      return ModelsHubView(workspace: workspace);
+    }
+    if (studio.activeSection == StudioSection.workspace) {
+      return WorkspaceSectionView(
+        workspace: workspace,
+        studio: studio,
+        controller: controller,
+        onChooseTemplate: () => _showTemplatePicker(context, controller),
+      );
+    }
+    if (studio.activeSection == StudioSection.settings) {
+      return const StudioSettingsView();
+    }
+    if (studio.isLoading) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    if (studio.error != null) {
+      return Center(child: InlineMessage.error('${studio.error}'));
+    }
+    if (studio.agents.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(Gap.xl),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: AnticPanel(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.hub_outlined,
+                    size: 32,
+                    color: AnticColors.gold,
+                  ),
+                  const SizedBox(height: Gap.md),
+                  Text(
+                    'Empty Workspace',
+                    style: TextStyle(
+                      fontFamily: AnticTheme.displayFont,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w600,
+                      color: AnticColors.marble,
+                    ),
+                  ),
+                  const SizedBox(height: Gap.xs),
+                  Text(
+                    'Start fresh by creating your first Root Orchestrator, or '
+                    'load the starter hierarchy template.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: AnticColors.textSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: Gap.lg),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: Gap.sm,
+                    runSpacing: Gap.sm,
+                    children: [
+                      AnticButton(
+                        key: const ValueKey('empty-create-agent'),
+                        label: 'Create First Agent',
+                        icon: Icons.add_rounded,
+                        onPressed: () => onCreateAgent(null),
+                      ),
+                      AnticButton(
+                        key: const ValueKey('empty-load-template'),
+                        label: 'Choose Template',
+                        icon: Icons.auto_awesome_outlined,
+                        variant: AnticButtonVariant.outline,
+                        onPressed: () =>
+                            _showTemplatePicker(context, controller),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return HierarchyCanvas(
+      agents: studio.agents,
+      relationships: studio.relationships,
+      viewMode: studio.viewMode,
+      treeOrientation: studio.treeOrientation,
+      selectedAgentId: studio.selectedAgentId,
+      connectingFromId: studio.connectingFromId,
+      collapsedIds: studio.collapsedIds,
+      savedPositions: studio.customPositions[studio.viewMode] ?? const {},
+      initialZoom: studio.canvasZoom,
+      initialPan: studio.canvasPan,
+      onCameraChanged: controller.saveCanvasCamera,
+      thinkingAgentIds: studio.thinkingAgentIds,
+      activeDelegations: studio.activeDelegations,
+      onSelectAgent: (id) => controller.selectAgent(id),
+      onOpenAgent: onOpenAgent,
+      onToggleCollapse: controller.toggleBranchCollapse,
+      onNodeMoved: (id, x, y) =>
+          controller.updateNodePosition(studio.viewMode, id, x, y),
+      onToggleTreeOrientation: controller.toggleTreeOrientation,
+      inspectorPopoverBuilder: null,
+      onCancelConnection: controller.cancelConnecting,
+      onCompleteConnection: (srcId, dstId) async {
+        final src = studio.agents.where((a) => a.id == srcId).firstOrNull;
+        final dst = studio.agents.where((a) => a.id == dstId).firstOrNull;
+        if (src == null || dst == null) return;
+        final choice = await showRelationshipDialog(
+          context,
+          sourceName: src.name,
+          targetName: dst.name,
+        );
+        if (choice != null) {
+          await controller.createRelationship(
+            sourceId: srcId,
+            targetId: dstId,
+            type: choice.$1,
+            label: choice.$2,
+          );
+        } else {
+          controller.cancelConnecting();
+        }
+      },
+      onContextualAction: (agent, action) async {
+        switch (action) {
+          case ContextualAgentAction.open:
+            onOpenAgent(agent);
+          case ContextualAgentAction.chat:
+            controller.openAgentPanel(agent.id, tab: AgentPanelTab.chat);
+          case ContextualAgentAction.addChild:
+            onCreateAgent(agent.id);
+          case ContextualAgentAction.addSibling:
+            onCreateAgent(agent.parentId);
+          case ContextualAgentAction.edit:
+            onEditAgent(agent);
+          case ContextualAgentAction.connect:
+            await controller.setViewMode(HierarchyViewMode.graph);
+            controller.startConnecting(agent.id);
+          case ContextualAgentAction.duplicate:
+            await controller.duplicateAgent(agent.id);
+          case ContextualAgentAction.configure:
+            controller.openAgentPanel(agent.id, tab: AgentPanelTab.configure);
+          case ContextualAgentAction.delete:
+            await controller.deleteAgent(agent.id);
+        }
+      },
+    );
+  }
+}
+
+Future<void> _showTemplatePicker(
+  BuildContext context,
+  StudioController controller,
+) async {
+  final picked = await showDialog<String>(
+    context: context,
+    barrierColor: AnticColors.barrier,
+    builder: (ctx) => Dialog(
+      backgroundColor: Theme.of(ctx).colorScheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AnticRadii.panel),
+        side: BorderSide(color: Theme.of(ctx).colorScheme.outline),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(Gap.xl),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Text(
+                    'Choose Hierarchy Template',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 19),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Gap.sm),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: AgentTemplateCatalog.all.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: Gap.sm),
+                  itemBuilder: (context, i) {
+                    final t = AgentTemplateCatalog.all[i];
+                    return InkWell(
+                      key: ValueKey('template-${t.id}'),
+                      onTap: () => Navigator.of(ctx).pop(t.id),
+                      borderRadius: BorderRadius.circular(AnticRadii.control),
+                      child: Container(
+                        padding: const EdgeInsets.all(Gap.md),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(
+                            AnticRadii.control,
+                          ),
+                          border: Border.all(
+                            color: Theme.of(context).colorScheme.outline,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              AgentIconCatalog.resolve(t.iconKey),
+                              color: Theme.of(context).colorScheme.primary,
+                              size: 22,
+                            ),
+                            const SizedBox(width: Gap.md),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${t.name} (${t.agentCount} agents)',
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    t.subtitle,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  if (picked != null) {
+    await controller.loadTemplate(picked);
+  }
+}
+
+/// Interactive resize divider placed between a docked [UnifiedAgentPanel] and
+/// the hierarchy canvas so dragging resizes both smoothly.
+class _DockSplitter extends StatefulWidget {
+  const _DockSplitter({
+    required this.axis,
+    required this.onDelta,
+    required this.onEnd,
+  });
+
+  final Axis axis;
+  final ValueChanged<double> onDelta;
+  final VoidCallback onEnd;
+
+  @override
+  State<_DockSplitter> createState() => _DockSplitterState();
+}
+
+class _DockSplitterState extends State<_DockSplitter> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final isVert = widget.axis == Axis.vertical;
+    return MouseRegion(
+      cursor: isVert
+          ? SystemMouseCursors.resizeColumn
+          : SystemMouseCursors.resizeRow,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanUpdate: (d) =>
+            widget.onDelta(isVert ? d.delta.dx : d.delta.dy),
+        onPanEnd: (_) => widget.onEnd(),
+        child: Container(
+          width: isVert ? 5 : double.infinity,
+          height: isVert ? double.infinity : 5,
+          color: _hovered
+              ? AnticColors.emerald.withValues(alpha: 0.45)
+              : AnticColors.hairline,
+        ),
+      ),
+    );
+  }
+}

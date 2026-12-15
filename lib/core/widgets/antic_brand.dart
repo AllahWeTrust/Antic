@@ -3,9 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/antic_colors.dart';
 import '../theme/antic_theme.dart';
 
-/// ANTIC emblem + wordmark, optionally with the tagline.
+/// Full ANTIC brand mark (emblem + wordmark + patina diamonds), with optional
+/// tagline.
 class AnticBrand extends StatelessWidget {
-  const AnticBrand({super.key, this.scale = 1, this.showTagline = true});
+  const AnticBrand({super.key, this.scale = 1, this.showTagline = false});
 
   final double scale;
   final bool showTagline;
@@ -14,7 +15,9 @@ class AnticBrand extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final emblemHeight = 52.0 * scale;
+    final logoHeight = 104.0 * scale;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+
     return Semantics(
       label: 'ANTIC. $tagline',
       header: true,
@@ -22,38 +25,12 @@ class AnticBrand extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Image.asset(
-                'assets/brand/antic_emblem.png',
-                height: emblemHeight,
-                filterQuality: FilterQuality.medium,
-                cacheHeight: (emblemHeight *
-                        MediaQuery.devicePixelRatioOf(context))
-                    .round(),
-              ),
-              SizedBox(width: 6 * scale),
-              ShaderMask(
-                blendMode: BlendMode.srcIn,
-                shaderCallback: (r) => const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0xFFE6CF9C), AnticColors.gold, Color(0xFFA9874E)],
-                ).createShader(r),
-                child: Text(
-                  'ANTIC',
-                  style: TextStyle(
-                    fontFamily: AnticTheme.displayFont,
-                    fontSize: 34 * scale,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 1.5 * scale,
-                    height: 1,
-                  ),
-                ),
-              ),
-            ],
+          Image.asset(
+            'assets/brand/antic_logo.png',
+            height: logoHeight,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+            cacheHeight: (logoHeight * dpr).round(),
           ),
           if (showTagline) ...[
             SizedBox(height: 10 * scale),
@@ -62,10 +39,10 @@ class AnticBrand extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontFamily: AnticTheme.displayFont,
-                fontSize: 11 * scale,
+                fontSize: 10.5 * scale,
                 fontWeight: FontWeight.w600,
-                letterSpacing: 1.6 * scale,
-                color: AnticColors.gold,
+                letterSpacing: 1.8 * scale,
+                color: AnticColors.heritageGold.withValues(alpha: 0.85),
               ),
             ),
           ],
@@ -74,4 +51,3 @@ class AnticBrand extends StatelessWidget {
     );
   }
 }
-

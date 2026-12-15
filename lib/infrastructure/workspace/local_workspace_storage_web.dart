@@ -23,5 +23,17 @@ class BrowserLocalWorkspaceStorage implements LocalWorkspaceStorage {
 
   @override
   Future<bool> exists(String location) async => true;
+
+  @override
+  Future<void> updateManifest(
+    String location,
+    WorkspaceManifest manifest,
+  ) async {}
+
+  @override
+  Future<void> move(String from, String to) async {}
+
+  @override
+  Future<void> delete(String location) async {}
 }
 

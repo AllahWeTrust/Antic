@@ -6,64 +6,88 @@ import '../../domain/workspace/server_address.dart';
 /// HTTP implementation of the ANTIC Workspace API (v1).
 ///
 /// Endpoints (relative to the server base URL):
-/// * `GET  /api/v1/workspace`                    – describe / verify
-/// * `POST /api/v1/workspaces`                   – provision
-/// * `POST /api/v1/invitations/{code}/accept`    – join
+/// * `GET  /api/v1/workspaces`                    – list accessible workspaces
+/// * `GET  /api/v1/provisioning/status`           – verify provisioning auth
+/// * `POST /api/v1/workspaces`                    – create new workspace
+/// * `POST /api/v1/invitations/{code}/resolve`    – authorize via invitation
 ///
-/// Every success requires a well-formed ANTIC response; anything else is
-/// reported as a failure. No connection is ever faked.
+/// Every success requires a well-formed ANTIC response; nothing is ever faked.
 class HttpRemoteWorkspaceGateway implements RemoteWorkspaceGateway {
   HttpRemoteWorkspaceGateway(this._dio, {this.cloudEndpoint});
 
   final Dio _dio;
 
-  /// Default ANTIC Cloud endpoint for bare invitation codes. `null` until a
-  /// hosted service exists.
+  /// Managed ANTIC Cloud endpoint, `null` until ANTIC Cloud hosting is live.
   final Uri? cloudEndpoint;
 
   static const int supportedApiVersion = 1;
 
   @override
-  Future<RemoteWorkspaceInfo> verify(Uri endpoint, {String? accessToken}) =>
-      _request(
-        endpoint,
-        () => _dio.getUri<Object?>(
-          endpoint.resolve('${endpoint.path}/api/v1/workspace'),
-          options: _options(accessToken),
-        ),
+  Future<List<RemoteWorkspaceInfo>> listAccessibleWorkspaces(
+    Uri endpoint, {
+    String? credential,
+  }) async {
+    try {
+      final response = await _dio.getUri<Object?>(
+        endpoint.resolve('${endpoint.path}/api/v1/workspaces'),
+        options: _options(credential),
       );
+      return _parseWorkspaceList(endpoint, response.data);
+    } on DioException catch (e) {
+      throw _mapError(e);
+    }
+  }
+
+  @override
+  Future<List<RemoteWorkspaceInfo>> resolveInvitation(
+    String invitation, {
+    String? accessToken,
+  }) async {
+    final parsed = parseInvitation(invitation, cloudEndpoint: cloudEndpoint);
+    try {
+      final response = await _dio.postUri<Object?>(
+        parsed.endpoint.resolve(
+          '${parsed.endpoint.path}/api/v1/invitations/'
+          '${Uri.encodeComponent(parsed.code)}/resolve',
+        ),
+        options: _options(accessToken),
+      );
+      return _parseWorkspaceList(parsed.endpoint, response.data);
+    } on DioException catch (e) {
+      throw _mapError(e);
+    }
+  }
 
   @override
   Future<RemoteWorkspaceInfo> createWorkspace(
     Uri endpoint, {
     required String name,
     String? description,
-    String? accessToken,
-  }) => _request(
-    endpoint,
-    () => _dio.postUri<Object?>(
-      endpoint.resolve('${endpoint.path}/api/v1/workspaces'),
-      data: {'name': name, 'description': ?description},
-      options: _options(accessToken),
-    ),
-  );
+    required String apiKey,
+    String? region,
+  }) async {
+    try {
+      // 1. Authenticate and verify workspace provisioning is authorized.
+      final authCheck = await _dio.getUri<Object?>(
+        endpoint.resolve('${endpoint.path}/api/v1/provisioning/status'),
+        options: _options(apiKey),
+      );
+      _verifyProvisioningAuthorized(authCheck.data);
 
-  @override
-  Future<RemoteWorkspaceInfo> acceptInvitation(
-    String invitation, {
-    String? accessToken,
-  }) {
-    final parsed = parseInvitation(invitation, cloudEndpoint: cloudEndpoint);
-    return _request(
-      parsed.endpoint,
-      () => _dio.postUri<Object?>(
-        parsed.endpoint.resolve(
-          '${parsed.endpoint.path}/api/v1/invitations/'
-          '${Uri.encodeComponent(parsed.code)}/accept',
-        ),
-        options: _options(accessToken),
-      ),
-    );
+      // 2. Submit workspace creation request inside the existing server.
+      final created = await _dio.postUri<Object?>(
+        endpoint.resolve('${endpoint.path}/api/v1/workspaces'),
+        data: {
+          'name': name,
+          'description': ?description,
+          'region': ?region,
+        },
+        options: _options(apiKey),
+      );
+      return _parseSingleWorkspace(endpoint, created.data);
+    } on DioException catch (e) {
+      throw _mapError(e);
+    }
   }
 
   Options _options(String? token) => Options(
@@ -74,33 +98,24 @@ class HttpRemoteWorkspaceGateway implements RemoteWorkspaceGateway {
     responseType: ResponseType.json,
   );
 
-  Future<RemoteWorkspaceInfo> _request(
-    Uri endpoint,
-    Future<Response<Object?>> Function() send,
-  ) async {
-    try {
-      final response = await send();
-      return _parse(endpoint, response.data);
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
-
-  RemoteWorkspaceInfo _parse(Uri endpoint, Object? data) {
+  void _verifyProvisioningAuthorized(Object? data) {
     if (data is! Map || data['service'] != 'antic') {
       throw const RemoteWorkspaceException(
         RemoteFailureKind.incompatible,
-        'The server responded, but it is not an ANTIC workspace server.',
+        'The server responded, but it is not an ANTIC server.',
       );
     }
-    final version = data['apiVersion'];
-    if (version is! int || version > supportedApiVersion) {
-      throw RemoteWorkspaceException(
-        RemoteFailureKind.incompatible,
-        'Unsupported ANTIC API version: $version.',
+    if (data['provisioningAuthorized'] != true) {
+      throw const RemoteWorkspaceException(
+        RemoteFailureKind.forbidden,
+        'This credential is not authorized to create workspaces on this server.',
       );
     }
-    final ws = data['workspace'];
+  }
+
+  RemoteWorkspaceInfo _parseSingleWorkspace(Uri endpoint, Object? data) {
+    final version = _validateEnvelope(data);
+    final ws = (data as Map)['workspace'];
     if (ws is! Map || ws['id'] is! String || ws['name'] is! String) {
       throw const RemoteWorkspaceException(
         RemoteFailureKind.incompatible,
@@ -116,12 +131,63 @@ class HttpRemoteWorkspaceGateway implements RemoteWorkspaceGateway {
     );
   }
 
+  List<RemoteWorkspaceInfo> _parseWorkspaceList(Uri endpoint, Object? data) {
+    final version = _validateEnvelope(data);
+    final map = data as Map;
+    final rawList = map['workspaces'];
+    if (rawList is List) {
+      return rawList
+          .whereType<Map>()
+          .where((w) => w['id'] is String && w['name'] is String)
+          .map(
+            (w) => RemoteWorkspaceInfo(
+              id: w['id'] as String,
+              name: w['name'] as String,
+              description: w['description'] as String?,
+              endpoint: endpoint,
+              apiVersion: version,
+            ),
+          )
+          .toList(growable: false);
+    }
+    if (map['workspace'] is Map) {
+      return [_parseSingleWorkspace(endpoint, data)];
+    }
+    throw const RemoteWorkspaceException(
+      RemoteFailureKind.incompatible,
+      'The server returned an invalid workspace list.',
+    );
+  }
+
+  int _validateEnvelope(Object? data) {
+    if (data is! Map || data['service'] != 'antic') {
+      throw const RemoteWorkspaceException(
+        RemoteFailureKind.incompatible,
+        'The server responded, but it is not an ANTIC workspace server.',
+      );
+    }
+    final version = data['apiVersion'];
+    if (version is! int || version > supportedApiVersion) {
+      throw RemoteWorkspaceException(
+        RemoteFailureKind.incompatible,
+        'Unsupported ANTIC API version: $version.',
+      );
+    }
+    return version;
+  }
+
   RemoteWorkspaceException _mapError(DioException e) {
     final status = e.response?.statusCode;
-    if (status == 401 || status == 403) {
+    if (status == 401) {
       return const RemoteWorkspaceException(
         RemoteFailureKind.unauthorized,
-        'Authentication required. Provide a valid access token.',
+        'Authentication failed. Check your API token or credential.',
+      );
+    }
+    if (status == 403) {
+      return const RemoteWorkspaceException(
+        RemoteFailureKind.forbidden,
+        'Permission denied for this operation.',
       );
     }
     if (status == 404) {
@@ -171,7 +237,7 @@ ParsedInvitation parseInvitation(String input, {Uri? cloudEndpoint}) {
   if (raw.isEmpty) {
     throw const RemoteWorkspaceException(
       RemoteFailureKind.invalidAddress,
-      'Enter an invitation code or URL.',
+      'Enter an invitation URL or code.',
     );
   }
   final uri = Uri.tryParse(raw);
@@ -206,16 +272,27 @@ ParsedInvitation parseInvitation(String input, {Uri? cloudEndpoint}) {
   if (!RegExp(r'^[A-Za-z0-9_-]{4,128}$').hasMatch(raw)) {
     throw const RemoteWorkspaceException(
       RemoteFailureKind.invalidAddress,
-      'Enter a valid invitation code or URL.',
+      'Enter a valid invitation URL or code.',
     );
   }
   if (cloudEndpoint == null) {
     throw const RemoteWorkspaceException(
       RemoteFailureKind.unavailable,
-      'ANTIC Cloud is not available yet. Paste the full invitation URL '
-      'that includes the server address.',
+      'ANTIC Cloud is not available yet. Include the server URL in your '
+      'invitation link.',
     );
   }
   return ParsedInvitation(cloudEndpoint, raw);
 }
 
+/// Returns true if [input] looks like an invitation link rather than a plain
+/// server base URL.
+bool looksLikeInvitationUrl(String input) {
+  final raw = input.trim();
+  if (raw.startsWith('antic://')) return true;
+  final uri = Uri.tryParse(raw);
+  if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+    return false;
+  }
+  return uri.pathSegments.any((s) => s == 'invite' || s == 'join');
+}
