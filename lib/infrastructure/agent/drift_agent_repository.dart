@@ -110,6 +110,9 @@ class DriftAgentRepository implements AgentRepository {
       await (_db.delete(
         _db.agentKnowledgeFiles,
       )..where((t) => t.agentId.equals(agentId))).go();
+      await (_db.delete(
+        _db.agentExecutionLogs,
+      )..where((t) => t.agentId.equals(agentId))).go();
       await (_db.delete(_db.agents)..where((t) => t.id.equals(agentId))).go();
     });
   }
@@ -188,6 +191,12 @@ class DriftAgentRepository implements AgentRepository {
     final fileRows = await (_db.select(
       _db.agentKnowledgeFiles,
     )..where((t) => t.agentId.equals(agentId))).get();
+    final execRows =
+        await (_db.select(_db.agentExecutionLogs)
+              ..where((t) => t.agentId.equals(agentId))
+              ..orderBy([(t) => OrderingTerm.desc(t.startedAt)])
+              ..limit(200))
+            .get();
 
     return AgentResourcesBundle(
       soul: soulRow == null
@@ -197,6 +206,8 @@ class DriftAgentRepository implements AgentRepository {
               purpose: soulRow.purpose,
               personality: soulRow.personality,
               systemInstructions: soulRow.systemInstructions,
+              behavioralPrinciples: soulRow.behavioralPrinciples,
+              constraints: soulRow.constraints,
               identityNotes: soulRow.identityNotes,
             ),
       brain: brainRow == null
@@ -206,9 +217,24 @@ class DriftAgentRepository implements AgentRepository {
               provider: brainRow.provider,
               modelName: brainRow.modelName,
               fallbackModel: brainRow.fallbackModel,
+              primaryModelId: brainRow.primaryModelId,
+              fallbackModelId: brainRow.fallbackModelId,
               reasoningMode: brainRow.reasoningMode,
+              planningBehavior: brainRow.planningBehavior,
+              taskDecomposition: brainRow.taskDecomposition,
+              contextManagement: brainRow.contextManagement,
+              decisionStrategy: brainRow.decisionStrategy,
+              responseStyle: brainRow.responseStyle,
+              errorHandling: brainRow.errorHandling,
+              delegationStrategy: brainRow.delegationStrategy,
               temperature: brainRow.temperature,
+              topP: brainRow.topP,
               maxTokens: brainRow.maxTokens,
+              toolCallingEnabled: brainRow.toolCallingEnabled,
+              memoryRetrievalMode: brainRow.memoryRetrievalMode,
+              memoryRetentionPolicy: brainRow.memoryRetentionPolicy,
+              scheduleMode: brainRow.scheduleMode,
+              scheduleExpression: brainRow.scheduleExpression,
               isLocalModel: brainRow.isLocalModel,
               apiCredentialRef: brainRow.apiCredentialRef,
             ),
@@ -221,6 +247,16 @@ class DriftAgentRepository implements AgentRepository {
               canDelegate: permRow.canDelegate,
               canCommunicate: permRow.canCommunicate,
               allowExternalNetwork: permRow.allowExternalNetwork,
+              allowInboundInvocation: permRow.allowInboundInvocation,
+              restrictToHierarchy: permRow.restrictToHierarchy,
+              writeWorkspaceFiles: permRow.writeWorkspaceFiles,
+              accessSharedKnowledge: permRow.accessSharedKnowledge,
+              accessMemory: permRow.accessMemory,
+              allowToolWrite: permRow.allowToolWrite,
+              allowToolDelete: permRow.allowToolDelete,
+              allowManualExecution: permRow.allowManualExecution,
+              allowScheduledExecution: permRow.allowScheduledExecution,
+              allowEventExecution: permRow.allowEventExecution,
             ),
       memories: memRows
           .map(
@@ -230,7 +266,12 @@ class DriftAgentRepository implements AgentRepository {
               title: r.title,
               content: r.content,
               category: r.category,
+              tier: MemoryTier.fromWire(r.tier),
+              source: r.source,
               createdAt: DateTime.fromMillisecondsSinceEpoch(r.createdAt),
+              updatedAt: r.updatedAt == null
+                  ? null
+                  : DateTime.fromMillisecondsSinceEpoch(r.updatedAt!),
             ),
           )
           .toList(growable: false),
@@ -293,6 +334,7 @@ class DriftAgentRepository implements AgentRepository {
             ),
           )
           .toList(growable: false),
+      executionLogs: execRows.map(_toExecutionLog).toList(growable: false),
     );
   }
 
@@ -305,6 +347,8 @@ class DriftAgentRepository implements AgentRepository {
           purpose: Value(s.purpose),
           personality: Value(s.personality),
           systemInstructions: Value(s.systemInstructions),
+          behavioralPrinciples: Value(s.behavioralPrinciples),
+          constraints: Value(s.constraints),
           identityNotes: Value(s.identityNotes),
         ),
       );
@@ -318,9 +362,24 @@ class DriftAgentRepository implements AgentRepository {
           provider: Value(b.provider),
           modelName: Value(b.modelName),
           fallbackModel: Value(b.fallbackModel),
+          primaryModelId: Value(b.primaryModelId),
+          fallbackModelId: Value(b.fallbackModelId),
           reasoningMode: Value(b.reasoningMode),
+          planningBehavior: Value(b.planningBehavior),
+          taskDecomposition: Value(b.taskDecomposition),
+          contextManagement: Value(b.contextManagement),
+          decisionStrategy: Value(b.decisionStrategy),
+          responseStyle: Value(b.responseStyle),
+          errorHandling: Value(b.errorHandling),
+          delegationStrategy: Value(b.delegationStrategy),
           temperature: Value(b.temperature),
+          topP: Value(b.topP),
           maxTokens: Value(b.maxTokens),
+          toolCallingEnabled: Value(b.toolCallingEnabled),
+          memoryRetrievalMode: Value(b.memoryRetrievalMode),
+          memoryRetentionPolicy: Value(b.memoryRetentionPolicy),
+          scheduleMode: Value(b.scheduleMode),
+          scheduleExpression: Value(b.scheduleExpression),
           isLocalModel: Value(b.isLocalModel),
           apiCredentialRef: Value(b.apiCredentialRef),
         ),
@@ -337,6 +396,16 @@ class DriftAgentRepository implements AgentRepository {
           canDelegate: Value(p.canDelegate),
           canCommunicate: Value(p.canCommunicate),
           allowExternalNetwork: Value(p.allowExternalNetwork),
+          allowInboundInvocation: Value(p.allowInboundInvocation),
+          restrictToHierarchy: Value(p.restrictToHierarchy),
+          writeWorkspaceFiles: Value(p.writeWorkspaceFiles),
+          accessSharedKnowledge: Value(p.accessSharedKnowledge),
+          accessMemory: Value(p.accessMemory),
+          allowToolWrite: Value(p.allowToolWrite),
+          allowToolDelete: Value(p.allowToolDelete),
+          allowManualExecution: Value(p.allowManualExecution),
+          allowScheduledExecution: Value(p.allowScheduledExecution),
+          allowEventExecution: Value(p.allowEventExecution),
         ),
       );
 
@@ -350,7 +419,10 @@ class DriftAgentRepository implements AgentRepository {
           title: m.title,
           content: m.content,
           category: m.category,
+          tier: Value(m.tier.wireName),
+          source: Value(m.source),
           createdAt: m.createdAt.millisecondsSinceEpoch,
+          updatedAt: Value(m.updatedAt?.millisecondsSinceEpoch),
         ),
       );
 
@@ -488,6 +560,58 @@ class DriftAgentRepository implements AgentRepository {
   Future<void> deleteKnowledgeFile(String fileId) => (_db.delete(
     _db.agentKnowledgeFiles,
   )..where((t) => t.id.equals(fileId))).go();
+
+  @override
+  Future<void> saveExecutionLog(AgentExecutionLog log) => _db
+      .into(_db.agentExecutionLogs)
+      .insertOnConflictUpdate(
+        AgentExecutionLogsCompanion.insert(
+          id: log.id,
+          agentId: log.agentId,
+          workspaceId: log.workspaceId,
+          executionType: log.executionType.wireName,
+          status: log.status.wireName,
+          summary: log.summary,
+          modelRef: Value(log.modelRef),
+          toolRef: Value(log.toolRef),
+          peerAgentId: Value(log.peerAgentId),
+          errorDetail: Value(log.errorDetail),
+          eventsJson: Value(log.eventsJson),
+          startedAt: log.startedAt.millisecondsSinceEpoch,
+          completedAt: Value(log.completedAt?.millisecondsSinceEpoch),
+          durationMs: Value(log.durationMs),
+        ),
+      );
+
+  @override
+  Future<List<AgentExecutionLog>> listExecutionLogs(String agentId) async {
+    final rows =
+        await (_db.select(_db.agentExecutionLogs)
+              ..where((t) => t.agentId.equals(agentId))
+              ..orderBy([(t) => OrderingTerm.desc(t.startedAt)])
+              ..limit(200))
+            .get();
+    return rows.map(_toExecutionLog).toList(growable: false);
+  }
+
+  AgentExecutionLog _toExecutionLog(AgentExecutionLogRow r) => AgentExecutionLog(
+    id: r.id,
+    agentId: r.agentId,
+    workspaceId: r.workspaceId,
+    executionType: ExecutionType.fromWire(r.executionType),
+    status: ExecutionStatus.fromWire(r.status),
+    summary: r.summary,
+    startedAt: DateTime.fromMillisecondsSinceEpoch(r.startedAt),
+    completedAt: r.completedAt == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(r.completedAt!),
+    durationMs: r.durationMs,
+    modelRef: r.modelRef,
+    toolRef: r.toolRef,
+    peerAgentId: r.peerAgentId,
+    errorDetail: r.errorDetail,
+    eventsJson: r.eventsJson,
+  );
 
   @override
   Future<String?> readStudioPref(String workspaceId, String key) async {

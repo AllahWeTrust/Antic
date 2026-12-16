@@ -48,6 +48,7 @@ class HierarchyCanvas extends StatefulWidget {
     required this.onCancelConnection,
     required this.onContextualAction,
     required this.onToggleTreeOrientation,
+    this.onResetLayout,
     this.initialZoom = 0.92,
     this.initialPan = Offset.zero,
     this.onCameraChanged,
@@ -73,6 +74,7 @@ class HierarchyCanvas extends StatefulWidget {
   final void Function(AgentEntity agent, ContextualAgentAction action)
   onContextualAction;
   final VoidCallback onToggleTreeOrientation;
+  final VoidCallback? onResetLayout;
   final double initialZoom;
   final Offset initialPan;
   final void Function(double zoom, Offset pan)? onCameraChanged;
@@ -92,7 +94,6 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
   late double _zoom = widget.initialZoom;
   final Map<String, Offset> _dragOverrides = {};
   late final AnimationController _pulseCtrl;
-  AnimationController? _cinematicCtrl;
 
   // 3D Graph camera angles (radians)
   double _yaw = 0.36;
@@ -119,54 +120,8 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
 
   @override
   void dispose() {
-    _cinematicCtrl?.dispose();
     _pulseCtrl.dispose();
     super.dispose();
-  }
-
-  /// Smooth cinematic camera zoom toward a node before opening its dedicated
-  /// Agent Workspace (skipped immediately if reduced motion is preferred).
-  Future<void> _openWithCinematicZoom(
-    AgentEntity agent,
-    Offset nodeScreenPos,
-    Size canvasSize,
-  ) async {
-    widget.onCameraChanged?.call(_zoom, _pan);
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    if (reducedMotion) {
-      widget.onOpenAgent(agent);
-      return;
-    }
-    final origZoom = _zoom;
-    final origPan = _pan;
-    final targetZoom = (origZoom * 1.45).clamp(_minZoom, _maxZoom);
-    final center = Offset(canvasSize.width / 2, canvasSize.height / 2);
-    final deltaToCenter = center - nodeScreenPos;
-    final targetPan = origPan + deltaToCenter * 0.45;
-
-    _cinematicCtrl?.dispose();
-    final ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 200),
-    );
-    _cinematicCtrl = ctrl;
-    final curve = CurvedAnimation(parent: ctrl, curve: Curves.easeOutCubic);
-    ctrl.addListener(() {
-      if (!mounted) return;
-      setState(() {
-        _zoom = origZoom + (targetZoom - origZoom) * curve.value;
-        _pan = Offset.lerp(origPan, targetPan, curve.value)!;
-      });
-    });
-    await ctrl.forward();
-    if (!mounted) return;
-    // Restore original camera coordinates right as we push so returning from
-    // Dedicated Agent Workspace lands cleanly on the saved view.
-    setState(() {
-      _zoom = origZoom;
-      _pan = origPan;
-    });
-    widget.onOpenAgent(agent);
   }
 
   @override
@@ -523,11 +478,7 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                         }
                                       },
                                       onDoubleTap: () =>
-                                          _openWithCinematicZoom(
-                                            agent,
-                                            p.screen,
-                                            size,
-                                          ),
+                                          widget.onOpenAgent(agent),
                                       onToggleCollapse: () =>
                                           widget.onToggleCollapse(agent.id),
                                       onDragUpdate: (screenDelta) {
@@ -583,13 +534,8 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                       anchor: Offset(p.screen.dx, p.screen.dy - nodeH / 2),
                       canvasSize: size,
                       canAddSibling: selectedAgent.parentId != null,
-                      onAction: (action) {
-                        if (action == ContextualAgentAction.open) {
-                          _openWithCinematicZoom(selectedAgent, p.screen, size);
-                        } else {
-                          widget.onContextualAction(selectedAgent, action);
-                        }
-                      },
+                      onAction: (action) =>
+                          widget.onContextualAction(selectedAgent, action),
                     );
                   },
                 ),
@@ -666,6 +612,8 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                       onZoomOut: () => _setZoom(_zoom * 0.85),
                       onZoomIn: () => _setZoom(_zoom * 1.18),
                       onFit: () => _fitToView(positions, size),
+                      onResetLayout: widget.onResetLayout,
+                      viewModeLabel: widget.viewMode.label,
                       onToggleTreeOrientation: widget.onToggleTreeOrientation,
                     ),
                   ),
@@ -713,6 +661,8 @@ class _CanvasZoomControls extends StatelessWidget {
     required this.onZoomOut,
     required this.onZoomIn,
     required this.onFit,
+    this.onResetLayout,
+    required this.viewModeLabel,
     required this.onToggleTreeOrientation,
   });
 
@@ -725,6 +675,8 @@ class _CanvasZoomControls extends StatelessWidget {
   final VoidCallback onZoomOut;
   final VoidCallback onZoomIn;
   final VoidCallback onFit;
+  final VoidCallback? onResetLayout;
+  final String viewModeLabel;
   final VoidCallback onToggleTreeOrientation;
 
   @override
@@ -840,6 +792,23 @@ class _CanvasZoomControls extends StatelessWidget {
               ),
             ),
           ),
+          if (onResetLayout != null)
+            Tooltip(
+              message: 'Reset $viewModeLabel layout positions',
+              child: InkWell(
+                key: const ValueKey('canvas-reset-layout'),
+                onTap: onResetLayout,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(
+                    Icons.restart_alt_rounded,
+                    size: 15,
+                    color: AnticColors.marble,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

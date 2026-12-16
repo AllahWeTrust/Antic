@@ -137,14 +137,19 @@ void main() {
       // Unified Agent Panel starts closed until opened
       expect(find.byKey(const ValueKey('unified-agent-panel')), findsNothing);
 
-      // Open Unified Agent Panel on Configure tab
-      await tester.tap(find.byKey(const ValueKey('ctx-configure')));
+      // Single unified button opens the Chat & Configure panel (no separate Open or Configure buttons)
+      expect(find.byKey(const ValueKey('ctx-open')), findsNothing);
+      expect(find.byKey(const ValueKey('ctx-configure')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('ctx-chat')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('unified-agent-panel')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('panel-tab-configure')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('cfg-tab-soul')), findsOneWidget);
       expect(find.byKey(const ValueKey('cfg-tab-brain')), findsOneWidget);
       expect(find.byKey(const ValueKey('cfg-tab-memory')), findsOneWidget);
       expect(find.byKey(const ValueKey('cfg-tab-models')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cfg-tab-activity')), findsOneWidget);
 
       // Switch to Chat tab inside the same Unified Agent Panel
       await tester.tap(find.byKey(const ValueKey('panel-tab-chat')));
@@ -173,6 +178,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('panel-maximize')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('panel-collapse')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('panel-minimized-squircle')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('panel-minimized-squircle')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('panel-close')));
       await tester.pumpAndSettle();
@@ -204,22 +215,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Synthesis Agent'), findsWidgets);
 
-      // Open Dedicated Agent Workspace via ctx-open (cinematic zoom) and return cleanly
-      await tester.tap(find.byKey(const ValueKey('ctx-open')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('agent-tab-soul')), findsOneWidget);
-      expect(find.byKey(const ValueKey('agent-tab-conversations')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('agent-ws-back')));
-      await tester.pumpAndSettle();
-
-      // Open Models sidebar destination and verify Hub, Playground & Providers
+      // Open Models sidebar destination and verify Local & Cloud tabs (Playground opens on-demand per model)
       await tester.tap(find.byKey(const ValueKey('nav-models')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('hf-search-input')), findsOneWidget);
-      await tester.tap(find.text('Playground'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('playground-input')), findsOneWidget);
-      await tester.tap(find.text('Providers'));
+      expect(find.text('Playground'), findsNothing);
+      await tester.tap(find.text('Cloud'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('provider-save-btn')), findsOneWidget);
     },

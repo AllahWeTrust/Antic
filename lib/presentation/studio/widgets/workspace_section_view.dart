@@ -1,6 +1,3 @@
-import 'dart:convert';
-
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,16 +5,13 @@ import '../../../application/agent/studio_controller.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
-import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/workspace.dart';
-import '../../../domain/workspace/workspace_manifest.dart';
 
 /// Workspace-level management dashboard:
 /// - Identity, deployment & storage location
-/// - Templates, layout reset & portable JSON export
-/// (Model management lives in the dedicated Models sidebar destination.)
+/// (Model management lives in Models; settings export/import lives in Settings.)
 class WorkspaceSectionView extends ConsumerWidget {
   const WorkspaceSectionView({
     super.key,
@@ -31,40 +25,6 @@ class WorkspaceSectionView extends ConsumerWidget {
   final StudioState studio;
   final StudioController controller;
   final VoidCallback onChooseTemplate;
-
-  Future<void> _exportPortableJson(BuildContext context, WidgetRef ref) async {
-    final hub = ref.read(modelHubControllerProvider(workspace.id));
-    final payload = {
-      'format': WorkspaceManifest.formatId,
-      'schemaVersion': WorkspaceManifest.currentSchemaVersion,
-      'workspace': {
-        'id': workspace.id,
-        'name': workspace.name,
-        'description': workspace.description,
-        'deployment': workspace.deployment.wireName,
-      },
-      'models': hub.models.map((m) => m.toJson()).toList(),
-      'agents': [
-        for (final a in studio.agents)
-          {
-            'id': a.id,
-            'parentId': a.parentId,
-            'name': a.name,
-            'type': a.type.wireName,
-            'iconKey': a.iconKey,
-          },
-      ],
-    };
-    await Clipboard.setData(
-      ClipboardData(text: const JsonEncoder.withIndent('  ').convert(payload)),
-    );
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Portable workspace JSON copied to clipboard.'),
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -141,41 +101,6 @@ class WorkspaceSectionView extends ConsumerWidget {
                       '${hub.models.length} registered models · '
                       '${hub.providers.length} provider connections',
                       style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: Gap.lg),
-                    Wrap(
-                      spacing: Gap.sm,
-                      runSpacing: Gap.sm,
-                      children: [
-                        AnticButton(
-                          label: 'Load Template',
-                          icon: Icons.auto_awesome_outlined,
-                          variant: AnticButtonVariant.outline,
-                          onPressed: onChooseTemplate,
-                        ),
-                        AnticButton(
-                          label: 'Reset Layout Positions',
-                          icon: Icons.restart_alt_rounded,
-                          variant: AnticButtonVariant.outline,
-                          onPressed: () async {
-                            await controller.resetPositionsForMode(
-                              studio.viewMode,
-                            );
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('All node positions reset.'),
-                              ),
-                            );
-                          },
-                        ),
-                        AnticButton(
-                          label: 'Export Portable JSON',
-                          icon: Icons.file_download_outlined,
-                          variant: AnticButtonVariant.outline,
-                          onPressed: () => _exportPortableJson(context, ref),
-                        ),
-                      ],
                     ),
                   ],
                 ),

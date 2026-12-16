@@ -1,6 +1,9 @@
+import 'dart:convert';
+
+import 'interaction_contract.dart';
 import 'model_types.dart';
 
-/// Workspace-scoped provider connection (API credentials + endpoint).
+/// Workspace-scoped provider connection (API credentials + endpoint + protocol template).
 class ProviderConnection {
   const ProviderConnection({
     required this.id,
@@ -9,6 +12,8 @@ class ProviderConnection {
     required this.name,
     required this.endpointUrl,
     this.apiKey = '',
+    this.requestTemplate,
+    this.templateConfigJson = '',
     this.isConnected = false,
     this.lastVerifiedAt,
     this.lastError,
@@ -20,14 +25,35 @@ class ProviderConnection {
   final String name;
   final String endpointUrl;
   final String apiKey;
+  final ProviderRequestTemplateKind? requestTemplate;
+  final String templateConfigJson;
   final bool isConnected;
   final DateTime? lastVerifiedAt;
   final String? lastError;
+
+  ProviderRequestTemplateKind get effectiveTemplate =>
+      requestTemplate ?? ProviderRequestTemplateKind.defaultForProvider(kind);
+
+  ProviderTemplateConfig get effectiveTemplateConfig {
+    final t = effectiveTemplate;
+    if (templateConfigJson.trim().isEmpty) {
+      return ProviderTemplateConfig.defaultsFor(t);
+    }
+    try {
+      final decoded = jsonDecode(templateConfigJson);
+      if (decoded is Map<String, dynamic>) {
+        return ProviderTemplateConfig.fromJson(decoded, fallbackKind: t);
+      }
+    } catch (_) {}
+    return ProviderTemplateConfig.defaultsFor(t);
+  }
 
   ProviderConnection copyWith({
     String? name,
     String? endpointUrl,
     String? apiKey,
+    ProviderRequestTemplateKind? requestTemplate,
+    String? templateConfigJson,
     bool? isConnected,
     DateTime? Function()? lastVerifiedAt,
     String? Function()? lastError,
@@ -38,6 +64,8 @@ class ProviderConnection {
     name: name ?? this.name,
     endpointUrl: endpointUrl ?? this.endpointUrl,
     apiKey: apiKey ?? this.apiKey,
+    requestTemplate: requestTemplate ?? this.requestTemplate,
+    templateConfigJson: templateConfigJson ?? this.templateConfigJson,
     isConnected: isConnected ?? this.isConnected,
     lastVerifiedAt: lastVerifiedAt != null
         ? lastVerifiedAt()
@@ -60,7 +88,15 @@ class WorkspaceModel {
     this.quantization = '',
     this.providerConnectionId,
     this.sourceRepo = '',
+    this.revision = '',
+    this.architecture = '',
+    this.parameterCount = '',
+    this.license = '',
     this.localPath = '',
+    this.manifestJson = '[]',
+    this.validationStatus = 'registered',
+    this.validationNotes = '',
+    this.metadataVerified = false,
     this.sizeBytes,
     this.checksumSha256 = '',
     required this.createdAt,
@@ -77,10 +113,59 @@ class WorkspaceModel {
   final String quantization;
   final String? providerConnectionId;
   final String sourceRepo;
+  final String revision;
+  final String architecture;
+  final String parameterCount;
+  final String license;
   final String localPath;
+  final String manifestJson;
+  final String validationStatus;
+  final String validationNotes;
+  final bool metadataVerified;
   final int? sizeBytes;
   final String checksumSha256;
   final DateTime createdAt;
+
+  WorkspaceModel copyWith({
+    String? name,
+    String? Function()? providerConnectionId,
+    String? revision,
+    String? architecture,
+    String? parameterCount,
+    String? license,
+    String? manifestJson,
+    String? validationStatus,
+    String? validationNotes,
+    bool? metadataVerified,
+    int? sizeBytes,
+    String? checksumSha256,
+  }) => WorkspaceModel(
+    id: id,
+    workspaceId: workspaceId,
+    name: name ?? this.name,
+    modelIdentifier: modelIdentifier,
+    variant: variant,
+    category: category,
+    source: source,
+    format: format,
+    quantization: quantization,
+    providerConnectionId: providerConnectionId != null
+        ? providerConnectionId()
+        : this.providerConnectionId,
+    sourceRepo: sourceRepo,
+    revision: revision ?? this.revision,
+    architecture: architecture ?? this.architecture,
+    parameterCount: parameterCount ?? this.parameterCount,
+    license: license ?? this.license,
+    localPath: localPath,
+    manifestJson: manifestJson ?? this.manifestJson,
+    validationStatus: validationStatus ?? this.validationStatus,
+    validationNotes: validationNotes ?? this.validationNotes,
+    metadataVerified: metadataVerified ?? this.metadataVerified,
+    sizeBytes: sizeBytes ?? this.sizeBytes,
+    checksumSha256: checksumSha256 ?? this.checksumSha256,
+    createdAt: createdAt,
+  );
 
   String get formattedSize {
     final b = sizeBytes;
@@ -102,7 +187,15 @@ class WorkspaceModel {
     'format': format.wireName,
     'quantization': quantization,
     'sourceRepo': sourceRepo,
+    'revision': revision,
+    'architecture': architecture,
+    'parameterCount': parameterCount,
+    'license': license,
     'localPath': localPath,
+    'manifestJson': manifestJson,
+    'validationStatus': validationStatus,
+    'validationNotes': validationNotes,
+    'metadataVerified': metadataVerified,
     'sizeBytes': sizeBytes,
     'checksumSha256': checksumSha256,
   };
@@ -245,6 +338,7 @@ class RemoteModelArtifact {
     required this.format,
     this.quantization = '',
     this.sha256 = '',
+    this.isCompanion = false,
   });
 
   final String name;
@@ -254,6 +348,7 @@ class RemoteModelArtifact {
   final ModelFormat format;
   final String quantization;
   final String sha256;
+  final bool isCompanion;
 
   String get formattedSize {
     if (sizeBytes <= 0) return 'Unknown size';
@@ -281,4 +376,100 @@ class RemoteRepoSummary {
   final int downloads;
   final int likes;
   final String pipelineTag;
+}
+
+class HfRepoMetadata {
+  const HfRepoMetadata({
+    required this.repoId,
+    this.architecture = '',
+    this.parameterCount = '',
+    this.license = '',
+    this.gated = false,
+    this.pipelineTag = '',
+    this.verified = false,
+  });
+
+  final String repoId;
+  final String architecture;
+  final String parameterCount;
+  final String license;
+  final bool gated;
+  final String pipelineTag;
+  final bool verified;
+}
+
+class LocalImportInspection {
+  const LocalImportInspection({
+    required this.directoryPath,
+    required this.name,
+    required this.primaryFormat,
+    this.quantization = '',
+    this.architecture = '',
+    this.metadataVerified = false,
+    this.weightFiles = const [],
+    this.companionFiles = const [],
+    this.totalBytes = 0,
+    this.warnings = const [],
+  });
+
+  final String directoryPath;
+  final String name;
+  final ModelFormat primaryFormat;
+  final String quantization;
+  final String architecture;
+  final bool metadataVerified;
+  final List<String> weightFiles;
+  final List<String> companionFiles;
+  final int totalBytes;
+  final List<String> warnings;
+}
+
+class OllamaModelVariant {
+  const OllamaModelVariant({
+    required this.fullTag,
+    required this.tag,
+    this.sizeBytes = 0,
+    this.quantization = '',
+    this.digest = '',
+    this.alreadyInstalled = false,
+  });
+
+  final String fullTag;
+  final String tag;
+  final int sizeBytes;
+  final String quantization;
+  final String digest;
+  final bool alreadyInstalled;
+
+  String get formattedSize {
+    if (sizeBytes <= 0) return 'Size resolved on pull';
+    if (sizeBytes < 1024 * 1024 * 1024) {
+      return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(sizeBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}
+
+class OllamaModelInspection {
+  const OllamaModelInspection({
+    required this.modelName,
+    required this.endpointUrl,
+    required this.variants,
+    this.architecture = '',
+    this.parameterCount = '',
+    this.license = '',
+    this.endpointReachable = false,
+    this.verified = false,
+    this.note = '',
+  });
+
+  final String modelName;
+  final String endpointUrl;
+  final List<OllamaModelVariant> variants;
+  final String architecture;
+  final String parameterCount;
+  final String license;
+  final bool endpointReachable;
+  final bool verified;
+  final String note;
 }

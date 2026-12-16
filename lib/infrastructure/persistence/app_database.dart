@@ -74,6 +74,9 @@ class AgentSouls extends Table {
   TextColumn get purpose => text().withDefault(const Constant(''))();
   TextColumn get personality => text().withDefault(const Constant(''))();
   TextColumn get systemInstructions => text().withDefault(const Constant(''))();
+  TextColumn get behavioralPrinciples =>
+      text().withDefault(const Constant(''))();
+  TextColumn get constraints => text().withDefault(const Constant(''))();
   TextColumn get identityNotes => text().withDefault(const Constant(''))();
 
   @override
@@ -85,12 +88,38 @@ class AgentBrains extends Table {
   TextColumn get agentId => text()();
   TextColumn get provider => text().withDefault(const Constant('OpenAI'))();
   TextColumn get modelName => text().withDefault(const Constant('gpt-4.1'))();
-  TextColumn get fallbackModel =>
-      text().withDefault(const Constant('claude-3.7-sonnet'))();
+  TextColumn get fallbackModel => text().withDefault(const Constant(''))();
+  TextColumn get primaryModelId => text().nullable()();
+  TextColumn get fallbackModelId => text().nullable()();
   TextColumn get reasoningMode =>
       text().withDefault(const Constant('Balanced'))();
+  TextColumn get planningBehavior =>
+      text().withDefault(const Constant('Direct'))();
+  TextColumn get taskDecomposition =>
+      text().withDefault(const Constant('Single-step'))();
+  TextColumn get contextManagement =>
+      text().withDefault(const Constant('Sliding window'))();
+  TextColumn get decisionStrategy =>
+      text().withDefault(const Constant('Deterministic'))();
+  TextColumn get responseStyle =>
+      text().withDefault(const Constant('Concise'))();
+  TextColumn get errorHandling =>
+      text().withDefault(const Constant('Surface error'))();
+  TextColumn get delegationStrategy =>
+      text().withDefault(const Constant('Manual'))();
   RealColumn get temperature => real().withDefault(const Constant(0.4))();
+  RealColumn get topP => real().withDefault(const Constant(1.0))();
   IntColumn get maxTokens => integer().withDefault(const Constant(4096))();
+  BoolColumn get toolCallingEnabled =>
+      boolean().withDefault(const Constant(true))();
+  TextColumn get memoryRetrievalMode =>
+      text().withDefault(const Constant('Recent + Relevant'))();
+  TextColumn get memoryRetentionPolicy =>
+      text().withDefault(const Constant('Unlimited'))();
+  TextColumn get scheduleMode =>
+      text().withDefault(const Constant('Manual'))();
+  TextColumn get scheduleExpression =>
+      text().withDefault(const Constant(''))();
   BoolColumn get isLocalModel => boolean().withDefault(const Constant(false))();
   TextColumn get apiCredentialRef => text().withDefault(const Constant(''))();
 
@@ -108,6 +137,25 @@ class AgentPermissionsTable extends Table {
       boolean().withDefault(const Constant(true))();
   BoolColumn get allowExternalNetwork =>
       boolean().withDefault(const Constant(false))();
+  BoolColumn get allowInboundInvocation =>
+      boolean().withDefault(const Constant(true))();
+  BoolColumn get restrictToHierarchy =>
+      boolean().withDefault(const Constant(false))();
+  BoolColumn get writeWorkspaceFiles =>
+      boolean().withDefault(const Constant(false))();
+  BoolColumn get accessSharedKnowledge =>
+      boolean().withDefault(const Constant(true))();
+  BoolColumn get accessMemory => boolean().withDefault(const Constant(true))();
+  BoolColumn get allowToolWrite =>
+      boolean().withDefault(const Constant(false))();
+  BoolColumn get allowToolDelete =>
+      boolean().withDefault(const Constant(false))();
+  BoolColumn get allowManualExecution =>
+      boolean().withDefault(const Constant(true))();
+  BoolColumn get allowScheduledExecution =>
+      boolean().withDefault(const Constant(false))();
+  BoolColumn get allowEventExecution =>
+      boolean().withDefault(const Constant(false))();
 
   @override
   Set<Column> get primaryKey => {agentId};
@@ -121,7 +169,10 @@ class AgentMemories extends Table {
   TextColumn get title => text()();
   TextColumn get content => text()();
   TextColumn get category => text()();
+  TextColumn get tier => text().withDefault(const Constant('long_term'))();
+  TextColumn get source => text().withDefault(const Constant('Explicit'))();
   IntColumn get createdAt => integer()();
+  IntColumn get updatedAt => integer().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -231,6 +282,8 @@ class ProviderConnections extends Table {
   TextColumn get name => text()();
   TextColumn get endpointUrl => text()();
   TextColumn get apiKey => text().withDefault(const Constant(''))();
+  TextColumn get requestTemplate => text().nullable()();
+  TextColumn get templateConfigJson => text().withDefault(const Constant(''))();
   BoolColumn get isConnected => boolean().withDefault(const Constant(false))();
   IntColumn get lastVerifiedAt => integer().nullable()();
   TextColumn get lastError => text().nullable()();
@@ -253,7 +306,17 @@ class WorkspaceModels extends Table {
   TextColumn get quantization => text().withDefault(const Constant(''))();
   TextColumn get providerConnectionId => text().nullable()();
   TextColumn get sourceRepo => text().withDefault(const Constant(''))();
+  TextColumn get revision => text().withDefault(const Constant(''))();
+  TextColumn get architecture => text().withDefault(const Constant(''))();
+  TextColumn get parameterCount => text().withDefault(const Constant(''))();
+  TextColumn get license => text().withDefault(const Constant(''))();
   TextColumn get localPath => text().withDefault(const Constant(''))();
+  TextColumn get manifestJson => text().withDefault(const Constant('[]'))();
+  TextColumn get validationStatus =>
+      text().withDefault(const Constant('registered'))();
+  TextColumn get validationNotes => text().withDefault(const Constant(''))();
+  BoolColumn get metadataVerified =>
+      boolean().withDefault(const Constant(false))();
   IntColumn get sizeBytes => integer().nullable()();
   TextColumn get checksumSha256 => text().withDefault(const Constant(''))();
   IntColumn get createdAt => integer()();
@@ -291,6 +354,28 @@ class ModelPlaygroundMessages extends Table {
   Set<Column> get primaryKey => {id};
 }
 
+@DataClassName('AgentExecutionLogRow')
+@TableIndex(name: 'idx_exec_log_agent', columns: {#agentId, #startedAt})
+class AgentExecutionLogs extends Table {
+  TextColumn get id => text()();
+  TextColumn get agentId => text()();
+  TextColumn get workspaceId => text()();
+  TextColumn get executionType => text()();
+  TextColumn get status => text()();
+  TextColumn get summary => text()();
+  TextColumn get modelRef => text().nullable()();
+  TextColumn get toolRef => text().nullable()();
+  TextColumn get peerAgentId => text().nullable()();
+  TextColumn get errorDetail => text().nullable()();
+  TextColumn get eventsJson => text().withDefault(const Constant('[]'))();
+  IntColumn get startedAt => integer()();
+  IntColumn get completedAt => integer().nullable()();
+  IntColumn get durationMs => integer().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
 @DriftDatabase(
   tables: [
     Workspaces,
@@ -307,6 +392,7 @@ class ModelPlaygroundMessages extends Table {
     AgentTools,
     AgentMcpServers,
     AgentKnowledgeFiles,
+    AgentExecutionLogs,
     StudioPrefs,
     ProviderConnections,
     WorkspaceModels,
@@ -331,7 +417,7 @@ class AppDatabase extends _$AppDatabase {
   );
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -364,6 +450,55 @@ class AppDatabase extends _$AppDatabase {
         await m.createTable(workspaceModels);
         await m.createTable(modelPlaygroundConversations);
         await m.createTable(modelPlaygroundMessages);
+      }
+      if (from < 5) {
+        await m.createTable(agentExecutionLogs);
+      }
+      if (from >= 2 && from < 5) {
+        await m.addColumn(agentSouls, agentSouls.behavioralPrinciples);
+        await m.addColumn(agentSouls, agentSouls.constraints);
+        await m.addColumn(agentBrains, agentBrains.primaryModelId);
+        await m.addColumn(agentBrains, agentBrains.fallbackModelId);
+        await m.addColumn(agentBrains, agentBrains.planningBehavior);
+        await m.addColumn(agentBrains, agentBrains.taskDecomposition);
+        await m.addColumn(agentBrains, agentBrains.contextManagement);
+        await m.addColumn(agentBrains, agentBrains.decisionStrategy);
+        await m.addColumn(agentBrains, agentBrains.responseStyle);
+        await m.addColumn(agentBrains, agentBrains.errorHandling);
+        await m.addColumn(agentBrains, agentBrains.delegationStrategy);
+        await m.addColumn(agentBrains, agentBrains.topP);
+        await m.addColumn(agentBrains, agentBrains.toolCallingEnabled);
+        await m.addColumn(agentBrains, agentBrains.memoryRetrievalMode);
+        await m.addColumn(agentBrains, agentBrains.memoryRetentionPolicy);
+        await m.addColumn(agentBrains, agentBrains.scheduleMode);
+        await m.addColumn(agentBrains, agentBrains.scheduleExpression);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.allowInboundInvocation);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.restrictToHierarchy);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.writeWorkspaceFiles);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.accessSharedKnowledge);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.accessMemory);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.allowToolWrite);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.allowToolDelete);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.allowManualExecution);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.allowScheduledExecution);
+        await m.addColumn(agentPermissionsTable, agentPermissionsTable.allowEventExecution);
+        await m.addColumn(agentMemories, agentMemories.tier);
+        await m.addColumn(agentMemories, agentMemories.source);
+        await m.addColumn(agentMemories, agentMemories.updatedAt);
+      }
+      if (from >= 4 && from < 6) {
+        await m.addColumn(workspaceModels, workspaceModels.revision);
+        await m.addColumn(workspaceModels, workspaceModels.architecture);
+        await m.addColumn(workspaceModels, workspaceModels.parameterCount);
+        await m.addColumn(workspaceModels, workspaceModels.license);
+        await m.addColumn(workspaceModels, workspaceModels.manifestJson);
+        await m.addColumn(workspaceModels, workspaceModels.validationStatus);
+        await m.addColumn(workspaceModels, workspaceModels.validationNotes);
+        await m.addColumn(workspaceModels, workspaceModels.metadataVerified);
+      }
+      if (from >= 4 && from < 7) {
+        await m.addColumn(providerConnections, providerConnections.requestTemplate);
+        await m.addColumn(providerConnections, providerConnections.templateConfigJson);
       }
     },
     beforeOpen: (details) async {

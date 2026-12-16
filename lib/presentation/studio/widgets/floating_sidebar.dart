@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/layout/edge_dock_layout.dart';
 import '../../../core/layout/responsive_scale.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
@@ -48,25 +49,22 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
     final margin = rs.gap(12);
 
     final barW = isHoriz
-        ? math.min(widget.containerSize.width - margin * 2, 232.0)
+        ? math.min(widget.containerSize.width - margin * 2, 188.0)
         : rs.sp(52).clamp(44.0, 56.0);
-    final barH = isHoriz ? rs.sp(48).clamp(42.0, 52.0) : 228.0;
+    final barH = isHoriz ? rs.sp(48).clamp(42.0, 52.0) : 186.0;
 
     final maxLeft = math.max(margin, widget.containerSize.width - barW - margin);
     final maxTop = math.max(margin, widget.containerSize.height - barH - margin);
 
-    final docked = switch (widget.dockSide) {
-      SidebarDockSide.left => Offset(margin, margin),
-      SidebarDockSide.right => Offset(maxLeft, margin),
-      SidebarDockSide.top => Offset(
-        ((widget.containerSize.width - barW) / 2).clamp(margin, maxLeft),
-        margin,
-      ),
-      SidebarDockSide.bottom => Offset(
-        ((widget.containerSize.width - barW) / 2).clamp(margin, maxLeft),
-        maxTop,
-      ),
-    };
+    final dockedRect = EdgeDockResolver.sidebarRect(
+      side: widget.dockSide,
+      bounds: widget.containerSize,
+      barW: barW,
+      barH: barH,
+      margin: margin,
+      occupied: EdgeDockResolver.fixedCanvasChromeRects(widget.containerSize),
+    );
+    final docked = dockedRect.topLeft;
 
     final pos = _dragPos ?? docked;
 
@@ -94,14 +92,6 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
         horizontalBar: isHoriz,
         selected: widget.activeSection == StudioSection.workspace,
         onTap: () => widget.onSectionSelected(StudioSection.workspace),
-      ),
-      _NavItem(
-        key: const ValueKey('nav-settings'),
-        icon: Icons.settings_outlined,
-        label: 'Settings',
-        horizontalBar: isHoriz,
-        selected: widget.activeSection == StudioSection.settings,
-        onTap: () => widget.onSectionSelected(StudioSection.settings),
       ),
     ];
 
@@ -167,10 +157,8 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
         child: Semantics(
           container: true,
           label: 'Navigation sidebar',
-          child: AnimatedContainer(
+          child: Container(
             key: const ValueKey('floating-sidebar'),
-            duration: AnticMotion.fast,
-            curve: AnticMotion.curve,
             width: isHoriz ? null : barW,
             height: isHoriz ? barH : null,
             padding: EdgeInsets.symmetric(

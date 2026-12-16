@@ -1,7 +1,12 @@
-import 'package:dio/dio.dart';
+import 'dart:convert';
 
+import 'package:dio/dio.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_types.dart';
+import 'provider_request_templates.dart';
 
 class ProviderVerifyResult {
   const ProviderVerifyResult({
@@ -15,13 +20,28 @@ class ProviderVerifyResult {
   final List<String> discoveredModels;
 }
 
-/// Provider-agnostic HTTP gateway for verifying connections and sending real
-/// chat completions to OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama,
-/// LM Studio, and OpenAI-compatible endpoints. Never fakes responses.
+/// Universal template-driven HTTP gateway for verifying provider connections
+/// and executing complete agentic interactions (OpenAI Responses API, Anthropic
+/// Messages API, Google Gemini GenerateContent, Ollama Chat, OpenAI-Compatible,
+/// and Custom Templates). Never fakes responses and never executes tools.
 class ModelProviderGateway {
   ModelProviderGateway(this._dio);
 
   final Dio _dio;
+  static const _uuid = Uuid();
+  static const int _maxInspections = 30;
+  final List<RequestInspectionRecord> _inspections = [];
+
+  /// Most recent sanitized request/response traces for the Request Inspector.
+  List<RequestInspectionRecord> get recentInspections =>
+      List.unmodifiable(_inspections);
+
+  void _recordInspection(RequestInspectionRecord rec) {
+    _inspections.insert(0, rec);
+    if (_inspections.length > _maxInspections) {
+      _inspections.removeRange(_maxInspections, _inspections.length);
+    }
+  }
 
   Future<ProviderVerifyResult> verifyConnection(ProviderConnection p) async {
     final base = p.endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
@@ -128,9 +148,194 @@ class ModelProviderGateway {
     }
   }
 
-  /// Sends a real chat completion request for Model Playground.
-  /// Throws a clear, factual error if the model has no connected runtime or
-  /// the endpoint rejects the request.
+  /// Executes a provider-independent [AnticInteractionRequest] through the
+  /// resolved [ProviderRequestTemplate], supporting both JSON and streaming
+  /// protocols, normalizing text / reasoning / tool calls / usage / errors,
+  /// and recording a sanitized trace for the Request Inspector.
+  Future<AnticInteractionResponse> executeInteraction({
+    required AnticInteractionRequest request,
+    required ProviderConnection provider,
+    ProviderRequestTemplateKind? templateOverride,
+    void Function(AnticStreamEvent event)? onStreamEvent,
+  }) async {
+    final templateKind = templateOverride ?? provider.effectiveTemplate;
+    final template = ProviderTemplateRegistry.resolve(templateKind);
+    final prepared = ProviderTemplateRegistry.buildConfiguredRequest(
+      request,
+      provider,
+      templateOverride: templateKind,
+    );
+    final startedAt = DateTime.now();
+    final streamLog = <String>[];
+    int? statusCode;
+
+    try {
+      if (request.stream) {
+        final res = await _dio.request<ResponseBody>(
+          prepared.url,
+          data: prepared.body,
+          queryParameters: prepared.queryParameters.isEmpty
+              ? null
+              : prepared.queryParameters,
+          options: Options(
+            method: prepared.method,
+            headers: prepared.headers,
+            responseType: ResponseType.stream,
+          ),
+        );
+        statusCode = res.statusCode;
+        final textBuf = StringBuffer();
+        final reasoningBuf = StringBuffer();
+        final toolCalls = <AnticToolCall>[];
+        var finishReason = 'completed';
+
+        final stream = res.data?.stream;
+        if (stream != null) {
+          var lineBuf = '';
+          await for (final chunk in stream) {
+            lineBuf += utf8.decode(chunk, allowMalformed: true);
+            final lines = lineBuf.split('\n');
+            lineBuf = lines.removeLast();
+            for (final line in lines) {
+              for (final ev in template.parseStreamLine(line)) {
+                onStreamEvent?.call(ev);
+                if (streamLog.length < 120) {
+                  streamLog.add('${ev.type.name}: ${ev.text}');
+                }
+                switch (ev.type) {
+                  case AnticStreamEventType.textDelta:
+                    textBuf.write(ev.text);
+                  case AnticStreamEventType.reasoningDelta:
+                    reasoningBuf.write(ev.text);
+                  case AnticStreamEventType.toolCall:
+                    if (ev.toolCall != null) toolCalls.add(ev.toolCall!);
+                  case AnticStreamEventType.done:
+                    if (ev.finishReason != null) {
+                      finishReason = ev.finishReason!;
+                    }
+                  case AnticStreamEventType.error:
+                    throw Exception(ev.text);
+                }
+              }
+            }
+          }
+        }
+
+        final normalized = AnticInteractionResponse(
+          text: textBuf.toString().trim(),
+          reasoningText: reasoningBuf.toString().trim(),
+          toolCalls: toolCalls,
+          finishReason: finishReason,
+        );
+        _recordInspection(
+          RequestInspectionRecord(
+            id: _uuid.v4(),
+            connectionName: provider.name,
+            template: templateKind,
+            method: prepared.method,
+            sanitizedUrl: RequestInspectionRecord.sanitizeUrl(
+              prepared.url,
+              prepared.queryParameters,
+            ),
+            sanitizedHeaders: RequestInspectionRecord.sanitizeHeaders(
+              prepared.headers,
+            ),
+            payload: prepared.body,
+            streamEvents: streamLog,
+            statusCode: statusCode,
+            normalizedResponse: normalized,
+            durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+            timestamp: startedAt,
+          ),
+        );
+        return normalized;
+      }
+
+      final res = await _dio.request<Map<String, dynamic>>(
+        prepared.url,
+        data: prepared.body,
+        queryParameters: prepared.queryParameters.isEmpty
+            ? null
+            : prepared.queryParameters,
+        options: Options(method: prepared.method, headers: prepared.headers),
+      );
+      statusCode = res.statusCode;
+      final normalized = template.parseResponse(res.data ?? const {});
+      _recordInspection(
+        RequestInspectionRecord(
+          id: _uuid.v4(),
+          connectionName: provider.name,
+          template: templateKind,
+          method: prepared.method,
+          sanitizedUrl: RequestInspectionRecord.sanitizeUrl(
+            prepared.url,
+            prepared.queryParameters,
+          ),
+          sanitizedHeaders: RequestInspectionRecord.sanitizeHeaders(
+            prepared.headers,
+          ),
+          payload: prepared.body,
+          statusCode: statusCode,
+          normalizedResponse: normalized,
+          durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+          timestamp: startedAt,
+        ),
+      );
+      return normalized;
+    } on DioException catch (e) {
+      statusCode = e.response?.statusCode;
+      final msg = statusCode != null
+          ? 'HTTP $statusCode from ${provider.name}: ${e.response?.data ?? e.message}'
+          : 'Request to ${provider.name} failed (${e.type.name}): ${e.message}';
+      _recordInspection(
+        RequestInspectionRecord(
+          id: _uuid.v4(),
+          connectionName: provider.name,
+          template: templateKind,
+          method: prepared.method,
+          sanitizedUrl: RequestInspectionRecord.sanitizeUrl(
+            prepared.url,
+            prepared.queryParameters,
+          ),
+          sanitizedHeaders: RequestInspectionRecord.sanitizeHeaders(
+            prepared.headers,
+          ),
+          payload: prepared.body,
+          streamEvents: streamLog,
+          statusCode: statusCode,
+          error: msg,
+          durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+          timestamp: startedAt,
+        ),
+      );
+      throw Exception(msg);
+    } catch (e) {
+      _recordInspection(
+        RequestInspectionRecord(
+          id: _uuid.v4(),
+          connectionName: provider.name,
+          template: templateKind,
+          method: prepared.method,
+          sanitizedUrl: RequestInspectionRecord.sanitizeUrl(
+            prepared.url,
+            prepared.queryParameters,
+          ),
+          sanitizedHeaders: RequestInspectionRecord.sanitizeHeaders(
+            prepared.headers,
+          ),
+          payload: prepared.body,
+          streamEvents: streamLog,
+          statusCode: statusCode,
+          error: '$e',
+          durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+          timestamp: startedAt,
+        ),
+      );
+      rethrow;
+    }
+  }
+
+  /// Sends a direct Model Playground completion using the unified template engine.
   Future<String> sendPlaygroundCompletion({
     required WorkspaceModel model,
     required ProviderConnection? provider,
@@ -141,110 +346,30 @@ class ModelProviderGateway {
     if (model.category == ModelCategory.localArtifact && provider == null) {
       throw Exception(
         'This model (${model.name}) is a downloaded ${model.format.label} artifact '
-        'at "${model.localPath}". Connect a compatible local inference endpoint '
-        '(e.g. Ollama, LM Studio, or llama.cpp OpenAI-compatible server) in Provider Connections to run inference.',
+        'at "${model.localPath}". Assign a compatible local inference engine in '
+        'Model Details (i icon) to run inference.',
       );
     }
     if (provider == null) {
       throw Exception(
-        'No Provider Connection linked to "${model.name}". Configure one in Provider Connections.',
+        'No Provider Connection linked to "${model.name}". Configure one in Models → Cloud or Model Details.',
       );
     }
-    final base = provider.endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
-    final messagesPayload = <Map<String, String>>[
-      if (systemPrompt.trim().isNotEmpty)
-        {'role': 'system', 'content': systemPrompt.trim()},
-      for (final m in history) {'role': m.role, 'content': m.content},
-    ];
 
-    switch (provider.kind) {
-      case ProviderKind.ollama:
-        final res = await _dio.post<Map<String, dynamic>>(
-          '$base/api/chat',
-          data: {
-            'model': model.modelIdentifier,
-            'messages': messagesPayload,
-            'stream': false,
-            'options': {'temperature': temperature},
-          },
-        );
-        final msg = res.data?['message'] as Map<String, dynamic>?;
-        return (msg?['content'] as String? ?? '').trim();
-
-      case ProviderKind.anthropic:
-        final res = await _dio.post<Map<String, dynamic>>(
-          '$base/messages',
-          data: {
-            'model': model.modelIdentifier,
-            'max_tokens': 2048,
-            'temperature': temperature,
-            if (systemPrompt.trim().isNotEmpty) 'system': systemPrompt.trim(),
-            'messages': [
-              for (final m in history) {'role': m.role, 'content': m.content},
-            ],
-          },
-          options: Options(
-            headers: {
-              'x-api-key': provider.apiKey.trim(),
-              'anthropic-version': '2023-06-01',
-            },
-          ),
-        );
-        final content = res.data?['content'] as List<dynamic>? ?? const [];
-        final first = content.firstOrNull as Map<String, dynamic>?;
-        return (first?['text'] as String? ?? '').trim();
-
-      case ProviderKind.googleGemini:
-        final res = await _dio.post<Map<String, dynamic>>(
-          '$base/models/${model.modelIdentifier}:generateContent',
-          queryParameters: {'key': provider.apiKey.trim()},
-          data: {
-            'contents': [
-              for (final m in history)
-                {
-                  'role': m.role == 'assistant' ? 'model' : 'user',
-                  'parts': [
-                    {'text': m.content},
-                  ],
-                },
-            ],
-            'generationConfig': {'temperature': temperature},
-          },
-        );
-        final cands = res.data?['candidates'] as List<dynamic>? ?? const [];
-        final first = cands.firstOrNull as Map<String, dynamic>?;
-        final parts =
-            (first?['content'] as Map<String, dynamic>?)?['parts']
-                as List<dynamic>? ??
-            const [];
-        return ((parts.firstOrNull as Map<String, dynamic>?)?['text']
-                    as String? ??
-                '')
-            .trim();
-
-      case ProviderKind.openai:
-      case ProviderKind.openRouter:
-      case ProviderKind.lmStudio:
-      case ProviderKind.openaiCompatible:
-      case ProviderKind.customEndpoint:
-        final res = await _dio.post<Map<String, dynamic>>(
-          '$base/chat/completions',
-          data: {
-            'model': model.modelIdentifier,
-            'messages': messagesPayload,
-            'temperature': temperature,
-          },
-          options: Options(
-            headers: {
-              if (provider.apiKey.trim().isNotEmpty)
-                'Authorization': 'Bearer ${provider.apiKey.trim()}',
-            },
-          ),
-        );
-        final choices = res.data?['choices'] as List<dynamic>? ?? const [];
-        final first = choices.firstOrNull as Map<String, dynamic>?;
-        final msg = first?['message'] as Map<String, dynamic>?;
-        return (msg?['content'] as String? ?? '').trim();
-    }
+    final response = await executeInteraction(
+      provider: provider,
+      request: AnticInteractionRequest(
+        modelIdentifier: model.modelIdentifier,
+        systemInstructions: systemPrompt,
+        temperature: temperature,
+        messages: [
+          for (final m in history)
+            m.role == 'assistant'
+                ? AnticInteractionMessage.agent(m.content)
+                : AnticInteractionMessage.human(m.content),
+        ],
+      ),
+    );
+    return response.text;
   }
 }

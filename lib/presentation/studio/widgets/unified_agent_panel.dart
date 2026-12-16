@@ -1,11 +1,16 @@
+import 'dart:convert';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../application/agent/agent_execution_layer.dart';
 import '../../../application/agent/studio_controller.dart';
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
+import '../../../core/layout/edge_dock_layout.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/agent_icons.dart';
@@ -13,8 +18,11 @@ import '../../../core/widgets/antic_button.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_repository.dart';
 import '../../../domain/agent/agent_types.dart';
+import '../../../domain/model/interaction_contract.dart';
 import '../../../domain/model/model_entities.dart';
-import '../../../domain/model/model_types.dart';
+import 'agent_config_sections.dart';
+import 'icon_picker_dialog.dart';
+import 'request_inspector_dialog.dart';
 
 /// Unified, IDE-inspector-grade Agent Panel combining:
 /// - **Chat** tab (history, Mixed/Human/Agent filters, streaming indicator,
@@ -41,11 +49,13 @@ class UnifiedAgentPanel extends ConsumerStatefulWidget {
     required this.onUpdateGeometry,
     required this.onSaveAgent,
     required this.onDelegateToChild,
-    required this.onPromptSent,
+    required this.onExecutionStatusChanged,
+    this.wouldCreateCycle,
     this.onFocusAgentTab,
     this.onCloseAgentTab,
     this.onOpenModelsHub,
     this.onSnapPreviewChanged,
+    this.occupiedEdgeRects = const [],
   });
 
   final String workspaceId;
@@ -73,11 +83,13 @@ class UnifiedAgentPanel extends ConsumerStatefulWidget {
     required String prompt,
     String? resumeConversationId,
   }) onDelegateToChild;
-  final VoidCallback onPromptSent;
+  final ValueChanged<AgentStatus> onExecutionStatusChanged;
+  final bool Function(String agentId, String? parentId)? wouldCreateCycle;
   final ValueChanged<String>? onFocusAgentTab;
   final ValueChanged<String>? onCloseAgentTab;
   final VoidCallback? onOpenModelsHub;
   final ValueChanged<AgentPanelDock?>? onSnapPreviewChanged;
+  final List<Rect> occupiedEdgeRects;
 
   @override
   ConsumerState<UnifiedAgentPanel> createState() => _UnifiedAgentPanelState();
@@ -91,6 +103,15 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
   Offset? _liveFloatOffset;
   Size? _liveFloatSize;
   AgentPanelDock? _currentSnapPreview;
+  Offset? _minimizedDragPos;
+  SidebarDockSide? _minimizedEdge;
+  final ScrollController _tabScrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _tabScrollCtrl.dispose();
+    super.dispose();
+  }
 
   AgentPanelDock? _detectSnapEdge(Offset offset, Size size) {
     if (offset.dx <= _snapMargin) return AgentPanelDock.left;
@@ -112,7 +133,8 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
   @override
   void didUpdateWidget(covariant UnifiedAgentPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.panelState.dock != widget.panelState.dock) {
+    if (oldWidget.panelState.dock != widget.panelState.dock &&
+        widget.panelState.dock != AgentPanelDock.floating) {
       _liveFloatOffset = null;
       _liveFloatSize = null;
     }
@@ -141,23 +163,47 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
   void _onFloatingDragUpdate(DragUpdateDetails d) {
     if (widget.panelState.maximized) return;
     if (widget.panelState.dock != AgentPanelDock.floating) {
-      // Seamlessly undock into floating mode when dragging header away from edge.
-      final cur = _computeFloatingRect();
-      final next = Offset(
-        (cur.left + d.delta.dx).clamp(
-          64.0,
-          (widget.canvasSize.width - cur.width - 64).clamp(64.0, double.infinity),
+      // Seamlessly undock into floating mode right from the current docked edge.
+      final curSize = _computeFloatingRect().size;
+      final startOrigin = switch (widget.panelState.dock) {
+        AgentPanelDock.left => const Offset(18, 24),
+        AgentPanelDock.right => Offset(
+          (widget.canvasSize.width - curSize.width - 18).clamp(
+            18.0,
+            double.infinity,
+          ),
+          24,
         ),
-        (cur.top + d.delta.dy).clamp(
-          48.0,
-          (widget.canvasSize.height - cur.height - 64).clamp(48.0, double.infinity),
+        AgentPanelDock.bottom => Offset(
+          ((widget.canvasSize.width - curSize.width) / 2).clamp(
+            18.0,
+            double.infinity,
+          ),
+          (widget.canvasSize.height - curSize.height - 18).clamp(
+            18.0,
+            double.infinity,
+          ),
+        ),
+        AgentPanelDock.floating => _computeFloatingRect().topLeft,
+      };
+      final next = Offset(
+        (startOrigin.dx + d.delta.dx).clamp(
+          0.0,
+          (widget.canvasSize.width - curSize.width).clamp(0.0, double.infinity),
+        ),
+        (startOrigin.dy + d.delta.dy).clamp(
+          0.0,
+          (widget.canvasSize.height - curSize.height).clamp(
+            0.0,
+            double.infinity,
+          ),
         ),
       );
       setState(() => _liveFloatOffset = next);
       widget.onUpdateGeometry(
         dock: AgentPanelDock.floating,
         floatingOffset: next,
-        persist: true,
+        persist: false,
       );
       return;
     }
@@ -242,10 +288,172 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
     );
   }
 
+  SidebarDockSide _resolveMinimizedEdge() {
+    if (_minimizedEdge != null) return _minimizedEdge!;
+    final ps = widget.panelState;
+    if (ps.dock == AgentPanelDock.left) return SidebarDockSide.left;
+    if (ps.dock == AgentPanelDock.right) return SidebarDockSide.right;
+    if (ps.dock == AgentPanelDock.bottom) return SidebarDockSide.bottom;
+    final rect = _computeFloatingRect();
+    final cx = rect.center.dx;
+    final cy = rect.center.dy;
+    final w = widget.canvasSize.width;
+    final h = widget.canvasSize.height;
+    final dLeft = cx;
+    final dRight = w - cx;
+    final dTop = cy;
+    final dBottom = h - cy;
+    final minD = [dLeft, dRight, dTop, dBottom].reduce((a, b) => a < b ? a : b);
+    if (minD == dTop) return SidebarDockSide.top;
+    if (minD == dBottom) return SidebarDockSide.bottom;
+    if (minD == dRight) return SidebarDockSide.right;
+    return SidebarDockSide.left;
+  }
+
+  Widget _buildMinimizedSquircle() {
+    const double sz = 50;
+    const double pad = 12;
+    final w = widget.canvasSize.width;
+    final h = widget.canvasSize.height;
+    final maxX = (w - sz - pad).clamp(pad, double.infinity);
+    final maxY = (h - sz - pad).clamp(pad, double.infinity);
+    final rect = _computeFloatingRect();
+    final edge = _resolveMinimizedEdge();
+
+    final rawSnapped = switch (edge) {
+      SidebarDockSide.left => Offset(
+        pad,
+        (rect.center.dy - sz / 2).clamp(pad, maxY),
+      ),
+      SidebarDockSide.right => Offset(
+        maxX,
+        (rect.center.dy - sz / 2).clamp(pad, maxY),
+      ),
+      SidebarDockSide.top => Offset(
+        (rect.center.dx - sz / 2).clamp(pad, maxX),
+        pad,
+      ),
+      SidebarDockSide.bottom => Offset(
+        (rect.center.dx - sz / 2).clamp(pad, maxX),
+        maxY,
+      ),
+    };
+    final resolvedRect = EdgeDockResolver.resolveSlot(
+      desired: Rect.fromLTWH(rawSnapped.dx, rawSnapped.dy, sz, sz),
+      edge: edge,
+      bounds: widget.canvasSize,
+      occupied: widget.occupiedEdgeRects,
+      margin: pad,
+      gap: 10,
+    );
+    final snapped = resolvedRect.topLeft;
+    final pos = _minimizedDragPos ?? snapped;
+    final openCount = widget.panelState.openAgentIds.length;
+
+    return AnimatedPositioned(
+      duration: _minimizedDragPos == null ? AnticMotion.medium : Duration.zero,
+      curve: AnticMotion.curve,
+      left: pos.dx,
+      top: pos.dy,
+      width: sz,
+      height: sz,
+      child: Tooltip(
+        message: 'Restore ${widget.agent.name} (drag to snap to any edge)',
+        child: GestureDetector(
+          key: const ValueKey('panel-minimized-squircle'),
+          onTap: widget.onToggleCollapsed,
+          onPanStart: (_) => setState(() => _minimizedDragPos = snapped),
+          onPanUpdate: (d) {
+            final next = (_minimizedDragPos ?? snapped) + d.delta;
+            setState(() {
+              _minimizedDragPos = Offset(
+                next.dx.clamp(pad, maxX),
+                next.dy.clamp(pad, maxY),
+              );
+            });
+          },
+          onPanEnd: (_) {
+            final cur = _minimizedDragPos ?? snapped;
+            final cx = cur.dx + sz / 2;
+            final cy = cur.dy + sz / 2;
+            final dLeft = cx;
+            final dRight = w - cx;
+            final dTop = cy;
+            final dBottom = h - cy;
+            final minD = [dLeft, dRight, dTop, dBottom]
+                .reduce((a, b) => a < b ? a : b);
+            final nextEdge = minD == dTop
+                ? SidebarDockSide.top
+                : minD == dBottom
+                ? SidebarDockSide.bottom
+                : minD == dRight
+                ? SidebarDockSide.right
+                : SidebarDockSide.left;
+            setState(() {
+              _minimizedEdge = nextEdge;
+              _minimizedDragPos = null;
+            });
+          },
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Material(
+                  key: const ValueKey('unified-agent-panel'),
+                  color: AnticColors.obsidian,
+                  elevation: 14,
+                  shadowColor: AnticColors.shadow,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    side: BorderSide(color: AnticColors.emeraldLine, width: 1.4),
+                  ),
+                  child: Center(
+                    child: Icon(
+                      AgentIconCatalog.resolve(widget.agent.iconKey),
+                      size: 22,
+                      color: AnticColors.emerald,
+                    ),
+                  ),
+                ),
+                if (openCount > 1)
+                  Positioned(
+                    right: -3,
+                    top: -3,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AnticColors.emerald,
+                        borderRadius: BorderRadius.circular(AnticRadii.pill),
+                      ),
+                      child: Text(
+                        '$openCount',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: AnticColors.onPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
     final ps = widget.panelState;
+    if (ps.collapsed) {
+      return _buildMinimizedSquircle();
+    }
     final isFloating = ps.dock == AgentPanelDock.floating && !ps.maximized;
 
     final panelBody = _buildPanelSurface(isFloating: isFloating);
@@ -334,13 +542,16 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
                               openAgent.id == widget.agent.id &&
                               widget.isThinking,
                           onDelegateToChild: widget.onDelegateToChild,
-                          onPromptSent: widget.onPromptSent,
+                          onExecutionStatusChanged:
+                              widget.onExecutionStatusChanged,
                         ),
                         _AgentPanelConfigureTab(
                           key: ValueKey('panel-configure-${openAgent.id}'),
                           workspaceId: widget.workspaceId,
                           agent: openAgent,
+                          allAgents: widget.allAgents,
                           workspaceModels: widget.workspaceModels,
+                          wouldCreateCycle: widget.wouldCreateCycle,
                           onSaveAgent: widget.onSaveAgent,
                           onOpenModelsHub: widget.onOpenModelsHub,
                         ),
@@ -356,68 +567,156 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
   }
 
   Widget _buildAgentTabStrip(List<AgentEntity> openAgents) {
-    return Container(
-      height: 32,
-      color: AnticColors.surfaceInput,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: openAgents.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 4),
-        itemBuilder: (context, i) {
-          final a = openAgents[i];
-          final active = a.id == widget.agent.id;
-          return InkWell(
-            key: ValueKey('panel-agent-tab-${a.id}'),
-            onTap: () => widget.onFocusAgentTab?.call(a.id),
-            borderRadius: BorderRadius.circular(6),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(6),
-                color: active
-                    ? AnticColors.emerald.withValues(alpha: 0.16)
-                    : Colors.transparent,
-                border: Border.all(
-                  color: active ? AnticColors.emeraldLine : AnticColors.hairline,
+    void scrollTabsBy(double delta) {
+      if (!_tabScrollCtrl.hasClients) return;
+      final pos = _tabScrollCtrl.position;
+      final target = (pos.pixels + delta).clamp(
+        pos.minScrollExtent,
+        pos.maxScrollExtent,
+      );
+      _tabScrollCtrl.animateTo(
+        target,
+        duration: AnticMotion.fast,
+        curve: AnticMotion.curve,
+      );
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanUpdate: _onFloatingDragUpdate,
+      onPanEnd: _onFloatingDragEnd,
+      onDoubleTap: widget.onToggleMaximized,
+      child: MouseRegion(
+        cursor: widget.panelState.maximized
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.grab,
+        child: Container(
+          height: 34,
+          color: AnticColors.surfaceInput,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            children: [
+              Icon(
+                Icons.drag_indicator_rounded,
+                size: 14,
+                color: AnticColors.textMuted,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Listener(
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent &&
+                        _tabScrollCtrl.hasClients) {
+                      final pos = _tabScrollCtrl.position;
+                      final delta = event.scrollDelta.dy != 0
+                          ? event.scrollDelta.dy
+                          : event.scrollDelta.dx;
+                      _tabScrollCtrl.jumpTo(
+                        (pos.pixels + delta).clamp(
+                          pos.minScrollExtent,
+                          pos.maxScrollExtent,
+                        ),
+                      );
+                    }
+                  },
+                  child: ListView.separated(
+                    controller: _tabScrollCtrl,
+                    scrollDirection: Axis.horizontal,
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(120),
+                    itemCount: openAgents.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 4),
+                    itemBuilder: (context, i) {
+                      final a = openAgents[i];
+                      final active = a.id == widget.agent.id;
+                      return InkWell(
+                        key: ValueKey('panel-agent-tab-${a.id}'),
+                        onTap: () => widget.onFocusAgentTab?.call(a.id),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(6),
+                            color: active
+                                ? AnticColors.emerald.withValues(alpha: 0.16)
+                                : Colors.transparent,
+                            border: Border.all(
+                              color: active
+                                  ? AnticColors.emeraldLine
+                                  : AnticColors.hairline,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                AgentIconCatalog.resolve(a.iconKey),
+                                size: 12,
+                                color: active
+                                    ? AnticColors.emerald
+                                    : AnticColors.textSecondary,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                a.name,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: active
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                  color: active
+                                      ? AnticColors.textPrimary
+                                      : AnticColors.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              InkWell(
+                                key: ValueKey('panel-agent-tab-close-${a.id}'),
+                                onTap: () => widget.onCloseAgentTab?.call(a.id),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 12,
+                                  color: AnticColors.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    AgentIconCatalog.resolve(a.iconKey),
-                    size: 12,
-                    color: active
-                        ? AnticColors.emerald
-                        : AnticColors.textSecondary,
+              const SizedBox(width: 4),
+              InkWell(
+                onTap: () => scrollTabsBy(-140),
+                borderRadius: BorderRadius.circular(4),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.chevron_left_rounded,
+                    size: 15,
+                    color: AnticColors.textSecondary,
                   ),
-                  const SizedBox(width: 5),
-                  Text(
-                    a.name,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                      color: active
-                          ? AnticColors.textPrimary
-                          : AnticColors.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  InkWell(
-                    key: ValueKey('panel-agent-tab-close-${a.id}'),
-                    onTap: () => widget.onCloseAgentTab?.call(a.id),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 12,
-                      color: AnticColors.textMuted,
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
-          );
-        },
+              InkWell(
+                onTap: () => scrollTabsBy(140),
+                borderRadius: BorderRadius.circular(4),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 15,
+                    color: AnticColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -524,27 +823,27 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
                   ),
                 ),
               ),
-              // Window controls (docking is automatic via drag-and-drop to edges)
+              // Standard window controls: Minimize, Maximize/Restore, Close
               _HeaderIconBtn(
                 key: const ValueKey('panel-collapse'),
-                tooltip: ps.collapsed ? 'Expand Panel' : 'Collapse Panel',
+                tooltip: ps.collapsed ? 'Restore Window' : 'Minimize Window',
                 icon: ps.collapsed
-                    ? Icons.unfold_more_rounded
-                    : Icons.unfold_less_rounded,
+                    ? Icons.expand_more_rounded
+                    : Icons.remove_rounded,
                 onTap: widget.onToggleCollapsed,
               ),
               _HeaderIconBtn(
                 key: const ValueKey('panel-maximize'),
-                tooltip: ps.maximized ? 'Restore Size' : 'Maximize Panel',
+                tooltip: ps.maximized ? 'Restore Window' : 'Maximize Window',
                 icon: ps.maximized
-                    ? Icons.close_fullscreen_rounded
-                    : Icons.open_in_full_rounded,
+                    ? Icons.filter_none_rounded
+                    : Icons.crop_square_rounded,
                 active: ps.maximized,
                 onTap: widget.onToggleMaximized,
               ),
               _HeaderIconBtn(
                 key: const ValueKey('panel-close'),
-                tooltip: 'Close Panel',
+                tooltip: 'Close Window',
                 icon: Icons.close_rounded,
                 onTap: widget.onClose,
               ),
@@ -564,8 +863,8 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
                 const SizedBox(width: 6),
                 _PrimaryTabPill(
                   key: const ValueKey('panel-tab-configure'),
-                  icon: Icons.tune_rounded,
-                  label: 'Configure',
+                  icon: Icons.edit_outlined,
+                  label: 'Edit',
                   active: ps.activeTab == AgentPanelTab.configure,
                   onTap: () => widget.onTabChanged(AgentPanelTab.configure),
                 ),
@@ -788,7 +1087,7 @@ class _AgentPanelChatTab extends ConsumerStatefulWidget {
     required this.allAgents,
     required this.isThinking,
     required this.onDelegateToChild,
-    required this.onPromptSent,
+    required this.onExecutionStatusChanged,
   });
 
   final String workspaceId;
@@ -800,7 +1099,7 @@ class _AgentPanelChatTab extends ConsumerStatefulWidget {
     required String prompt,
     String? resumeConversationId,
   }) onDelegateToChild;
-  final VoidCallback onPromptSent;
+  final ValueChanged<AgentStatus> onExecutionStatusChanged;
 
   @override
   ConsumerState<_AgentPanelChatTab> createState() => _AgentPanelChatTabState();
@@ -810,7 +1109,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   static const _uuid = Uuid();
   ConversationFilter _filter = ConversationFilter.mixed;
   bool _showHistory = true;
+  bool _narrowHistoryOpen = false;
   bool _showDelegateBar = false;
+  bool _isSending = false;
   String? _activeConvId;
   List<AgentMessage> _messages = const [];
   final _draftCtrl = TextEditingController();
@@ -840,6 +1141,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       setState(() {
         _activeConvId = null;
         _messages = const [];
+        _isSending = false;
         _draftCtrl.clear();
         _delegateTargetId = null;
         _delegateResumeConvId = null;
@@ -902,7 +1204,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
 
   Future<void> _sendMessage() async {
     final text = _draftCtrl.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || _isSending) return;
     var convId = _activeConvId;
     if (convId == null) {
       convId = _uuid.v4();
@@ -927,9 +1229,158 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       ),
     );
     _draftCtrl.clear();
-    widget.onPromptSent();
     ref.invalidate(agentResourcesProvider(widget.agent.id));
     await _selectConversation(convId);
+
+    if (!mounted) return;
+    setState(() => _isSending = true);
+    widget.onExecutionStatusChanged(AgentStatus.active);
+    var failed = false;
+    final startedAt = DateTime.now();
+    final events = <String>['Received manual chat prompt'];
+    String? usedModelRef;
+    var execStatus = ExecutionStatus.completed;
+    String? execError;
+
+    try {
+      final res = await _repo.loadResources(widget.agent.id);
+      if (!res.permissions.allowManualExecution) {
+        execStatus = ExecutionStatus.blocked;
+        events.add('Blocked: Manual execution disabled in Permissions');
+        throw Exception(
+          'Execution blocked by Permissions: "Manual execution (Chat)" is disabled for ${widget.agent.name}.',
+        );
+      }
+
+      final hub = ref.read(modelHubControllerProvider(widget.workspaceId));
+      final matchedModel = (res.brain.primaryModelId != null
+              ? hub.models
+                  .where((m) => m.id == res.brain.primaryModelId)
+                  .firstOrNull
+              : null) ??
+          hub.models
+              .where(
+                (m) =>
+                    m.modelIdentifier == res.brain.modelName ||
+                    m.name == res.brain.modelName,
+              )
+              .firstOrNull;
+      final provider = matchedModel?.providerConnectionId == null
+          ? null
+          : hub.providers
+              .where((p) => p.id == matchedModel!.providerConnectionId)
+              .firstOrNull;
+
+      if (matchedModel == null || provider == null) {
+        execStatus = ExecutionStatus.failed;
+        events.add('No connected workspace provider for "${res.brain.modelName}"');
+        throw Exception(
+          'Unable to process message: no connected provider found for '
+          '"${res.brain.modelName}". Add a provider in Models → Providers and '
+          'assign a registered model in Edit → Models.',
+        );
+      }
+
+      usedModelRef = matchedModel.modelIdentifier;
+      final reasoningOpts = _reasoningOptionsForModel(
+        matchedModel.modelIdentifier,
+      );
+      final reasoningEffort = reasoningOpts.contains(res.brain.reasoningMode)
+          ? res.brain.reasoningMode
+          : '';
+      final reasoningCfg = AnticReasoningConfig(
+        enabled: reasoningEffort.isNotEmpty && reasoningEffort != 'Off',
+        effort: reasoningEffort,
+      );
+
+      final interactionMessages = _messages
+          .where((m) => m.role != 'error')
+          .map(
+            (m) => m.role == 'assistant'
+                ? AnticInteractionMessage.agent(m.content)
+                : AnticInteractionMessage.human(m.content),
+          )
+          .toList(growable: false);
+
+      final execLayer = AgentExecutionLayer(
+        gateway: ref.read(modelProviderGatewayProvider),
+        toolExecutor: BuiltinAgentToolExecutor(_repo),
+      );
+      final turn = await execLayer.runTurn(
+        agent: widget.agent,
+        model: matchedModel,
+        provider: provider,
+        resources: res,
+        initialMessages: interactionMessages,
+        reasoning: reasoningCfg,
+      );
+      events.addAll(turn.timelineEvents);
+
+      final reply = turn.finalResponse.text;
+      if (reply.isEmpty) {
+        execStatus = ExecutionStatus.failed;
+        events.add('Model returned an empty response');
+        throw Exception(
+          'Model "${matchedModel.name}" returned an empty response.',
+        );
+      }
+
+      await _repo.addMessage(
+        AgentMessage(
+          id: _uuid.v4(),
+          conversationId: convId,
+          role: 'assistant',
+          content: reply,
+          createdAt: DateTime.now(),
+        ),
+      );
+      ref.invalidate(agentResourcesProvider(widget.agent.id));
+      await _selectConversation(convId);
+    } catch (e) {
+      failed = true;
+      if (execStatus == ExecutionStatus.completed) {
+        execStatus = ExecutionStatus.failed;
+      }
+      final errText = e.toString().replaceFirst('Exception: ', '');
+      execError = errText;
+      events.add('Error: $errText');
+      await _repo.addMessage(
+        AgentMessage(
+          id: _uuid.v4(),
+          conversationId: convId,
+          role: 'error',
+          content: errText,
+          createdAt: DateTime.now(),
+        ),
+      );
+      ref.invalidate(agentResourcesProvider(widget.agent.id));
+      await _selectConversation(convId);
+    } finally {
+      final finishedAt = DateTime.now();
+      await _repo.saveExecutionLog(
+        AgentExecutionLog(
+          id: _uuid.v4(),
+          agentId: widget.agent.id,
+          workspaceId: widget.workspaceId,
+          executionType: ExecutionType.humanChat,
+          status: execStatus,
+          summary: text.length > 64 ? '${text.substring(0, 64)}…' : text,
+          startedAt: startedAt,
+          completedAt: finishedAt,
+          durationMs: finishedAt.difference(startedAt).inMilliseconds,
+          modelRef: usedModelRef,
+          errorDetail: execError,
+          eventsJson: jsonEncode(events),
+        ),
+      );
+      ref.invalidate(agentResourcesProvider(widget.agent.id));
+      widget.onExecutionStatusChanged(
+        failed ? AgentStatus.error : AgentStatus.idle,
+      );
+      if (mounted) {
+        setState(() => _isSending = false);
+      }
+    }
   }
 
   Future<void> _attachReference() async {
@@ -1019,6 +1470,59 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           builder: (context, box) {
             final narrow = box.maxWidth < 460;
             final showSidebar = _showHistory && !narrow;
+            final chatColumn = Column(
+              children: [
+                _buildChatToolbar(narrow),
+                const Divider(height: 1),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(child: _buildMessagesPane(profileName)),
+                      if (narrow && _narrowHistoryOpen)
+                        Positioned.fill(
+                          child: Row(
+                            children: [
+                              Container(
+                                width: (box.maxWidth * 0.68).clamp(180.0, 260.0),
+                                decoration: BoxDecoration(
+                                  color: AnticColors.surfaceInput,
+                                  border: Border(
+                                    right: BorderSide(
+                                      color: AnticColors.emeraldLine,
+                                    ),
+                                  ),
+                                ),
+                                child: _buildHistoryPane(
+                                  filtered,
+                                  profileName,
+                                  onPicked: () => setState(
+                                    () => _narrowHistoryOpen = false,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => setState(
+                                    () => _narrowHistoryOpen = false,
+                                  ),
+                                  child: ColoredBox(
+                                    color: AnticColors.barrier,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (_children.isNotEmpty && _showDelegateBar)
+                  _buildDelegateBar(),
+                _buildComposer(res),
+              ],
+            );
+
             return Row(
               children: [
                 if (showSidebar) ...[
@@ -1028,18 +1532,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                   ),
                   const VerticalDivider(width: 1),
                 ],
-                Expanded(
-                  child: Column(
-                    children: [
-                      _buildChatToolbar(narrow),
-                      const Divider(height: 1),
-                      Expanded(child: _buildMessagesPane(profileName)),
-                      if (_children.isNotEmpty && _showDelegateBar)
-                        _buildDelegateBar(),
-                      _buildComposer(),
-                    ],
-                  ),
-                ),
+                Expanded(child: chatColumn),
               ],
             );
           },
@@ -1049,19 +1542,27 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   }
 
   Widget _buildChatToolbar(bool narrow) {
+    final historyVisible = narrow ? _narrowHistoryOpen : _showHistory;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       color: AnticColors.surfaceInput,
       child: Row(
         children: [
-          if (!narrow)
-            _HeaderIconBtn(
-              tooltip: _showHistory ? 'Hide history' : 'Show history',
-              icon: Icons.view_sidebar_outlined,
-              active: _showHistory,
-              onTap: () => setState(() => _showHistory = !_showHistory),
-            ),
+          _HeaderIconBtn(
+            key: const ValueKey('chat-history-toggle'),
+            tooltip: historyVisible ? 'Hide chat history' : 'Browse chats',
+            icon: Icons.view_sidebar_outlined,
+            active: historyVisible,
+            onTap: () => setState(() {
+              if (narrow) {
+                _narrowHistoryOpen = !_narrowHistoryOpen;
+              } else {
+                _showHistory = !_showHistory;
+              }
+            }),
+          ),
           if (narrow) ...[
+            const SizedBox(width: 4),
             for (final f in ConversationFilter.values)
               Padding(
                 padding: const EdgeInsets.only(right: 4),
@@ -1074,6 +1575,16 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               ),
           ],
           const Spacer(),
+          _HeaderIconBtn(
+            key: const ValueKey('chat-request-inspector'),
+            tooltip: 'Inspect Provider Requests',
+            icon: Icons.http_rounded,
+            onTap: () => showRequestInspectorDialog(
+              context,
+              records: ref.read(modelProviderGatewayProvider).recentInspections,
+            ),
+          ),
+          const SizedBox(width: 2),
           PopupMenuButton<int>(
             tooltip: 'Conversation retention',
             color: AnticColors.obsidian,
@@ -1141,8 +1652,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
 
   Widget _buildHistoryPane(
     List<AgentConversation> conversations,
-    String profileName,
-  ) {
+    String profileName, {
+    VoidCallback? onPicked,
+  }) {
     return Container(
       color: AnticColors.surfaceInput,
       child: Column(
@@ -1191,13 +1703,17 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                     ),
                   )
                 : ListView.builder(
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(160),
                     itemCount: conversations.length,
                     itemBuilder: (context, i) {
                       final c = conversations[i];
                       final active = c.id == _activeConvId;
                       final isAgent = c.channel == ConversationChannel.agent;
                       return InkWell(
-                        onTap: () => _selectConversation(c.id),
+                        onTap: () {
+                          _selectConversation(c.id);
+                          onPicked?.call();
+                        },
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -1246,7 +1762,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   }
 
   Widget _buildMessagesPane(String profileName) {
-    if (_messages.isEmpty && !widget.isThinking) {
+    final showThinking = _isSending || widget.isThinking;
+    if (_messages.isEmpty && !showThinking) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(Gap.lg),
@@ -1264,7 +1781,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         final maxHumanWidth = (paneBox.maxWidth - Gap.md * 2) * 0.77;
         return ListView.builder(
           padding: const EdgeInsets.all(Gap.md),
-          itemCount: _messages.length + (widget.isThinking ? 1 : 0),
+          scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+          itemCount: _messages.length + (showThinking ? 1 : 0),
           itemBuilder: (context, i) {
             if (i == _messages.length) {
               return Align(
@@ -1309,6 +1827,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             final m = _messages[i];
             final isUser = m.role == 'user';
             final isDelegator = m.role == 'delegator';
+            final isError = m.role == 'error';
 
             if (isUser) {
               // Human message: right-aligned, capped at 77% width, no name header.
@@ -1342,7 +1861,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               );
             }
 
-            // AI / Delegated message: full width, left-aligned, no name header.
+            // AI / Delegated / Error response: full width, left-aligned, no name header.
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Container(
@@ -1353,23 +1872,52 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                 ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(10),
-                  color: isDelegator
+                  color: isError
+                      ? AnticColors.danger.withValues(alpha: 0.10)
+                      : isDelegator
                       ? AnticColors.heritageGold.withValues(alpha: 0.10)
                       : AnticColors.surfaceRaised,
                   border: Border.all(
-                    color: isDelegator
+                    color: isError
+                        ? AnticColors.danger.withValues(alpha: 0.50)
+                        : isDelegator
                         ? AnticColors.heritageGold.withValues(alpha: 0.45)
                         : AnticColors.hairline,
                   ),
                 ),
-                child: Text(
-                  m.content,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: AnticColors.textPrimary,
-                    height: 1.45,
-                  ),
-                ),
+                child: isError
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Icon(
+                              Icons.error_outline_rounded,
+                              size: 15,
+                              color: AnticColors.danger,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              m.content,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: AnticColors.danger,
+                                height: 1.45,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Text(
+                        m.content,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AnticColors.textPrimary,
+                          height: 1.45,
+                        ),
+                      ),
               ),
             );
           },
@@ -1453,7 +2001,36 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     );
   }
 
-  Widget _buildComposer() {
+  /// Returns the native reasoning-effort options supported by [modelId], or an
+  /// empty list if the model does not expose configurable reasoning modes.
+  List<String> _reasoningOptionsForModel(String modelId) {
+    final id = modelId.toLowerCase();
+    if (id.contains('o1') ||
+        id.contains('o3') ||
+        id.contains('o4') ||
+        id.contains('gpt-5')) {
+      return const ['Low', 'Medium', 'High'];
+    }
+    if (id.contains('claude-3.7') ||
+        id.contains('claude-4') ||
+        id.contains('sonnet-4') ||
+        id.contains('opus-4')) {
+      return const ['Off', 'Standard', 'Extended'];
+    }
+    if (id.contains('gemini-2.5') || id.contains('thinking')) {
+      return const ['Off', 'Low', 'Medium', 'High'];
+    }
+    if (id.contains('r1') || id.contains('qwq') || id.contains('reason')) {
+      return const ['Auto'];
+    }
+    return const [];
+  }
+
+  Widget _buildComposer(AgentResourcesBundle res) {
+    final reasoningOpts = _reasoningOptionsForModel(res.brain.modelName);
+    final activeReasoning = reasoningOpts.contains(res.brain.reasoningMode)
+        ? res.brain.reasoningMode
+        : (reasoningOpts.isNotEmpty ? reasoningOpts.first : null);
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -1477,6 +2054,52 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               ),
             ),
           ),
+          if (reasoningOpts.isNotEmpty && activeReasoning != null) ...[
+            const SizedBox(width: 2),
+            PopupMenuButton<String>(
+              key: const ValueKey('chat-reasoning-picker'),
+              tooltip: 'Reasoning effort (${res.brain.modelName})',
+              color: AnticColors.obsidian,
+              onSelected: (v) async {
+                await _repo.saveBrain(res.brain.copyWith(reasoningMode: v));
+                ref.invalidate(agentResourcesProvider(widget.agent.id));
+              },
+              itemBuilder: (_) => [
+                for (final opt in reasoningOpts)
+                  PopupMenuItem(
+                    value: opt,
+                    child: Text('Reasoning: $opt'),
+                  ),
+              ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(7),
+                  color: AnticColors.emerald.withValues(alpha: 0.10),
+                  border: Border.all(color: AnticColors.emeraldLine),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.psychology_outlined,
+                      size: 13.5,
+                      color: AnticColors.emerald,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      activeReasoning,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: AnticColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           if (_children.isNotEmpty) ...[
             const SizedBox(width: 2),
             Tooltip(
@@ -1614,7 +2237,8 @@ enum _CfgSection {
   tools('Tools', Icons.build_outlined),
   mcp('MCP', Icons.dns_outlined),
   knowledge('Knowledge', Icons.folder_outlined),
-  permissions('Permissions', Icons.shield_outlined);
+  permissions('Permissions', Icons.shield_outlined),
+  activity('Activity', Icons.timeline_rounded);
 
   const _CfgSection(this.label, this.icon);
 
@@ -1627,14 +2251,18 @@ class _AgentPanelConfigureTab extends ConsumerStatefulWidget {
     super.key,
     required this.workspaceId,
     required this.agent,
+    required this.allAgents,
     required this.workspaceModels,
+    this.wouldCreateCycle,
     required this.onSaveAgent,
     this.onOpenModelsHub,
   });
 
   final String workspaceId;
   final AgentEntity agent;
+  final List<AgentEntity> allAgents;
   final List<WorkspaceModelEntry> workspaceModels;
+  final bool Function(String agentId, String? parentId)? wouldCreateCycle;
   final Future<void> Function(AgentEntity updated) onSaveAgent;
   final VoidCallback? onOpenModelsHub;
 
@@ -1650,7 +2278,8 @@ class _AgentPanelConfigureTabState
 
   late final TextEditingController _nameCtrl;
   late final TextEditingController _descCtrl;
-  late AgentStatus _status;
+  late String _iconKey;
+  String? _parentId;
 
   AgentRepository get _repo => ref.read(agentRepositoryProvider);
 
@@ -1661,7 +2290,8 @@ class _AgentPanelConfigureTabState
     super.initState();
     _nameCtrl = TextEditingController(text: widget.agent.name);
     _descCtrl = TextEditingController(text: widget.agent.description ?? '');
-    _status = widget.agent.status;
+    _iconKey = widget.agent.iconKey;
+    _parentId = widget.agent.parentId;
   }
 
   @override
@@ -1670,7 +2300,8 @@ class _AgentPanelConfigureTabState
     if (oldWidget.agent.id != widget.agent.id) {
       _nameCtrl.text = widget.agent.name;
       _descCtrl.text = widget.agent.description ?? '';
-      _status = widget.agent.status;
+      _iconKey = widget.agent.iconKey;
+      _parentId = widget.agent.parentId;
     }
   }
 
@@ -1767,7 +2398,7 @@ class _AgentPanelConfigureTabState
   Widget _buildSectionBody(AgentResourcesBundle res) {
     return switch (_section) {
       _CfgSection.overview => _buildOverview(res),
-      _CfgSection.soul => _CfgSoulEditor(
+      _CfgSection.soul => AgentSoulSection(
         key: ValueKey('soul-${widget.agent.id}'),
         soul: res.soul,
         onSave: (s) async {
@@ -1775,7 +2406,7 @@ class _AgentPanelConfigureTabState
           _reload();
         },
       ),
-      _CfgSection.brain => _CfgBrainEditor(
+      _CfgSection.brain => AgentBrainSection(
         key: ValueKey('brain-${widget.agent.id}'),
         brain: res.brain,
         onSave: (b) async {
@@ -1783,43 +2414,117 @@ class _AgentPanelConfigureTabState
           _reload();
         },
       ),
-      _CfgSection.memory => _CfgMemoryEditor(
+      _CfgSection.memory => AgentMemorySection(
+        key: ValueKey('memory-${widget.agent.id}'),
+        agentId: widget.agent.id,
+        brain: res.brain,
         items: res.memories,
-        onAdd: (title, content) async {
-          await _repo.saveMemory(
-            AgentMemoryItem(
-              id: _uuid.v4(),
-              agentId: widget.agent.id,
-              title: title,
-              content: content,
-              category: 'Fact',
-              createdAt: DateTime.now(),
-            ),
-          );
+        onSaveItem: (item) async {
+          await _repo.saveMemory(item);
           _reload();
         },
-        onDelete: (id) async {
+        onDeleteItem: (id) async {
           await _repo.deleteMemory(id);
           _reload();
         },
-      ),
-      _CfgSection.models => _CfgModelsEditor(
-        brain: res.brain,
-        registeredModels: ref
-            .watch(modelHubControllerProvider(widget.workspaceId))
-            .models,
-        onSelectModel: (m) async {
+        onSavePolicy: ({required retrievalMode, required retentionPolicy}) async {
           await _repo.saveBrain(
             res.brain.copyWith(
-              provider: m.source.label,
-              modelName: m.modelIdentifier,
-              isLocalModel: m.category != ModelCategory.remoteApi,
+              memoryRetrievalMode: retrievalMode,
+              memoryRetentionPolicy: retentionPolicy,
             ),
           );
           _reload();
         },
-        onOpenModelsHub: widget.onOpenModelsHub,
       ),
+      _CfgSection.models => () {
+        final hub = ref.watch(modelHubControllerProvider(widget.workspaceId));
+        return AgentModelsSection(
+          key: ValueKey('models-${widget.agent.id}'),
+          brain: res.brain,
+          registeredModels: hub.models,
+          providers: hub.providers,
+          onSaveBrain: (next) async {
+            await _repo.saveBrain(next);
+            _reload();
+          },
+          onTestModel: (model) async {
+            final provider = model.providerConnectionId == null
+                ? null
+                : hub.providers
+                    .where((p) => p.id == model.providerConnectionId)
+                    .firstOrNull;
+            if (provider == null) {
+              throw Exception(
+                'Model "${model.name}" has no connected provider. Connect a runtime or API in Models → Providers.',
+              );
+            }
+            final startedAt = DateTime.now();
+            try {
+              final reply = await ref
+                  .read(modelProviderGatewayProvider)
+                  .sendPlaygroundCompletion(
+                    model: model,
+                    provider: provider,
+                    history: [
+                      ModelPlaygroundMessage(
+                        id: _uuid.v4(),
+                        conversationId: 'test',
+                        role: 'user',
+                        content: 'Respond with OK.',
+                        modelRef: model.modelIdentifier,
+                        createdAt: startedAt,
+                      ),
+                    ],
+                    systemPrompt: 'Reply concisely with OK.',
+                    temperature: 0.0,
+                  );
+              final doneAt = DateTime.now();
+              await _repo.saveExecutionLog(
+                AgentExecutionLog(
+                  id: _uuid.v4(),
+                  agentId: widget.agent.id,
+                  workspaceId: widget.workspaceId,
+                  executionType: ExecutionType.modelInvocation,
+                  status: ExecutionStatus.completed,
+                  summary: 'Model test: ${model.name}',
+                  startedAt: startedAt,
+                  completedAt: doneAt,
+                  durationMs: doneAt.difference(startedAt).inMilliseconds,
+                  modelRef: model.modelIdentifier,
+                  eventsJson: jsonEncode([
+                    'Tested ${model.name} via ${provider.name}',
+                    'Response: $reply',
+                  ]),
+                ),
+              );
+              _reload();
+              return 'OK (${doneAt.difference(startedAt).inMilliseconds}ms): $reply';
+            } catch (e) {
+              final doneAt = DateTime.now();
+              await _repo.saveExecutionLog(
+                AgentExecutionLog(
+                  id: _uuid.v4(),
+                  agentId: widget.agent.id,
+                  workspaceId: widget.workspaceId,
+                  executionType: ExecutionType.modelInvocation,
+                  status: ExecutionStatus.failed,
+                  summary: 'Model test failed: ${model.name}',
+                  startedAt: startedAt,
+                  completedAt: doneAt,
+                  durationMs: doneAt.difference(startedAt).inMilliseconds,
+                  modelRef: model.modelIdentifier,
+                  errorDetail: e.toString().replaceFirst('Exception: ', ''),
+                  eventsJson: jsonEncode(['Test failed: $e']),
+                ),
+              );
+              _reload();
+              rethrow;
+            }
+          },
+          onOpenModelsHub: widget.onOpenModelsHub,
+        );
+      }(),
       _CfgSection.skills => _CfgToggleList<AgentSkill>(
         title: 'Skills',
         emptyText: 'No skills installed.',
@@ -1974,17 +2679,74 @@ class _AgentPanelConfigureTabState
           ),
         ],
       ),
-      _CfgSection.permissions => _buildPermissions(res.permissions),
+      _CfgSection.permissions => AgentPermissionsSection(
+        permissions: res.permissions,
+        onSave: (next) async {
+          await _repo.savePermissions(next);
+          _reload();
+        },
+      ),
+      _CfgSection.activity => AgentActivitySection(
+        logs: res.executionLogs,
+        allAgents: widget.allAgents,
+      ),
     };
   }
 
   Widget _buildOverview(AgentResourcesBundle res) {
+    final validParents = widget.allAgents.where((a) {
+      if (a.id == widget.agent.id) return false;
+      if (widget.wouldCreateCycle != null &&
+          widget.wouldCreateCycle!(widget.agent.id, a.id)) {
+        return false;
+      }
+      return true;
+    }).toList(growable: false);
+    final safeParentId =
+        validParents.any((a) => a.id == _parentId) ? _parentId : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _nameCtrl,
-          decoration: const InputDecoration(labelText: 'Agent name'),
+        Row(
+          children: [
+            Tooltip(
+              message: 'Choose agent icon',
+              child: InkWell(
+                onTap: () async {
+                  final picked = await showAgentIconPicker(
+                    context,
+                    currentIconKey: _iconKey,
+                  );
+                  if (picked != null && mounted) {
+                    setState(() => _iconKey = picked);
+                  }
+                },
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: AnticColors.emerald.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AnticColors.emeraldLine),
+                  ),
+                  child: Icon(
+                    AgentIconCatalog.resolve(_iconKey),
+                    size: 20,
+                    color: AnticColors.emerald,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: Gap.sm),
+            Expanded(
+              child: TextField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(labelText: 'Agent name'),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: Gap.sm),
         TextField(
@@ -1993,30 +2755,76 @@ class _AgentPanelConfigureTabState
           decoration: const InputDecoration(labelText: 'Description'),
         ),
         const SizedBox(height: Gap.sm),
-        DropdownButtonFormField<AgentStatus>(
+        DropdownButtonFormField<String?>(
           isExpanded: true,
-          initialValue: _status,
+          initialValue: safeParentId,
           dropdownColor: AnticColors.obsidian,
-          decoration: const InputDecoration(labelText: 'Status'),
+          decoration: const InputDecoration(
+            labelText: 'Parent agent',
+            helperText:
+                'Role (Root Orchestrator / Orchestrator / Specialized) is derived from hierarchy.',
+          ),
           items: [
-            for (final s in AgentStatus.values)
-              DropdownMenuItem(value: s, child: Text(s.label)),
+            const DropdownMenuItem<String?>(
+              value: null,
+              child: Text('None (Top-level root)'),
+            ),
+            for (final p in validParents)
+              DropdownMenuItem<String?>(value: p.id, child: Text(p.name)),
           ],
-          onChanged: (v) {
-            if (v != null) setState(() => _status = v);
-          },
+          onChanged: (v) => setState(() => _parentId = v),
         ),
         const SizedBox(height: Gap.md),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            _MiniStat('Model', res.brain.modelName),
+            _MiniStat('Role', widget.agent.type.label),
+            _MiniStat('Status', widget.agent.status.label),
+            _MiniStat('Model', res.brain.modelName.isEmpty ? 'Unassigned' : res.brain.modelName),
             _MiniStat('Memories', '${res.memories.length}'),
             _MiniStat('Skills', '${res.skills.length}'),
             _MiniStat('Tools', '${res.tools.length}'),
             _MiniStat('MCP', '${res.mcpServers.length}'),
+            _MiniStat('Activity', '${res.executionLogs.length}'),
           ],
+        ),
+        Builder(
+          builder: (context) {
+            final children = widget.allAgents
+                .where((a) => a.parentId == widget.agent.id)
+                .toList(growable: false);
+            if (children.isEmpty) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: Gap.sm),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Child agents (${children.length})',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AnticColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final c in children)
+                        _MiniStat(c.type.label, c.name),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: Gap.sm),
+        Text(
+          'Created ${_fmtDate(widget.agent.createdAt)} · Updated ${_fmtDate(widget.agent.updatedAt)}',
+          style: TextStyle(fontSize: 10.5, color: AnticColors.textMuted),
         ),
         const SizedBox(height: Gap.md),
         Row(
@@ -2032,7 +2840,8 @@ class _AgentPanelConfigureTabState
                     description: () => _descCtrl.text.trim().isEmpty
                         ? null
                         : _descCtrl.text.trim(),
-                    status: _status,
+                    iconKey: _iconKey,
+                    parentId: () => safeParentId,
                   ),
                 ),
               ),
@@ -2043,53 +2852,9 @@ class _AgentPanelConfigureTabState
     );
   }
 
-  Widget _buildPermissions(AgentPermissions p) {
-    Future<void> save(AgentPermissions next) async {
-      await _repo.savePermissions(next);
-      _reload();
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Read knowledge & files'),
-          value: p.readKnowledge,
-          onChanged: (v) => save(p.copyWith(readKnowledge: v)),
-        ),
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Execute tools'),
-          value: p.executeTools,
-          onChanged: (v) => save(p.copyWith(executeTools: v)),
-        ),
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Delegate to child agents'),
-          value: p.canDelegate,
-          onChanged: (v) => save(p.copyWith(canDelegate: v)),
-        ),
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Peer agent communication'),
-          value: p.canCommunicate,
-          onChanged: (v) => save(p.copyWith(canCommunicate: v)),
-        ),
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Allow external network'),
-          value: p.allowExternalNetwork,
-          onChanged: (v) => save(p.copyWith(allowExternalNetwork: v)),
-        ),
-      ],
-    );
-  }
+  String _fmtDate(DateTime dt) =>
+      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
+      '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 }
 
 class _MiniStat extends StatelessWidget {
@@ -2124,352 +2889,6 @@ class _MiniStat extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _CfgSoulEditor extends StatefulWidget {
-  const _CfgSoulEditor({super.key, required this.soul, required this.onSave});
-
-  final AgentSoul soul;
-  final Future<void> Function(AgentSoul) onSave;
-
-  @override
-  State<_CfgSoulEditor> createState() => _CfgSoulEditorState();
-}
-
-class _CfgSoulEditorState extends State<_CfgSoulEditor> {
-  late final _purpose = TextEditingController(text: widget.soul.purpose);
-  late final _personality = TextEditingController(text: widget.soul.personality);
-  late final _instructions = TextEditingController(
-    text: widget.soul.systemInstructions,
-  );
-
-  @override
-  void dispose() {
-    _purpose.dispose();
-    _personality.dispose();
-    _instructions.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: _purpose,
-          maxLines: 2,
-          decoration: const InputDecoration(labelText: 'Purpose'),
-        ),
-        const SizedBox(height: Gap.sm),
-        TextField(
-          controller: _personality,
-          maxLines: 2,
-          decoration: const InputDecoration(labelText: 'Personality'),
-        ),
-        const SizedBox(height: Gap.sm),
-        TextField(
-          controller: _instructions,
-          maxLines: 4,
-          decoration: const InputDecoration(labelText: 'System instructions'),
-        ),
-        const SizedBox(height: Gap.md),
-        AnticButton(
-          label: 'Save Soul',
-          onPressed: () => widget.onSave(
-            widget.soul.copyWith(
-              purpose: _purpose.text,
-              personality: _personality.text,
-              systemInstructions: _instructions.text,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _CfgBrainEditor extends StatefulWidget {
-  const _CfgBrainEditor({super.key, required this.brain, required this.onSave});
-
-  final AgentBrain brain;
-  final Future<void> Function(AgentBrain) onSave;
-
-  @override
-  State<_CfgBrainEditor> createState() => _CfgBrainEditorState();
-}
-
-class _CfgBrainEditorState extends State<_CfgBrainEditor> {
-  late String _mode = widget.brain.reasoningMode;
-  late double _temp = widget.brain.temperature;
-  late final _fallback = TextEditingController(text: widget.brain.fallbackModel);
-
-  @override
-  void dispose() {
-    _fallback.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        DropdownButtonFormField<String>(
-          isExpanded: true,
-          initialValue: _mode,
-          dropdownColor: AnticColors.obsidian,
-          decoration: const InputDecoration(labelText: 'Reasoning mode'),
-          items: const [
-            DropdownMenuItem(value: 'Fast', child: Text('Fast')),
-            DropdownMenuItem(value: 'Balanced', child: Text('Balanced')),
-            DropdownMenuItem(value: 'Deep', child: Text('Deep')),
-          ],
-          onChanged: (v) {
-            if (v != null) setState(() => _mode = v);
-          },
-        ),
-        const SizedBox(height: Gap.sm),
-        Text(
-          'Temperature: ${_temp.toStringAsFixed(2)}',
-          style: TextStyle(fontSize: 12, color: AnticColors.textSecondary),
-        ),
-        Slider(
-          value: _temp,
-          min: 0,
-          max: 1.5,
-          onChanged: (v) => setState(() => _temp = v),
-        ),
-        TextField(
-          controller: _fallback,
-          decoration: const InputDecoration(labelText: 'Fallback model'),
-        ),
-        const SizedBox(height: Gap.md),
-        AnticButton(
-          label: 'Save Brain',
-          onPressed: () => widget.onSave(
-            widget.brain.copyWith(
-              reasoningMode: _mode,
-              temperature: _temp,
-              fallbackModel: _fallback.text.trim(),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _CfgMemoryEditor extends StatefulWidget {
-  const _CfgMemoryEditor({
-    required this.items,
-    required this.onAdd,
-    required this.onDelete,
-  });
-
-  final List<AgentMemoryItem> items;
-  final Future<void> Function(String title, String content) onAdd;
-  final Future<void> Function(String id) onDelete;
-
-  @override
-  State<_CfgMemoryEditor> createState() => _CfgMemoryEditorState();
-}
-
-class _CfgMemoryEditorState extends State<_CfgMemoryEditor> {
-  final _title = TextEditingController();
-  final _content = TextEditingController();
-
-  @override
-  void dispose() {
-    _title.dispose();
-    _content.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: _title,
-          decoration: const InputDecoration(labelText: 'Memory title'),
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _content,
-                decoration: const InputDecoration(labelText: 'Content'),
-              ),
-            ),
-            const SizedBox(width: 6),
-            AnticButton(
-              label: 'Add',
-              onPressed: () async {
-                if (_title.text.trim().isEmpty) return;
-                await widget.onAdd(_title.text.trim(), _content.text.trim());
-                _title.clear();
-                _content.clear();
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.md),
-        if (widget.items.isEmpty)
-          Text(
-            'No memories stored.',
-            style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
-          )
-        else
-          for (final m in widget.items)
-            ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: Text(m.title, style: const TextStyle(fontSize: 12.5)),
-              subtitle: Text(
-                m.content,
-                style: TextStyle(fontSize: 11.5, color: AnticColors.textSecondary),
-              ),
-              trailing: IconButton(
-                icon: Icon(
-                  Icons.delete_outline_rounded,
-                  size: 16,
-                  color: AnticColors.danger,
-                ),
-                onPressed: () => widget.onDelete(m.id),
-              ),
-            ),
-      ],
-    );
-  }
-}
-
-class _CfgModelsEditor extends StatelessWidget {
-  const _CfgModelsEditor({
-    required this.brain,
-    required this.registeredModels,
-    required this.onSelectModel,
-    this.onOpenModelsHub,
-  });
-
-  final AgentBrain brain;
-  final List<WorkspaceModel> registeredModels;
-  final Future<void> Function(WorkspaceModel) onSelectModel;
-  final VoidCallback? onOpenModelsHub;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Assign a model from this workspace’s Model Hub:',
-                style: TextStyle(fontSize: 12, color: AnticColors.textSecondary),
-              ),
-            ),
-            if (onOpenModelsHub != null)
-              TextButton(
-                onPressed: onOpenModelsHub,
-                child: const Text('Open Models', style: TextStyle(fontSize: 11.5)),
-              ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        if (registeredModels.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(Gap.md),
-            decoration: BoxDecoration(
-              color: AnticColors.surfaceInput,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AnticColors.hairline),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'No models registered in this workspace yet.',
-                  style: TextStyle(fontSize: 12.5, color: AnticColors.textPrimary),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Current assignment: ${brain.modelName} (${brain.provider}). Add or download models in the Models section.',
-                  style: TextStyle(fontSize: 11.5, color: AnticColors.textMuted),
-                ),
-              ],
-            ),
-          )
-        else
-          for (final m in registeredModels)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: InkWell(
-                onTap: () => onSelectModel(m),
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    color: brain.modelName == m.modelIdentifier
-                        ? AnticColors.emerald.withValues(alpha: 0.14)
-                        : AnticColors.surfaceInput,
-                    border: Border.all(
-                      color: brain.modelName == m.modelIdentifier
-                          ? AnticColors.emeraldLine
-                          : AnticColors.hairline,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        m.category == ModelCategory.remoteApi
-                            ? Icons.cloud_outlined
-                            : Icons.memory_rounded,
-                        size: 16,
-                        color: m.category == ModelCategory.remoteApi
-                            ? AnticColors.heritageGold
-                            : AnticColors.emerald,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              m.name,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              '${m.category.label} · ${m.format.label}',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: AnticColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (brain.modelName == m.modelIdentifier)
-                        Icon(
-                          Icons.check_circle_rounded,
-                          size: 16,
-                          color: AnticColors.emerald,
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-      ],
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart';
 
+import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
 import '../../domain/model/model_types.dart';
@@ -32,6 +33,8 @@ class DriftModelRepository implements ModelRepository {
           name: p.name,
           endpointUrl: p.endpointUrl,
           apiKey: Value(p.apiKey),
+          requestTemplate: Value(p.requestTemplate?.wireName),
+          templateConfigJson: Value(p.templateConfigJson),
           isConnected: Value(p.isConnected),
           lastVerifiedAt: Value(p.lastVerifiedAt?.millisecondsSinceEpoch),
           lastError: Value(p.lastError),
@@ -68,7 +71,15 @@ class DriftModelRepository implements ModelRepository {
           quantization: Value(m.quantization),
           providerConnectionId: Value(m.providerConnectionId),
           sourceRepo: Value(m.sourceRepo),
+          revision: Value(m.revision),
+          architecture: Value(m.architecture),
+          parameterCount: Value(m.parameterCount),
+          license: Value(m.license),
           localPath: Value(m.localPath),
+          manifestJson: Value(m.manifestJson),
+          validationStatus: Value(m.validationStatus),
+          validationNotes: Value(m.validationNotes),
+          metadataVerified: Value(m.metadataVerified),
           sizeBytes: Value(m.sizeBytes),
           checksumSha256: Value(m.checksumSha256),
           createdAt: m.createdAt.millisecondsSinceEpoch,
@@ -171,6 +182,10 @@ class DriftModelRepository implements ModelRepository {
         name: r.name,
         endpointUrl: r.endpointUrl,
         apiKey: r.apiKey,
+        requestTemplate: r.requestTemplate == null
+            ? null
+            : ProviderRequestTemplateKind.fromWire(r.requestTemplate),
+        templateConfigJson: r.templateConfigJson,
         isConnected: r.isConnected,
         lastVerifiedAt: r.lastVerifiedAt == null
             ? null
@@ -190,7 +205,15 @@ class DriftModelRepository implements ModelRepository {
     quantization: r.quantization,
     providerConnectionId: r.providerConnectionId,
     sourceRepo: r.sourceRepo,
+    revision: r.revision,
+    architecture: r.architecture,
+    parameterCount: r.parameterCount,
+    license: r.license,
     localPath: r.localPath,
+    manifestJson: r.manifestJson,
+    validationStatus: r.validationStatus,
+    validationNotes: r.validationNotes,
+    metadataVerified: r.metadataVerified,
     sizeBytes: r.sizeBytes,
     checksumSha256: r.checksumSha256,
     createdAt: DateTime.fromMillisecondsSinceEpoch(r.createdAt),

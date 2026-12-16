@@ -4,14 +4,12 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 
 enum ContextualAgentAction {
-  open,
   chat,
   addChild,
   addSibling,
   edit,
   connect,
   duplicate,
-  configure,
   delete,
 }
 
@@ -50,21 +48,7 @@ class _ContextualActionMenuState extends State<ContextualActionMenu> {
         ContextualAgentAction.chat,
         Icons.chat_bubble_outline_rounded,
         'Chat',
-        'Open Chat',
-        false,
-      ),
-      (
-        ContextualAgentAction.configure,
-        Icons.tune_rounded,
-        'Configure',
-        'Configure Agent',
-        false,
-      ),
-      (
-        ContextualAgentAction.open,
-        Icons.open_in_new_rounded,
-        'Open',
-        'Open Dedicated Agent Workspace',
+        'Open Chat & Configure',
         false,
       ),
       (
@@ -112,14 +96,16 @@ class _ContextualActionMenuState extends State<ContextualActionMenu> {
       ),
     ];
 
-    final autoExpanded = widget.canvasSize.width >= 600;
+    final autoExpanded = widget.canvasSize.width >= 520;
     final showLabels = _userExpanded ?? autoExpanded;
     const pad = 10.0;
     final maxAllowedW = (widget.canvasSize.width - pad * 2).clamp(160.0, 900.0);
     final estWidth = showLabels
-        ? (actions.length * 76.0 + 44.0).clamp(160.0, maxAllowedW)
-        : (actions.length * 34.0 + 44.0).clamp(160.0, maxAllowedW);
-    final estHeight = showLabels && estWidth >= maxAllowedW ? 76.0 : 40.0;
+        ? (actions.length * 52.0 + 40.0).clamp(160.0, maxAllowedW)
+        : (actions.length * 34.0 + 40.0).clamp(160.0, maxAllowedW);
+    final estHeight = showLabels
+        ? (estWidth >= maxAllowedW ? 96.0 : 52.0)
+        : 40.0;
 
     final left = (widget.anchor.dx - estWidth / 2).clamp(
       pad,
@@ -181,7 +167,7 @@ class _ContextualActionMenuState extends State<ContextualActionMenu> {
                     onTap: () => widget.onAction(action),
                   ),
                 Tooltip(
-                  message: showLabels ? 'Compact icons' : 'Show action titles',
+                  message: showLabels ? 'Hide labels' : 'Show labels',
                   child: InkWell(
                     key: const ValueKey('ctx-toggle-labels'),
                     onTap: () => setState(() => _userExpanded = !showLabels),
@@ -190,9 +176,9 @@ class _ContextualActionMenuState extends State<ContextualActionMenu> {
                       padding: const EdgeInsets.all(6),
                       child: Icon(
                         showLabels
-                            ? Icons.chevron_left_rounded
-                            : Icons.chevron_right_rounded,
-                        size: 16,
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 17,
                         color: AnticColors.textSecondary,
                       ),
                     ),
@@ -250,30 +236,34 @@ class _CtxActionButtonState extends State<_CtxActionButton> {
           borderRadius: BorderRadius.circular(AnticRadii.pill),
           child: AnimatedContainer(
             duration: AnticMotion.fast,
+            constraints: BoxConstraints(minWidth: widget.showLabel ? 46 : 32),
             padding: EdgeInsets.symmetric(
-              horizontal: widget.showLabel ? 8 : 7,
-              vertical: 6,
+              horizontal: widget.showLabel ? 6 : 7,
+              vertical: widget.showLabel ? 5 : 6,
             ),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AnticRadii.pill),
+              borderRadius: BorderRadius.circular(
+                widget.showLabel ? 10 : AnticRadii.pill,
+              ),
               color: _hovered
                   ? (widget.isDanger
                       ? AnticColors.danger.withValues(alpha: 0.14)
                       : AnticColors.emerald.withValues(alpha: 0.14))
                   : Colors.transparent,
             ),
-            child: Row(
+            child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(widget.icon, size: 15.5, color: baseColor),
+                Icon(widget.icon, size: 16, color: baseColor),
                 if (widget.showLabel) ...[
-                  const SizedBox(width: 5),
+                  const SizedBox(height: 3),
                   Text(
                     widget.label,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 10,
                       fontWeight: FontWeight.w500,
                       color: baseColor,
+                      height: 1.0,
                     ),
                   ),
                 ],

@@ -1,12 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/app_prefs_provider.dart';
+import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
+import '../../../domain/workspace/workspace_manifest.dart';
 
 /// Global App Settings screen:
 /// - User Profile (name, default Adam)
@@ -182,11 +189,238 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                 onReset: () =>
                     prefsCtrl.setLightPalette(AnticPalettePresets.lightEmerald),
               ),
+              const SizedBox(height: Gap.lg),
+
+              // 5. Settings & Workspace Configuration Export / Import
+              AnticPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Export & Import Settings',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: Gap.xs),
+                    Text(
+                      'Export your profile, theme, palettes, and active workspace configuration as portable JSON, or import a predefined settings file.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: Gap.md),
+                    Wrap(
+                      spacing: Gap.sm,
+                      runSpacing: Gap.sm,
+                      children: [
+                        AnticButton(
+                          key: const ValueKey('settings-export-json'),
+                          label: 'Export Settings (JSON)',
+                          icon: Icons.file_download_outlined,
+                          variant: AnticButtonVariant.outline,
+                          onPressed: _exportSettingsJson,
+                        ),
+                        AnticButton(
+                          key: const ValueKey('settings-import-json'),
+                          label: 'Import Settings (JSON)',
+                          icon: Icons.file_upload_outlined,
+                          variant: AnticButtonVariant.outline,
+                          onPressed: _showImportSettingsDialog,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _exportSettingsJson() async {
+    final prefs = ref.read(appPrefsProvider);
+    final payload = <String, dynamic>{
+      'format': WorkspaceManifest.formatId,
+      'schemaVersion': WorkspaceManifest.currentSchemaVersion,
+      'appSettings': {
+        'profileName': prefs.displayName,
+        'themeMode': prefs.themeMode == ThemeMode.light ? 'light' : 'dark',
+        'darkPalette': prefs.darkPalette.toJson(),
+        'lightPalette': prefs.lightPalette.toJson(),
+      },
+    };
+    await Clipboard.setData(
+      ClipboardData(text: const JsonEncoder.withIndent('  ').convert(payload)),
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Settings JSON copied to clipboard.'),
+      ),
+    );
+  }
+
+  Future<void> _showImportSettingsDialog() async {
+    final ctrl = TextEditingController();
+    String? error;
+    await showDialog<void>(
+      context: context,
+      barrierColor: AnticColors.barrier,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Dialog(
+          backgroundColor: AnticColors.obsidian,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AnticRadii.panel),
+            side: BorderSide(color: AnticColors.emeraldLine),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Padding(
+              padding: const EdgeInsets.all(Gap.lg),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Text(
+                        'Import Settings (JSON)',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: Gap.sm),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AnticButton(
+                      label: 'Load JSON File',
+                      icon: Icons.folder_open_rounded,
+                      variant: AnticButtonVariant.outline,
+                      onPressed: () async {
+                        final files = await ref
+                            .read(nativeFilePickerProvider)
+                            .pickFiles(
+                              allowMultiple: false,
+                              allowedExtensions: ['json'],
+                            );
+                        if (files.isEmpty) return;
+                        if (!kIsWeb && files.first.path.isNotEmpty) {
+                          final content =
+                              await File(files.first.path).readAsString();
+                          ctrl.text = content;
+                          setDialogState(() => error = null);
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: Gap.sm),
+                  TextField(
+                    controller: ctrl,
+                    maxLines: 8,
+                    decoration: const InputDecoration(
+                      labelText: 'Paste settings JSON',
+                      hintText: '{"appSettings": {...}}',
+                    ),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: Gap.sm),
+                    InlineMessage.error(error!),
+                  ],
+                  const SizedBox(height: Gap.md),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      AnticButton(
+                        label: 'Cancel',
+                        variant: AnticButtonVariant.ghost,
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                      const SizedBox(width: Gap.sm),
+                      AnticButton(
+                        label: 'Apply Import',
+                        onPressed: () async {
+                          try {
+                            final raw = jsonDecode(ctrl.text.trim());
+                            if (raw is! Map<String, dynamic>) {
+                              throw const FormatException(
+                                'Expected a JSON object.',
+                              );
+                            }
+                            final app = raw['appSettings'];
+                            if (app is Map<String, dynamic>) {
+                              final prefsCtrl =
+                                  ref.read(appPrefsProvider.notifier);
+                              final name = app['profileName']?.toString();
+                              if (name != null && name.trim().isNotEmpty) {
+                                await prefsCtrl.setProfileName(name);
+                                _nameCtrl.text = name;
+                              }
+                              final tm = app['themeMode']?.toString();
+                              if (tm == 'light') {
+                                await prefsCtrl.setThemeMode(ThemeMode.light);
+                              } else if (tm == 'dark') {
+                                await prefsCtrl.setThemeMode(ThemeMode.dark);
+                              }
+                              final dp = app['darkPalette'];
+                              if (dp is Map<String, dynamic>) {
+                                final parsed = AnticPaletteColors.tryFromJson(
+                                  jsonEncode(dp),
+                                  fallback: AnticPalettePresets.darkEmerald,
+                                );
+                                if (parsed != null) {
+                                  await prefsCtrl.setDarkPalette(parsed);
+                                }
+                              }
+                              final lp = app['lightPalette'];
+                              if (lp is Map<String, dynamic>) {
+                                final parsed = AnticPaletteColors.tryFromJson(
+                                  jsonEncode(lp),
+                                  fallback: AnticPalettePresets.lightEmerald,
+                                );
+                                if (parsed != null) {
+                                  await prefsCtrl.setLightPalette(parsed);
+                                }
+                              }
+                            } else {
+                              throw const FormatException(
+                                'Missing "appSettings" section in JSON.',
+                              );
+                            }
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Settings imported and applied.',
+                                  ),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            setDialogState(() => error = '$e');
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    ctrl.dispose();
   }
 }
 

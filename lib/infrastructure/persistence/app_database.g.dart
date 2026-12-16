@@ -2075,6 +2075,30 @@ class $AgentSoulsTable extends AgentSouls
         requiredDuringInsert: false,
         defaultValue: const Constant(''),
       );
+  static const VerificationMeta _behavioralPrinciplesMeta =
+      const VerificationMeta('behavioralPrinciples');
+  @override
+  late final GeneratedColumn<String> behavioralPrinciples =
+      GeneratedColumn<String>(
+        'behavioral_principles',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(''),
+      );
+  static const VerificationMeta _constraintsMeta = const VerificationMeta(
+    'constraints',
+  );
+  @override
+  late final GeneratedColumn<String> constraints = GeneratedColumn<String>(
+    'constraints',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _identityNotesMeta = const VerificationMeta(
     'identityNotes',
   );
@@ -2093,6 +2117,8 @@ class $AgentSoulsTable extends AgentSouls
     purpose,
     personality,
     systemInstructions,
+    behavioralPrinciples,
+    constraints,
     identityNotes,
   ];
   @override
@@ -2139,6 +2165,24 @@ class $AgentSoulsTable extends AgentSouls
         ),
       );
     }
+    if (data.containsKey('behavioral_principles')) {
+      context.handle(
+        _behavioralPrinciplesMeta,
+        behavioralPrinciples.isAcceptableOrUnknown(
+          data['behavioral_principles']!,
+          _behavioralPrinciplesMeta,
+        ),
+      );
+    }
+    if (data.containsKey('constraints')) {
+      context.handle(
+        _constraintsMeta,
+        constraints.isAcceptableOrUnknown(
+          data['constraints']!,
+          _constraintsMeta,
+        ),
+      );
+    }
     if (data.containsKey('identity_notes')) {
       context.handle(
         _identityNotesMeta,
@@ -2173,6 +2217,14 @@ class $AgentSoulsTable extends AgentSouls
         DriftSqlType.string,
         data['${effectivePrefix}system_instructions'],
       )!,
+      behavioralPrinciples: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}behavioral_principles'],
+      )!,
+      constraints: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}constraints'],
+      )!,
       identityNotes: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}identity_notes'],
@@ -2191,12 +2243,16 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
   final String purpose;
   final String personality;
   final String systemInstructions;
+  final String behavioralPrinciples;
+  final String constraints;
   final String identityNotes;
   const AgentSoulRow({
     required this.agentId,
     required this.purpose,
     required this.personality,
     required this.systemInstructions,
+    required this.behavioralPrinciples,
+    required this.constraints,
     required this.identityNotes,
   });
   @override
@@ -2206,6 +2262,8 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
     map['purpose'] = Variable<String>(purpose);
     map['personality'] = Variable<String>(personality);
     map['system_instructions'] = Variable<String>(systemInstructions);
+    map['behavioral_principles'] = Variable<String>(behavioralPrinciples);
+    map['constraints'] = Variable<String>(constraints);
     map['identity_notes'] = Variable<String>(identityNotes);
     return map;
   }
@@ -2216,6 +2274,8 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
       purpose: Value(purpose),
       personality: Value(personality),
       systemInstructions: Value(systemInstructions),
+      behavioralPrinciples: Value(behavioralPrinciples),
+      constraints: Value(constraints),
       identityNotes: Value(identityNotes),
     );
   }
@@ -2232,6 +2292,10 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
       systemInstructions: serializer.fromJson<String>(
         json['systemInstructions'],
       ),
+      behavioralPrinciples: serializer.fromJson<String>(
+        json['behavioralPrinciples'],
+      ),
+      constraints: serializer.fromJson<String>(json['constraints']),
       identityNotes: serializer.fromJson<String>(json['identityNotes']),
     );
   }
@@ -2243,6 +2307,8 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
       'purpose': serializer.toJson<String>(purpose),
       'personality': serializer.toJson<String>(personality),
       'systemInstructions': serializer.toJson<String>(systemInstructions),
+      'behavioralPrinciples': serializer.toJson<String>(behavioralPrinciples),
+      'constraints': serializer.toJson<String>(constraints),
       'identityNotes': serializer.toJson<String>(identityNotes),
     };
   }
@@ -2252,12 +2318,16 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
     String? purpose,
     String? personality,
     String? systemInstructions,
+    String? behavioralPrinciples,
+    String? constraints,
     String? identityNotes,
   }) => AgentSoulRow(
     agentId: agentId ?? this.agentId,
     purpose: purpose ?? this.purpose,
     personality: personality ?? this.personality,
     systemInstructions: systemInstructions ?? this.systemInstructions,
+    behavioralPrinciples: behavioralPrinciples ?? this.behavioralPrinciples,
+    constraints: constraints ?? this.constraints,
     identityNotes: identityNotes ?? this.identityNotes,
   );
   AgentSoulRow copyWithCompanion(AgentSoulsCompanion data) {
@@ -2270,6 +2340,12 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
       systemInstructions: data.systemInstructions.present
           ? data.systemInstructions.value
           : this.systemInstructions,
+      behavioralPrinciples: data.behavioralPrinciples.present
+          ? data.behavioralPrinciples.value
+          : this.behavioralPrinciples,
+      constraints: data.constraints.present
+          ? data.constraints.value
+          : this.constraints,
       identityNotes: data.identityNotes.present
           ? data.identityNotes.value
           : this.identityNotes,
@@ -2283,6 +2359,8 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
           ..write('purpose: $purpose, ')
           ..write('personality: $personality, ')
           ..write('systemInstructions: $systemInstructions, ')
+          ..write('behavioralPrinciples: $behavioralPrinciples, ')
+          ..write('constraints: $constraints, ')
           ..write('identityNotes: $identityNotes')
           ..write(')'))
         .toString();
@@ -2294,6 +2372,8 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
     purpose,
     personality,
     systemInstructions,
+    behavioralPrinciples,
+    constraints,
     identityNotes,
   );
   @override
@@ -2304,6 +2384,8 @@ class AgentSoulRow extends DataClass implements Insertable<AgentSoulRow> {
           other.purpose == this.purpose &&
           other.personality == this.personality &&
           other.systemInstructions == this.systemInstructions &&
+          other.behavioralPrinciples == this.behavioralPrinciples &&
+          other.constraints == this.constraints &&
           other.identityNotes == this.identityNotes);
 }
 
@@ -2312,6 +2394,8 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
   final Value<String> purpose;
   final Value<String> personality;
   final Value<String> systemInstructions;
+  final Value<String> behavioralPrinciples;
+  final Value<String> constraints;
   final Value<String> identityNotes;
   final Value<int> rowid;
   const AgentSoulsCompanion({
@@ -2319,6 +2403,8 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
     this.purpose = const Value.absent(),
     this.personality = const Value.absent(),
     this.systemInstructions = const Value.absent(),
+    this.behavioralPrinciples = const Value.absent(),
+    this.constraints = const Value.absent(),
     this.identityNotes = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -2327,6 +2413,8 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
     this.purpose = const Value.absent(),
     this.personality = const Value.absent(),
     this.systemInstructions = const Value.absent(),
+    this.behavioralPrinciples = const Value.absent(),
+    this.constraints = const Value.absent(),
     this.identityNotes = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : agentId = Value(agentId);
@@ -2335,6 +2423,8 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
     Expression<String>? purpose,
     Expression<String>? personality,
     Expression<String>? systemInstructions,
+    Expression<String>? behavioralPrinciples,
+    Expression<String>? constraints,
     Expression<String>? identityNotes,
     Expression<int>? rowid,
   }) {
@@ -2343,6 +2433,9 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
       if (purpose != null) 'purpose': purpose,
       if (personality != null) 'personality': personality,
       if (systemInstructions != null) 'system_instructions': systemInstructions,
+      if (behavioralPrinciples != null)
+        'behavioral_principles': behavioralPrinciples,
+      if (constraints != null) 'constraints': constraints,
       if (identityNotes != null) 'identity_notes': identityNotes,
       if (rowid != null) 'rowid': rowid,
     });
@@ -2353,6 +2446,8 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
     Value<String>? purpose,
     Value<String>? personality,
     Value<String>? systemInstructions,
+    Value<String>? behavioralPrinciples,
+    Value<String>? constraints,
     Value<String>? identityNotes,
     Value<int>? rowid,
   }) {
@@ -2361,6 +2456,8 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
       purpose: purpose ?? this.purpose,
       personality: personality ?? this.personality,
       systemInstructions: systemInstructions ?? this.systemInstructions,
+      behavioralPrinciples: behavioralPrinciples ?? this.behavioralPrinciples,
+      constraints: constraints ?? this.constraints,
       identityNotes: identityNotes ?? this.identityNotes,
       rowid: rowid ?? this.rowid,
     );
@@ -2381,6 +2478,14 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
     if (systemInstructions.present) {
       map['system_instructions'] = Variable<String>(systemInstructions.value);
     }
+    if (behavioralPrinciples.present) {
+      map['behavioral_principles'] = Variable<String>(
+        behavioralPrinciples.value,
+      );
+    }
+    if (constraints.present) {
+      map['constraints'] = Variable<String>(constraints.value);
+    }
     if (identityNotes.present) {
       map['identity_notes'] = Variable<String>(identityNotes.value);
     }
@@ -2397,6 +2502,8 @@ class AgentSoulsCompanion extends UpdateCompanion<AgentSoulRow> {
           ..write('purpose: $purpose, ')
           ..write('personality: $personality, ')
           ..write('systemInstructions: $systemInstructions, ')
+          ..write('behavioralPrinciples: $behavioralPrinciples, ')
+          ..write('constraints: $constraints, ')
           ..write('identityNotes: $identityNotes, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -2455,7 +2562,29 @@ class $AgentBrainsTable extends AgentBrains
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: false,
-    defaultValue: const Constant('claude-3.7-sonnet'),
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _primaryModelIdMeta = const VerificationMeta(
+    'primaryModelId',
+  );
+  @override
+  late final GeneratedColumn<String> primaryModelId = GeneratedColumn<String>(
+    'primary_model_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _fallbackModelIdMeta = const VerificationMeta(
+    'fallbackModelId',
+  );
+  @override
+  late final GeneratedColumn<String> fallbackModelId = GeneratedColumn<String>(
+    'fallback_model_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
   );
   static const VerificationMeta _reasoningModeMeta = const VerificationMeta(
     'reasoningMode',
@@ -2469,6 +2598,92 @@ class $AgentBrainsTable extends AgentBrains
     requiredDuringInsert: false,
     defaultValue: const Constant('Balanced'),
   );
+  static const VerificationMeta _planningBehaviorMeta = const VerificationMeta(
+    'planningBehavior',
+  );
+  @override
+  late final GeneratedColumn<String> planningBehavior = GeneratedColumn<String>(
+    'planning_behavior',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Direct'),
+  );
+  static const VerificationMeta _taskDecompositionMeta = const VerificationMeta(
+    'taskDecomposition',
+  );
+  @override
+  late final GeneratedColumn<String> taskDecomposition =
+      GeneratedColumn<String>(
+        'task_decomposition',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('Single-step'),
+      );
+  static const VerificationMeta _contextManagementMeta = const VerificationMeta(
+    'contextManagement',
+  );
+  @override
+  late final GeneratedColumn<String> contextManagement =
+      GeneratedColumn<String>(
+        'context_management',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('Sliding window'),
+      );
+  static const VerificationMeta _decisionStrategyMeta = const VerificationMeta(
+    'decisionStrategy',
+  );
+  @override
+  late final GeneratedColumn<String> decisionStrategy = GeneratedColumn<String>(
+    'decision_strategy',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Deterministic'),
+  );
+  static const VerificationMeta _responseStyleMeta = const VerificationMeta(
+    'responseStyle',
+  );
+  @override
+  late final GeneratedColumn<String> responseStyle = GeneratedColumn<String>(
+    'response_style',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Concise'),
+  );
+  static const VerificationMeta _errorHandlingMeta = const VerificationMeta(
+    'errorHandling',
+  );
+  @override
+  late final GeneratedColumn<String> errorHandling = GeneratedColumn<String>(
+    'error_handling',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Surface error'),
+  );
+  static const VerificationMeta _delegationStrategyMeta =
+      const VerificationMeta('delegationStrategy');
+  @override
+  late final GeneratedColumn<String> delegationStrategy =
+      GeneratedColumn<String>(
+        'delegation_strategy',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('Manual'),
+      );
   static const VerificationMeta _temperatureMeta = const VerificationMeta(
     'temperature',
   );
@@ -2480,6 +2695,16 @@ class $AgentBrainsTable extends AgentBrains
     type: DriftSqlType.double,
     requiredDuringInsert: false,
     defaultValue: const Constant(0.4),
+  );
+  static const VerificationMeta _topPMeta = const VerificationMeta('topP');
+  @override
+  late final GeneratedColumn<double> topP = GeneratedColumn<double>(
+    'top_p',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1.0),
   );
   static const VerificationMeta _maxTokensMeta = const VerificationMeta(
     'maxTokens',
@@ -2493,6 +2718,68 @@ class $AgentBrainsTable extends AgentBrains
     requiredDuringInsert: false,
     defaultValue: const Constant(4096),
   );
+  static const VerificationMeta _toolCallingEnabledMeta =
+      const VerificationMeta('toolCallingEnabled');
+  @override
+  late final GeneratedColumn<bool> toolCallingEnabled = GeneratedColumn<bool>(
+    'tool_calling_enabled',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("tool_calling_enabled" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _memoryRetrievalModeMeta =
+      const VerificationMeta('memoryRetrievalMode');
+  @override
+  late final GeneratedColumn<String> memoryRetrievalMode =
+      GeneratedColumn<String>(
+        'memory_retrieval_mode',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('Recent + Relevant'),
+      );
+  static const VerificationMeta _memoryRetentionPolicyMeta =
+      const VerificationMeta('memoryRetentionPolicy');
+  @override
+  late final GeneratedColumn<String> memoryRetentionPolicy =
+      GeneratedColumn<String>(
+        'memory_retention_policy',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('Unlimited'),
+      );
+  static const VerificationMeta _scheduleModeMeta = const VerificationMeta(
+    'scheduleMode',
+  );
+  @override
+  late final GeneratedColumn<String> scheduleMode = GeneratedColumn<String>(
+    'schedule_mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Manual'),
+  );
+  static const VerificationMeta _scheduleExpressionMeta =
+      const VerificationMeta('scheduleExpression');
+  @override
+  late final GeneratedColumn<String> scheduleExpression =
+      GeneratedColumn<String>(
+        'schedule_expression',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(''),
+      );
   static const VerificationMeta _isLocalModelMeta = const VerificationMeta(
     'isLocalModel',
   );
@@ -2526,9 +2813,24 @@ class $AgentBrainsTable extends AgentBrains
     provider,
     modelName,
     fallbackModel,
+    primaryModelId,
+    fallbackModelId,
     reasoningMode,
+    planningBehavior,
+    taskDecomposition,
+    contextManagement,
+    decisionStrategy,
+    responseStyle,
+    errorHandling,
+    delegationStrategy,
     temperature,
+    topP,
     maxTokens,
+    toolCallingEnabled,
+    memoryRetrievalMode,
+    memoryRetentionPolicy,
+    scheduleMode,
+    scheduleExpression,
     isLocalModel,
     apiCredentialRef,
   ];
@@ -2573,12 +2875,93 @@ class $AgentBrainsTable extends AgentBrains
         ),
       );
     }
+    if (data.containsKey('primary_model_id')) {
+      context.handle(
+        _primaryModelIdMeta,
+        primaryModelId.isAcceptableOrUnknown(
+          data['primary_model_id']!,
+          _primaryModelIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('fallback_model_id')) {
+      context.handle(
+        _fallbackModelIdMeta,
+        fallbackModelId.isAcceptableOrUnknown(
+          data['fallback_model_id']!,
+          _fallbackModelIdMeta,
+        ),
+      );
+    }
     if (data.containsKey('reasoning_mode')) {
       context.handle(
         _reasoningModeMeta,
         reasoningMode.isAcceptableOrUnknown(
           data['reasoning_mode']!,
           _reasoningModeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('planning_behavior')) {
+      context.handle(
+        _planningBehaviorMeta,
+        planningBehavior.isAcceptableOrUnknown(
+          data['planning_behavior']!,
+          _planningBehaviorMeta,
+        ),
+      );
+    }
+    if (data.containsKey('task_decomposition')) {
+      context.handle(
+        _taskDecompositionMeta,
+        taskDecomposition.isAcceptableOrUnknown(
+          data['task_decomposition']!,
+          _taskDecompositionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('context_management')) {
+      context.handle(
+        _contextManagementMeta,
+        contextManagement.isAcceptableOrUnknown(
+          data['context_management']!,
+          _contextManagementMeta,
+        ),
+      );
+    }
+    if (data.containsKey('decision_strategy')) {
+      context.handle(
+        _decisionStrategyMeta,
+        decisionStrategy.isAcceptableOrUnknown(
+          data['decision_strategy']!,
+          _decisionStrategyMeta,
+        ),
+      );
+    }
+    if (data.containsKey('response_style')) {
+      context.handle(
+        _responseStyleMeta,
+        responseStyle.isAcceptableOrUnknown(
+          data['response_style']!,
+          _responseStyleMeta,
+        ),
+      );
+    }
+    if (data.containsKey('error_handling')) {
+      context.handle(
+        _errorHandlingMeta,
+        errorHandling.isAcceptableOrUnknown(
+          data['error_handling']!,
+          _errorHandlingMeta,
+        ),
+      );
+    }
+    if (data.containsKey('delegation_strategy')) {
+      context.handle(
+        _delegationStrategyMeta,
+        delegationStrategy.isAcceptableOrUnknown(
+          data['delegation_strategy']!,
+          _delegationStrategyMeta,
         ),
       );
     }
@@ -2591,10 +2974,61 @@ class $AgentBrainsTable extends AgentBrains
         ),
       );
     }
+    if (data.containsKey('top_p')) {
+      context.handle(
+        _topPMeta,
+        topP.isAcceptableOrUnknown(data['top_p']!, _topPMeta),
+      );
+    }
     if (data.containsKey('max_tokens')) {
       context.handle(
         _maxTokensMeta,
         maxTokens.isAcceptableOrUnknown(data['max_tokens']!, _maxTokensMeta),
+      );
+    }
+    if (data.containsKey('tool_calling_enabled')) {
+      context.handle(
+        _toolCallingEnabledMeta,
+        toolCallingEnabled.isAcceptableOrUnknown(
+          data['tool_calling_enabled']!,
+          _toolCallingEnabledMeta,
+        ),
+      );
+    }
+    if (data.containsKey('memory_retrieval_mode')) {
+      context.handle(
+        _memoryRetrievalModeMeta,
+        memoryRetrievalMode.isAcceptableOrUnknown(
+          data['memory_retrieval_mode']!,
+          _memoryRetrievalModeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('memory_retention_policy')) {
+      context.handle(
+        _memoryRetentionPolicyMeta,
+        memoryRetentionPolicy.isAcceptableOrUnknown(
+          data['memory_retention_policy']!,
+          _memoryRetentionPolicyMeta,
+        ),
+      );
+    }
+    if (data.containsKey('schedule_mode')) {
+      context.handle(
+        _scheduleModeMeta,
+        scheduleMode.isAcceptableOrUnknown(
+          data['schedule_mode']!,
+          _scheduleModeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('schedule_expression')) {
+      context.handle(
+        _scheduleExpressionMeta,
+        scheduleExpression.isAcceptableOrUnknown(
+          data['schedule_expression']!,
+          _scheduleExpressionMeta,
+        ),
       );
     }
     if (data.containsKey('is_local_model')) {
@@ -2640,17 +3074,77 @@ class $AgentBrainsTable extends AgentBrains
         DriftSqlType.string,
         data['${effectivePrefix}fallback_model'],
       )!,
+      primaryModelId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}primary_model_id'],
+      ),
+      fallbackModelId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}fallback_model_id'],
+      ),
       reasoningMode: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}reasoning_mode'],
+      )!,
+      planningBehavior: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}planning_behavior'],
+      )!,
+      taskDecomposition: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}task_decomposition'],
+      )!,
+      contextManagement: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}context_management'],
+      )!,
+      decisionStrategy: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}decision_strategy'],
+      )!,
+      responseStyle: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}response_style'],
+      )!,
+      errorHandling: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}error_handling'],
+      )!,
+      delegationStrategy: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}delegation_strategy'],
       )!,
       temperature: attachedDatabase.typeMapping.read(
         DriftSqlType.double,
         data['${effectivePrefix}temperature'],
       )!,
+      topP: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}top_p'],
+      )!,
       maxTokens: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}max_tokens'],
+      )!,
+      toolCallingEnabled: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}tool_calling_enabled'],
+      )!,
+      memoryRetrievalMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}memory_retrieval_mode'],
+      )!,
+      memoryRetentionPolicy: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}memory_retention_policy'],
+      )!,
+      scheduleMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}schedule_mode'],
+      )!,
+      scheduleExpression: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}schedule_expression'],
       )!,
       isLocalModel: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
@@ -2674,9 +3168,24 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
   final String provider;
   final String modelName;
   final String fallbackModel;
+  final String? primaryModelId;
+  final String? fallbackModelId;
   final String reasoningMode;
+  final String planningBehavior;
+  final String taskDecomposition;
+  final String contextManagement;
+  final String decisionStrategy;
+  final String responseStyle;
+  final String errorHandling;
+  final String delegationStrategy;
   final double temperature;
+  final double topP;
   final int maxTokens;
+  final bool toolCallingEnabled;
+  final String memoryRetrievalMode;
+  final String memoryRetentionPolicy;
+  final String scheduleMode;
+  final String scheduleExpression;
   final bool isLocalModel;
   final String apiCredentialRef;
   const AgentBrainRow({
@@ -2684,9 +3193,24 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
     required this.provider,
     required this.modelName,
     required this.fallbackModel,
+    this.primaryModelId,
+    this.fallbackModelId,
     required this.reasoningMode,
+    required this.planningBehavior,
+    required this.taskDecomposition,
+    required this.contextManagement,
+    required this.decisionStrategy,
+    required this.responseStyle,
+    required this.errorHandling,
+    required this.delegationStrategy,
     required this.temperature,
+    required this.topP,
     required this.maxTokens,
+    required this.toolCallingEnabled,
+    required this.memoryRetrievalMode,
+    required this.memoryRetentionPolicy,
+    required this.scheduleMode,
+    required this.scheduleExpression,
     required this.isLocalModel,
     required this.apiCredentialRef,
   });
@@ -2697,9 +3221,28 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
     map['provider'] = Variable<String>(provider);
     map['model_name'] = Variable<String>(modelName);
     map['fallback_model'] = Variable<String>(fallbackModel);
+    if (!nullToAbsent || primaryModelId != null) {
+      map['primary_model_id'] = Variable<String>(primaryModelId);
+    }
+    if (!nullToAbsent || fallbackModelId != null) {
+      map['fallback_model_id'] = Variable<String>(fallbackModelId);
+    }
     map['reasoning_mode'] = Variable<String>(reasoningMode);
+    map['planning_behavior'] = Variable<String>(planningBehavior);
+    map['task_decomposition'] = Variable<String>(taskDecomposition);
+    map['context_management'] = Variable<String>(contextManagement);
+    map['decision_strategy'] = Variable<String>(decisionStrategy);
+    map['response_style'] = Variable<String>(responseStyle);
+    map['error_handling'] = Variable<String>(errorHandling);
+    map['delegation_strategy'] = Variable<String>(delegationStrategy);
     map['temperature'] = Variable<double>(temperature);
+    map['top_p'] = Variable<double>(topP);
     map['max_tokens'] = Variable<int>(maxTokens);
+    map['tool_calling_enabled'] = Variable<bool>(toolCallingEnabled);
+    map['memory_retrieval_mode'] = Variable<String>(memoryRetrievalMode);
+    map['memory_retention_policy'] = Variable<String>(memoryRetentionPolicy);
+    map['schedule_mode'] = Variable<String>(scheduleMode);
+    map['schedule_expression'] = Variable<String>(scheduleExpression);
     map['is_local_model'] = Variable<bool>(isLocalModel);
     map['api_credential_ref'] = Variable<String>(apiCredentialRef);
     return map;
@@ -2711,9 +3254,28 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
       provider: Value(provider),
       modelName: Value(modelName),
       fallbackModel: Value(fallbackModel),
+      primaryModelId: primaryModelId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(primaryModelId),
+      fallbackModelId: fallbackModelId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(fallbackModelId),
       reasoningMode: Value(reasoningMode),
+      planningBehavior: Value(planningBehavior),
+      taskDecomposition: Value(taskDecomposition),
+      contextManagement: Value(contextManagement),
+      decisionStrategy: Value(decisionStrategy),
+      responseStyle: Value(responseStyle),
+      errorHandling: Value(errorHandling),
+      delegationStrategy: Value(delegationStrategy),
       temperature: Value(temperature),
+      topP: Value(topP),
       maxTokens: Value(maxTokens),
+      toolCallingEnabled: Value(toolCallingEnabled),
+      memoryRetrievalMode: Value(memoryRetrievalMode),
+      memoryRetentionPolicy: Value(memoryRetentionPolicy),
+      scheduleMode: Value(scheduleMode),
+      scheduleExpression: Value(scheduleExpression),
       isLocalModel: Value(isLocalModel),
       apiCredentialRef: Value(apiCredentialRef),
     );
@@ -2729,9 +3291,32 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
       provider: serializer.fromJson<String>(json['provider']),
       modelName: serializer.fromJson<String>(json['modelName']),
       fallbackModel: serializer.fromJson<String>(json['fallbackModel']),
+      primaryModelId: serializer.fromJson<String?>(json['primaryModelId']),
+      fallbackModelId: serializer.fromJson<String?>(json['fallbackModelId']),
       reasoningMode: serializer.fromJson<String>(json['reasoningMode']),
+      planningBehavior: serializer.fromJson<String>(json['planningBehavior']),
+      taskDecomposition: serializer.fromJson<String>(json['taskDecomposition']),
+      contextManagement: serializer.fromJson<String>(json['contextManagement']),
+      decisionStrategy: serializer.fromJson<String>(json['decisionStrategy']),
+      responseStyle: serializer.fromJson<String>(json['responseStyle']),
+      errorHandling: serializer.fromJson<String>(json['errorHandling']),
+      delegationStrategy: serializer.fromJson<String>(
+        json['delegationStrategy'],
+      ),
       temperature: serializer.fromJson<double>(json['temperature']),
+      topP: serializer.fromJson<double>(json['topP']),
       maxTokens: serializer.fromJson<int>(json['maxTokens']),
+      toolCallingEnabled: serializer.fromJson<bool>(json['toolCallingEnabled']),
+      memoryRetrievalMode: serializer.fromJson<String>(
+        json['memoryRetrievalMode'],
+      ),
+      memoryRetentionPolicy: serializer.fromJson<String>(
+        json['memoryRetentionPolicy'],
+      ),
+      scheduleMode: serializer.fromJson<String>(json['scheduleMode']),
+      scheduleExpression: serializer.fromJson<String>(
+        json['scheduleExpression'],
+      ),
       isLocalModel: serializer.fromJson<bool>(json['isLocalModel']),
       apiCredentialRef: serializer.fromJson<String>(json['apiCredentialRef']),
     );
@@ -2744,9 +3329,24 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
       'provider': serializer.toJson<String>(provider),
       'modelName': serializer.toJson<String>(modelName),
       'fallbackModel': serializer.toJson<String>(fallbackModel),
+      'primaryModelId': serializer.toJson<String?>(primaryModelId),
+      'fallbackModelId': serializer.toJson<String?>(fallbackModelId),
       'reasoningMode': serializer.toJson<String>(reasoningMode),
+      'planningBehavior': serializer.toJson<String>(planningBehavior),
+      'taskDecomposition': serializer.toJson<String>(taskDecomposition),
+      'contextManagement': serializer.toJson<String>(contextManagement),
+      'decisionStrategy': serializer.toJson<String>(decisionStrategy),
+      'responseStyle': serializer.toJson<String>(responseStyle),
+      'errorHandling': serializer.toJson<String>(errorHandling),
+      'delegationStrategy': serializer.toJson<String>(delegationStrategy),
       'temperature': serializer.toJson<double>(temperature),
+      'topP': serializer.toJson<double>(topP),
       'maxTokens': serializer.toJson<int>(maxTokens),
+      'toolCallingEnabled': serializer.toJson<bool>(toolCallingEnabled),
+      'memoryRetrievalMode': serializer.toJson<String>(memoryRetrievalMode),
+      'memoryRetentionPolicy': serializer.toJson<String>(memoryRetentionPolicy),
+      'scheduleMode': serializer.toJson<String>(scheduleMode),
+      'scheduleExpression': serializer.toJson<String>(scheduleExpression),
       'isLocalModel': serializer.toJson<bool>(isLocalModel),
       'apiCredentialRef': serializer.toJson<String>(apiCredentialRef),
     };
@@ -2757,9 +3357,24 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
     String? provider,
     String? modelName,
     String? fallbackModel,
+    Value<String?> primaryModelId = const Value.absent(),
+    Value<String?> fallbackModelId = const Value.absent(),
     String? reasoningMode,
+    String? planningBehavior,
+    String? taskDecomposition,
+    String? contextManagement,
+    String? decisionStrategy,
+    String? responseStyle,
+    String? errorHandling,
+    String? delegationStrategy,
     double? temperature,
+    double? topP,
     int? maxTokens,
+    bool? toolCallingEnabled,
+    String? memoryRetrievalMode,
+    String? memoryRetentionPolicy,
+    String? scheduleMode,
+    String? scheduleExpression,
     bool? isLocalModel,
     String? apiCredentialRef,
   }) => AgentBrainRow(
@@ -2767,9 +3382,28 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
     provider: provider ?? this.provider,
     modelName: modelName ?? this.modelName,
     fallbackModel: fallbackModel ?? this.fallbackModel,
+    primaryModelId: primaryModelId.present
+        ? primaryModelId.value
+        : this.primaryModelId,
+    fallbackModelId: fallbackModelId.present
+        ? fallbackModelId.value
+        : this.fallbackModelId,
     reasoningMode: reasoningMode ?? this.reasoningMode,
+    planningBehavior: planningBehavior ?? this.planningBehavior,
+    taskDecomposition: taskDecomposition ?? this.taskDecomposition,
+    contextManagement: contextManagement ?? this.contextManagement,
+    decisionStrategy: decisionStrategy ?? this.decisionStrategy,
+    responseStyle: responseStyle ?? this.responseStyle,
+    errorHandling: errorHandling ?? this.errorHandling,
+    delegationStrategy: delegationStrategy ?? this.delegationStrategy,
     temperature: temperature ?? this.temperature,
+    topP: topP ?? this.topP,
     maxTokens: maxTokens ?? this.maxTokens,
+    toolCallingEnabled: toolCallingEnabled ?? this.toolCallingEnabled,
+    memoryRetrievalMode: memoryRetrievalMode ?? this.memoryRetrievalMode,
+    memoryRetentionPolicy: memoryRetentionPolicy ?? this.memoryRetentionPolicy,
+    scheduleMode: scheduleMode ?? this.scheduleMode,
+    scheduleExpression: scheduleExpression ?? this.scheduleExpression,
     isLocalModel: isLocalModel ?? this.isLocalModel,
     apiCredentialRef: apiCredentialRef ?? this.apiCredentialRef,
   );
@@ -2781,13 +3415,56 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
       fallbackModel: data.fallbackModel.present
           ? data.fallbackModel.value
           : this.fallbackModel,
+      primaryModelId: data.primaryModelId.present
+          ? data.primaryModelId.value
+          : this.primaryModelId,
+      fallbackModelId: data.fallbackModelId.present
+          ? data.fallbackModelId.value
+          : this.fallbackModelId,
       reasoningMode: data.reasoningMode.present
           ? data.reasoningMode.value
           : this.reasoningMode,
+      planningBehavior: data.planningBehavior.present
+          ? data.planningBehavior.value
+          : this.planningBehavior,
+      taskDecomposition: data.taskDecomposition.present
+          ? data.taskDecomposition.value
+          : this.taskDecomposition,
+      contextManagement: data.contextManagement.present
+          ? data.contextManagement.value
+          : this.contextManagement,
+      decisionStrategy: data.decisionStrategy.present
+          ? data.decisionStrategy.value
+          : this.decisionStrategy,
+      responseStyle: data.responseStyle.present
+          ? data.responseStyle.value
+          : this.responseStyle,
+      errorHandling: data.errorHandling.present
+          ? data.errorHandling.value
+          : this.errorHandling,
+      delegationStrategy: data.delegationStrategy.present
+          ? data.delegationStrategy.value
+          : this.delegationStrategy,
       temperature: data.temperature.present
           ? data.temperature.value
           : this.temperature,
+      topP: data.topP.present ? data.topP.value : this.topP,
       maxTokens: data.maxTokens.present ? data.maxTokens.value : this.maxTokens,
+      toolCallingEnabled: data.toolCallingEnabled.present
+          ? data.toolCallingEnabled.value
+          : this.toolCallingEnabled,
+      memoryRetrievalMode: data.memoryRetrievalMode.present
+          ? data.memoryRetrievalMode.value
+          : this.memoryRetrievalMode,
+      memoryRetentionPolicy: data.memoryRetentionPolicy.present
+          ? data.memoryRetentionPolicy.value
+          : this.memoryRetentionPolicy,
+      scheduleMode: data.scheduleMode.present
+          ? data.scheduleMode.value
+          : this.scheduleMode,
+      scheduleExpression: data.scheduleExpression.present
+          ? data.scheduleExpression.value
+          : this.scheduleExpression,
       isLocalModel: data.isLocalModel.present
           ? data.isLocalModel.value
           : this.isLocalModel,
@@ -2804,9 +3481,24 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
           ..write('provider: $provider, ')
           ..write('modelName: $modelName, ')
           ..write('fallbackModel: $fallbackModel, ')
+          ..write('primaryModelId: $primaryModelId, ')
+          ..write('fallbackModelId: $fallbackModelId, ')
           ..write('reasoningMode: $reasoningMode, ')
+          ..write('planningBehavior: $planningBehavior, ')
+          ..write('taskDecomposition: $taskDecomposition, ')
+          ..write('contextManagement: $contextManagement, ')
+          ..write('decisionStrategy: $decisionStrategy, ')
+          ..write('responseStyle: $responseStyle, ')
+          ..write('errorHandling: $errorHandling, ')
+          ..write('delegationStrategy: $delegationStrategy, ')
           ..write('temperature: $temperature, ')
+          ..write('topP: $topP, ')
           ..write('maxTokens: $maxTokens, ')
+          ..write('toolCallingEnabled: $toolCallingEnabled, ')
+          ..write('memoryRetrievalMode: $memoryRetrievalMode, ')
+          ..write('memoryRetentionPolicy: $memoryRetentionPolicy, ')
+          ..write('scheduleMode: $scheduleMode, ')
+          ..write('scheduleExpression: $scheduleExpression, ')
           ..write('isLocalModel: $isLocalModel, ')
           ..write('apiCredentialRef: $apiCredentialRef')
           ..write(')'))
@@ -2814,17 +3506,32 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     agentId,
     provider,
     modelName,
     fallbackModel,
+    primaryModelId,
+    fallbackModelId,
     reasoningMode,
+    planningBehavior,
+    taskDecomposition,
+    contextManagement,
+    decisionStrategy,
+    responseStyle,
+    errorHandling,
+    delegationStrategy,
     temperature,
+    topP,
     maxTokens,
+    toolCallingEnabled,
+    memoryRetrievalMode,
+    memoryRetentionPolicy,
+    scheduleMode,
+    scheduleExpression,
     isLocalModel,
     apiCredentialRef,
-  );
+  ]);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -2833,9 +3540,24 @@ class AgentBrainRow extends DataClass implements Insertable<AgentBrainRow> {
           other.provider == this.provider &&
           other.modelName == this.modelName &&
           other.fallbackModel == this.fallbackModel &&
+          other.primaryModelId == this.primaryModelId &&
+          other.fallbackModelId == this.fallbackModelId &&
           other.reasoningMode == this.reasoningMode &&
+          other.planningBehavior == this.planningBehavior &&
+          other.taskDecomposition == this.taskDecomposition &&
+          other.contextManagement == this.contextManagement &&
+          other.decisionStrategy == this.decisionStrategy &&
+          other.responseStyle == this.responseStyle &&
+          other.errorHandling == this.errorHandling &&
+          other.delegationStrategy == this.delegationStrategy &&
           other.temperature == this.temperature &&
+          other.topP == this.topP &&
           other.maxTokens == this.maxTokens &&
+          other.toolCallingEnabled == this.toolCallingEnabled &&
+          other.memoryRetrievalMode == this.memoryRetrievalMode &&
+          other.memoryRetentionPolicy == this.memoryRetentionPolicy &&
+          other.scheduleMode == this.scheduleMode &&
+          other.scheduleExpression == this.scheduleExpression &&
           other.isLocalModel == this.isLocalModel &&
           other.apiCredentialRef == this.apiCredentialRef);
 }
@@ -2845,9 +3567,24 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
   final Value<String> provider;
   final Value<String> modelName;
   final Value<String> fallbackModel;
+  final Value<String?> primaryModelId;
+  final Value<String?> fallbackModelId;
   final Value<String> reasoningMode;
+  final Value<String> planningBehavior;
+  final Value<String> taskDecomposition;
+  final Value<String> contextManagement;
+  final Value<String> decisionStrategy;
+  final Value<String> responseStyle;
+  final Value<String> errorHandling;
+  final Value<String> delegationStrategy;
   final Value<double> temperature;
+  final Value<double> topP;
   final Value<int> maxTokens;
+  final Value<bool> toolCallingEnabled;
+  final Value<String> memoryRetrievalMode;
+  final Value<String> memoryRetentionPolicy;
+  final Value<String> scheduleMode;
+  final Value<String> scheduleExpression;
   final Value<bool> isLocalModel;
   final Value<String> apiCredentialRef;
   final Value<int> rowid;
@@ -2856,9 +3593,24 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
     this.provider = const Value.absent(),
     this.modelName = const Value.absent(),
     this.fallbackModel = const Value.absent(),
+    this.primaryModelId = const Value.absent(),
+    this.fallbackModelId = const Value.absent(),
     this.reasoningMode = const Value.absent(),
+    this.planningBehavior = const Value.absent(),
+    this.taskDecomposition = const Value.absent(),
+    this.contextManagement = const Value.absent(),
+    this.decisionStrategy = const Value.absent(),
+    this.responseStyle = const Value.absent(),
+    this.errorHandling = const Value.absent(),
+    this.delegationStrategy = const Value.absent(),
     this.temperature = const Value.absent(),
+    this.topP = const Value.absent(),
     this.maxTokens = const Value.absent(),
+    this.toolCallingEnabled = const Value.absent(),
+    this.memoryRetrievalMode = const Value.absent(),
+    this.memoryRetentionPolicy = const Value.absent(),
+    this.scheduleMode = const Value.absent(),
+    this.scheduleExpression = const Value.absent(),
     this.isLocalModel = const Value.absent(),
     this.apiCredentialRef = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -2868,9 +3620,24 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
     this.provider = const Value.absent(),
     this.modelName = const Value.absent(),
     this.fallbackModel = const Value.absent(),
+    this.primaryModelId = const Value.absent(),
+    this.fallbackModelId = const Value.absent(),
     this.reasoningMode = const Value.absent(),
+    this.planningBehavior = const Value.absent(),
+    this.taskDecomposition = const Value.absent(),
+    this.contextManagement = const Value.absent(),
+    this.decisionStrategy = const Value.absent(),
+    this.responseStyle = const Value.absent(),
+    this.errorHandling = const Value.absent(),
+    this.delegationStrategy = const Value.absent(),
     this.temperature = const Value.absent(),
+    this.topP = const Value.absent(),
     this.maxTokens = const Value.absent(),
+    this.toolCallingEnabled = const Value.absent(),
+    this.memoryRetrievalMode = const Value.absent(),
+    this.memoryRetentionPolicy = const Value.absent(),
+    this.scheduleMode = const Value.absent(),
+    this.scheduleExpression = const Value.absent(),
     this.isLocalModel = const Value.absent(),
     this.apiCredentialRef = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -2880,9 +3647,24 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
     Expression<String>? provider,
     Expression<String>? modelName,
     Expression<String>? fallbackModel,
+    Expression<String>? primaryModelId,
+    Expression<String>? fallbackModelId,
     Expression<String>? reasoningMode,
+    Expression<String>? planningBehavior,
+    Expression<String>? taskDecomposition,
+    Expression<String>? contextManagement,
+    Expression<String>? decisionStrategy,
+    Expression<String>? responseStyle,
+    Expression<String>? errorHandling,
+    Expression<String>? delegationStrategy,
     Expression<double>? temperature,
+    Expression<double>? topP,
     Expression<int>? maxTokens,
+    Expression<bool>? toolCallingEnabled,
+    Expression<String>? memoryRetrievalMode,
+    Expression<String>? memoryRetentionPolicy,
+    Expression<String>? scheduleMode,
+    Expression<String>? scheduleExpression,
     Expression<bool>? isLocalModel,
     Expression<String>? apiCredentialRef,
     Expression<int>? rowid,
@@ -2892,9 +3674,27 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
       if (provider != null) 'provider': provider,
       if (modelName != null) 'model_name': modelName,
       if (fallbackModel != null) 'fallback_model': fallbackModel,
+      if (primaryModelId != null) 'primary_model_id': primaryModelId,
+      if (fallbackModelId != null) 'fallback_model_id': fallbackModelId,
       if (reasoningMode != null) 'reasoning_mode': reasoningMode,
+      if (planningBehavior != null) 'planning_behavior': planningBehavior,
+      if (taskDecomposition != null) 'task_decomposition': taskDecomposition,
+      if (contextManagement != null) 'context_management': contextManagement,
+      if (decisionStrategy != null) 'decision_strategy': decisionStrategy,
+      if (responseStyle != null) 'response_style': responseStyle,
+      if (errorHandling != null) 'error_handling': errorHandling,
+      if (delegationStrategy != null) 'delegation_strategy': delegationStrategy,
       if (temperature != null) 'temperature': temperature,
+      if (topP != null) 'top_p': topP,
       if (maxTokens != null) 'max_tokens': maxTokens,
+      if (toolCallingEnabled != null)
+        'tool_calling_enabled': toolCallingEnabled,
+      if (memoryRetrievalMode != null)
+        'memory_retrieval_mode': memoryRetrievalMode,
+      if (memoryRetentionPolicy != null)
+        'memory_retention_policy': memoryRetentionPolicy,
+      if (scheduleMode != null) 'schedule_mode': scheduleMode,
+      if (scheduleExpression != null) 'schedule_expression': scheduleExpression,
       if (isLocalModel != null) 'is_local_model': isLocalModel,
       if (apiCredentialRef != null) 'api_credential_ref': apiCredentialRef,
       if (rowid != null) 'rowid': rowid,
@@ -2906,9 +3706,24 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
     Value<String>? provider,
     Value<String>? modelName,
     Value<String>? fallbackModel,
+    Value<String?>? primaryModelId,
+    Value<String?>? fallbackModelId,
     Value<String>? reasoningMode,
+    Value<String>? planningBehavior,
+    Value<String>? taskDecomposition,
+    Value<String>? contextManagement,
+    Value<String>? decisionStrategy,
+    Value<String>? responseStyle,
+    Value<String>? errorHandling,
+    Value<String>? delegationStrategy,
     Value<double>? temperature,
+    Value<double>? topP,
     Value<int>? maxTokens,
+    Value<bool>? toolCallingEnabled,
+    Value<String>? memoryRetrievalMode,
+    Value<String>? memoryRetentionPolicy,
+    Value<String>? scheduleMode,
+    Value<String>? scheduleExpression,
     Value<bool>? isLocalModel,
     Value<String>? apiCredentialRef,
     Value<int>? rowid,
@@ -2918,9 +3733,25 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
       provider: provider ?? this.provider,
       modelName: modelName ?? this.modelName,
       fallbackModel: fallbackModel ?? this.fallbackModel,
+      primaryModelId: primaryModelId ?? this.primaryModelId,
+      fallbackModelId: fallbackModelId ?? this.fallbackModelId,
       reasoningMode: reasoningMode ?? this.reasoningMode,
+      planningBehavior: planningBehavior ?? this.planningBehavior,
+      taskDecomposition: taskDecomposition ?? this.taskDecomposition,
+      contextManagement: contextManagement ?? this.contextManagement,
+      decisionStrategy: decisionStrategy ?? this.decisionStrategy,
+      responseStyle: responseStyle ?? this.responseStyle,
+      errorHandling: errorHandling ?? this.errorHandling,
+      delegationStrategy: delegationStrategy ?? this.delegationStrategy,
       temperature: temperature ?? this.temperature,
+      topP: topP ?? this.topP,
       maxTokens: maxTokens ?? this.maxTokens,
+      toolCallingEnabled: toolCallingEnabled ?? this.toolCallingEnabled,
+      memoryRetrievalMode: memoryRetrievalMode ?? this.memoryRetrievalMode,
+      memoryRetentionPolicy:
+          memoryRetentionPolicy ?? this.memoryRetentionPolicy,
+      scheduleMode: scheduleMode ?? this.scheduleMode,
+      scheduleExpression: scheduleExpression ?? this.scheduleExpression,
       isLocalModel: isLocalModel ?? this.isLocalModel,
       apiCredentialRef: apiCredentialRef ?? this.apiCredentialRef,
       rowid: rowid ?? this.rowid,
@@ -2942,14 +3773,63 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
     if (fallbackModel.present) {
       map['fallback_model'] = Variable<String>(fallbackModel.value);
     }
+    if (primaryModelId.present) {
+      map['primary_model_id'] = Variable<String>(primaryModelId.value);
+    }
+    if (fallbackModelId.present) {
+      map['fallback_model_id'] = Variable<String>(fallbackModelId.value);
+    }
     if (reasoningMode.present) {
       map['reasoning_mode'] = Variable<String>(reasoningMode.value);
+    }
+    if (planningBehavior.present) {
+      map['planning_behavior'] = Variable<String>(planningBehavior.value);
+    }
+    if (taskDecomposition.present) {
+      map['task_decomposition'] = Variable<String>(taskDecomposition.value);
+    }
+    if (contextManagement.present) {
+      map['context_management'] = Variable<String>(contextManagement.value);
+    }
+    if (decisionStrategy.present) {
+      map['decision_strategy'] = Variable<String>(decisionStrategy.value);
+    }
+    if (responseStyle.present) {
+      map['response_style'] = Variable<String>(responseStyle.value);
+    }
+    if (errorHandling.present) {
+      map['error_handling'] = Variable<String>(errorHandling.value);
+    }
+    if (delegationStrategy.present) {
+      map['delegation_strategy'] = Variable<String>(delegationStrategy.value);
     }
     if (temperature.present) {
       map['temperature'] = Variable<double>(temperature.value);
     }
+    if (topP.present) {
+      map['top_p'] = Variable<double>(topP.value);
+    }
     if (maxTokens.present) {
       map['max_tokens'] = Variable<int>(maxTokens.value);
+    }
+    if (toolCallingEnabled.present) {
+      map['tool_calling_enabled'] = Variable<bool>(toolCallingEnabled.value);
+    }
+    if (memoryRetrievalMode.present) {
+      map['memory_retrieval_mode'] = Variable<String>(
+        memoryRetrievalMode.value,
+      );
+    }
+    if (memoryRetentionPolicy.present) {
+      map['memory_retention_policy'] = Variable<String>(
+        memoryRetentionPolicy.value,
+      );
+    }
+    if (scheduleMode.present) {
+      map['schedule_mode'] = Variable<String>(scheduleMode.value);
+    }
+    if (scheduleExpression.present) {
+      map['schedule_expression'] = Variable<String>(scheduleExpression.value);
     }
     if (isLocalModel.present) {
       map['is_local_model'] = Variable<bool>(isLocalModel.value);
@@ -2970,9 +3850,24 @@ class AgentBrainsCompanion extends UpdateCompanion<AgentBrainRow> {
           ..write('provider: $provider, ')
           ..write('modelName: $modelName, ')
           ..write('fallbackModel: $fallbackModel, ')
+          ..write('primaryModelId: $primaryModelId, ')
+          ..write('fallbackModelId: $fallbackModelId, ')
           ..write('reasoningMode: $reasoningMode, ')
+          ..write('planningBehavior: $planningBehavior, ')
+          ..write('taskDecomposition: $taskDecomposition, ')
+          ..write('contextManagement: $contextManagement, ')
+          ..write('decisionStrategy: $decisionStrategy, ')
+          ..write('responseStyle: $responseStyle, ')
+          ..write('errorHandling: $errorHandling, ')
+          ..write('delegationStrategy: $delegationStrategy, ')
           ..write('temperature: $temperature, ')
+          ..write('topP: $topP, ')
           ..write('maxTokens: $maxTokens, ')
+          ..write('toolCallingEnabled: $toolCallingEnabled, ')
+          ..write('memoryRetrievalMode: $memoryRetrievalMode, ')
+          ..write('memoryRetentionPolicy: $memoryRetentionPolicy, ')
+          ..write('scheduleMode: $scheduleMode, ')
+          ..write('scheduleExpression: $scheduleExpression, ')
           ..write('isLocalModel: $isLocalModel, ')
           ..write('apiCredentialRef: $apiCredentialRef, ')
           ..write('rowid: $rowid')
@@ -3072,6 +3967,152 @@ class $AgentPermissionsTableTable extends AgentPermissionsTable
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _allowInboundInvocationMeta =
+      const VerificationMeta('allowInboundInvocation');
+  @override
+  late final GeneratedColumn<bool> allowInboundInvocation =
+      GeneratedColumn<bool>(
+        'allow_inbound_invocation',
+        aliasedName,
+        false,
+        type: DriftSqlType.bool,
+        requiredDuringInsert: false,
+        defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'CHECK ("allow_inbound_invocation" IN (0, 1))',
+        ),
+        defaultValue: const Constant(true),
+      );
+  static const VerificationMeta _restrictToHierarchyMeta =
+      const VerificationMeta('restrictToHierarchy');
+  @override
+  late final GeneratedColumn<bool> restrictToHierarchy = GeneratedColumn<bool>(
+    'restrict_to_hierarchy',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("restrict_to_hierarchy" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _writeWorkspaceFilesMeta =
+      const VerificationMeta('writeWorkspaceFiles');
+  @override
+  late final GeneratedColumn<bool> writeWorkspaceFiles = GeneratedColumn<bool>(
+    'write_workspace_files',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("write_workspace_files" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _accessSharedKnowledgeMeta =
+      const VerificationMeta('accessSharedKnowledge');
+  @override
+  late final GeneratedColumn<bool> accessSharedKnowledge =
+      GeneratedColumn<bool>(
+        'access_shared_knowledge',
+        aliasedName,
+        false,
+        type: DriftSqlType.bool,
+        requiredDuringInsert: false,
+        defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'CHECK ("access_shared_knowledge" IN (0, 1))',
+        ),
+        defaultValue: const Constant(true),
+      );
+  static const VerificationMeta _accessMemoryMeta = const VerificationMeta(
+    'accessMemory',
+  );
+  @override
+  late final GeneratedColumn<bool> accessMemory = GeneratedColumn<bool>(
+    'access_memory',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("access_memory" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _allowToolWriteMeta = const VerificationMeta(
+    'allowToolWrite',
+  );
+  @override
+  late final GeneratedColumn<bool> allowToolWrite = GeneratedColumn<bool>(
+    'allow_tool_write',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("allow_tool_write" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _allowToolDeleteMeta = const VerificationMeta(
+    'allowToolDelete',
+  );
+  @override
+  late final GeneratedColumn<bool> allowToolDelete = GeneratedColumn<bool>(
+    'allow_tool_delete',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("allow_tool_delete" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _allowManualExecutionMeta =
+      const VerificationMeta('allowManualExecution');
+  @override
+  late final GeneratedColumn<bool> allowManualExecution = GeneratedColumn<bool>(
+    'allow_manual_execution',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("allow_manual_execution" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _allowScheduledExecutionMeta =
+      const VerificationMeta('allowScheduledExecution');
+  @override
+  late final GeneratedColumn<bool> allowScheduledExecution =
+      GeneratedColumn<bool>(
+        'allow_scheduled_execution',
+        aliasedName,
+        false,
+        type: DriftSqlType.bool,
+        requiredDuringInsert: false,
+        defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'CHECK ("allow_scheduled_execution" IN (0, 1))',
+        ),
+        defaultValue: const Constant(false),
+      );
+  static const VerificationMeta _allowEventExecutionMeta =
+      const VerificationMeta('allowEventExecution');
+  @override
+  late final GeneratedColumn<bool> allowEventExecution = GeneratedColumn<bool>(
+    'allow_event_execution',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("allow_event_execution" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     agentId,
@@ -3080,6 +4121,16 @@ class $AgentPermissionsTableTable extends AgentPermissionsTable
     canDelegate,
     canCommunicate,
     allowExternalNetwork,
+    allowInboundInvocation,
+    restrictToHierarchy,
+    writeWorkspaceFiles,
+    accessSharedKnowledge,
+    accessMemory,
+    allowToolWrite,
+    allowToolDelete,
+    allowManualExecution,
+    allowScheduledExecution,
+    allowEventExecution,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -3146,6 +4197,96 @@ class $AgentPermissionsTableTable extends AgentPermissionsTable
         ),
       );
     }
+    if (data.containsKey('allow_inbound_invocation')) {
+      context.handle(
+        _allowInboundInvocationMeta,
+        allowInboundInvocation.isAcceptableOrUnknown(
+          data['allow_inbound_invocation']!,
+          _allowInboundInvocationMeta,
+        ),
+      );
+    }
+    if (data.containsKey('restrict_to_hierarchy')) {
+      context.handle(
+        _restrictToHierarchyMeta,
+        restrictToHierarchy.isAcceptableOrUnknown(
+          data['restrict_to_hierarchy']!,
+          _restrictToHierarchyMeta,
+        ),
+      );
+    }
+    if (data.containsKey('write_workspace_files')) {
+      context.handle(
+        _writeWorkspaceFilesMeta,
+        writeWorkspaceFiles.isAcceptableOrUnknown(
+          data['write_workspace_files']!,
+          _writeWorkspaceFilesMeta,
+        ),
+      );
+    }
+    if (data.containsKey('access_shared_knowledge')) {
+      context.handle(
+        _accessSharedKnowledgeMeta,
+        accessSharedKnowledge.isAcceptableOrUnknown(
+          data['access_shared_knowledge']!,
+          _accessSharedKnowledgeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('access_memory')) {
+      context.handle(
+        _accessMemoryMeta,
+        accessMemory.isAcceptableOrUnknown(
+          data['access_memory']!,
+          _accessMemoryMeta,
+        ),
+      );
+    }
+    if (data.containsKey('allow_tool_write')) {
+      context.handle(
+        _allowToolWriteMeta,
+        allowToolWrite.isAcceptableOrUnknown(
+          data['allow_tool_write']!,
+          _allowToolWriteMeta,
+        ),
+      );
+    }
+    if (data.containsKey('allow_tool_delete')) {
+      context.handle(
+        _allowToolDeleteMeta,
+        allowToolDelete.isAcceptableOrUnknown(
+          data['allow_tool_delete']!,
+          _allowToolDeleteMeta,
+        ),
+      );
+    }
+    if (data.containsKey('allow_manual_execution')) {
+      context.handle(
+        _allowManualExecutionMeta,
+        allowManualExecution.isAcceptableOrUnknown(
+          data['allow_manual_execution']!,
+          _allowManualExecutionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('allow_scheduled_execution')) {
+      context.handle(
+        _allowScheduledExecutionMeta,
+        allowScheduledExecution.isAcceptableOrUnknown(
+          data['allow_scheduled_execution']!,
+          _allowScheduledExecutionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('allow_event_execution')) {
+      context.handle(
+        _allowEventExecutionMeta,
+        allowEventExecution.isAcceptableOrUnknown(
+          data['allow_event_execution']!,
+          _allowEventExecutionMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -3179,6 +4320,46 @@ class $AgentPermissionsTableTable extends AgentPermissionsTable
         DriftSqlType.bool,
         data['${effectivePrefix}allow_external_network'],
       )!,
+      allowInboundInvocation: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}allow_inbound_invocation'],
+      )!,
+      restrictToHierarchy: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}restrict_to_hierarchy'],
+      )!,
+      writeWorkspaceFiles: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}write_workspace_files'],
+      )!,
+      accessSharedKnowledge: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}access_shared_knowledge'],
+      )!,
+      accessMemory: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}access_memory'],
+      )!,
+      allowToolWrite: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}allow_tool_write'],
+      )!,
+      allowToolDelete: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}allow_tool_delete'],
+      )!,
+      allowManualExecution: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}allow_manual_execution'],
+      )!,
+      allowScheduledExecution: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}allow_scheduled_execution'],
+      )!,
+      allowEventExecution: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}allow_event_execution'],
+      )!,
     );
   }
 
@@ -3196,6 +4377,16 @@ class AgentPermissionsRow extends DataClass
   final bool canDelegate;
   final bool canCommunicate;
   final bool allowExternalNetwork;
+  final bool allowInboundInvocation;
+  final bool restrictToHierarchy;
+  final bool writeWorkspaceFiles;
+  final bool accessSharedKnowledge;
+  final bool accessMemory;
+  final bool allowToolWrite;
+  final bool allowToolDelete;
+  final bool allowManualExecution;
+  final bool allowScheduledExecution;
+  final bool allowEventExecution;
   const AgentPermissionsRow({
     required this.agentId,
     required this.readKnowledge,
@@ -3203,6 +4394,16 @@ class AgentPermissionsRow extends DataClass
     required this.canDelegate,
     required this.canCommunicate,
     required this.allowExternalNetwork,
+    required this.allowInboundInvocation,
+    required this.restrictToHierarchy,
+    required this.writeWorkspaceFiles,
+    required this.accessSharedKnowledge,
+    required this.accessMemory,
+    required this.allowToolWrite,
+    required this.allowToolDelete,
+    required this.allowManualExecution,
+    required this.allowScheduledExecution,
+    required this.allowEventExecution,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -3213,6 +4414,16 @@ class AgentPermissionsRow extends DataClass
     map['can_delegate'] = Variable<bool>(canDelegate);
     map['can_communicate'] = Variable<bool>(canCommunicate);
     map['allow_external_network'] = Variable<bool>(allowExternalNetwork);
+    map['allow_inbound_invocation'] = Variable<bool>(allowInboundInvocation);
+    map['restrict_to_hierarchy'] = Variable<bool>(restrictToHierarchy);
+    map['write_workspace_files'] = Variable<bool>(writeWorkspaceFiles);
+    map['access_shared_knowledge'] = Variable<bool>(accessSharedKnowledge);
+    map['access_memory'] = Variable<bool>(accessMemory);
+    map['allow_tool_write'] = Variable<bool>(allowToolWrite);
+    map['allow_tool_delete'] = Variable<bool>(allowToolDelete);
+    map['allow_manual_execution'] = Variable<bool>(allowManualExecution);
+    map['allow_scheduled_execution'] = Variable<bool>(allowScheduledExecution);
+    map['allow_event_execution'] = Variable<bool>(allowEventExecution);
     return map;
   }
 
@@ -3224,6 +4435,16 @@ class AgentPermissionsRow extends DataClass
       canDelegate: Value(canDelegate),
       canCommunicate: Value(canCommunicate),
       allowExternalNetwork: Value(allowExternalNetwork),
+      allowInboundInvocation: Value(allowInboundInvocation),
+      restrictToHierarchy: Value(restrictToHierarchy),
+      writeWorkspaceFiles: Value(writeWorkspaceFiles),
+      accessSharedKnowledge: Value(accessSharedKnowledge),
+      accessMemory: Value(accessMemory),
+      allowToolWrite: Value(allowToolWrite),
+      allowToolDelete: Value(allowToolDelete),
+      allowManualExecution: Value(allowManualExecution),
+      allowScheduledExecution: Value(allowScheduledExecution),
+      allowEventExecution: Value(allowEventExecution),
     );
   }
 
@@ -3241,6 +4462,30 @@ class AgentPermissionsRow extends DataClass
       allowExternalNetwork: serializer.fromJson<bool>(
         json['allowExternalNetwork'],
       ),
+      allowInboundInvocation: serializer.fromJson<bool>(
+        json['allowInboundInvocation'],
+      ),
+      restrictToHierarchy: serializer.fromJson<bool>(
+        json['restrictToHierarchy'],
+      ),
+      writeWorkspaceFiles: serializer.fromJson<bool>(
+        json['writeWorkspaceFiles'],
+      ),
+      accessSharedKnowledge: serializer.fromJson<bool>(
+        json['accessSharedKnowledge'],
+      ),
+      accessMemory: serializer.fromJson<bool>(json['accessMemory']),
+      allowToolWrite: serializer.fromJson<bool>(json['allowToolWrite']),
+      allowToolDelete: serializer.fromJson<bool>(json['allowToolDelete']),
+      allowManualExecution: serializer.fromJson<bool>(
+        json['allowManualExecution'],
+      ),
+      allowScheduledExecution: serializer.fromJson<bool>(
+        json['allowScheduledExecution'],
+      ),
+      allowEventExecution: serializer.fromJson<bool>(
+        json['allowEventExecution'],
+      ),
     );
   }
   @override
@@ -3253,6 +4498,18 @@ class AgentPermissionsRow extends DataClass
       'canDelegate': serializer.toJson<bool>(canDelegate),
       'canCommunicate': serializer.toJson<bool>(canCommunicate),
       'allowExternalNetwork': serializer.toJson<bool>(allowExternalNetwork),
+      'allowInboundInvocation': serializer.toJson<bool>(allowInboundInvocation),
+      'restrictToHierarchy': serializer.toJson<bool>(restrictToHierarchy),
+      'writeWorkspaceFiles': serializer.toJson<bool>(writeWorkspaceFiles),
+      'accessSharedKnowledge': serializer.toJson<bool>(accessSharedKnowledge),
+      'accessMemory': serializer.toJson<bool>(accessMemory),
+      'allowToolWrite': serializer.toJson<bool>(allowToolWrite),
+      'allowToolDelete': serializer.toJson<bool>(allowToolDelete),
+      'allowManualExecution': serializer.toJson<bool>(allowManualExecution),
+      'allowScheduledExecution': serializer.toJson<bool>(
+        allowScheduledExecution,
+      ),
+      'allowEventExecution': serializer.toJson<bool>(allowEventExecution),
     };
   }
 
@@ -3263,6 +4520,16 @@ class AgentPermissionsRow extends DataClass
     bool? canDelegate,
     bool? canCommunicate,
     bool? allowExternalNetwork,
+    bool? allowInboundInvocation,
+    bool? restrictToHierarchy,
+    bool? writeWorkspaceFiles,
+    bool? accessSharedKnowledge,
+    bool? accessMemory,
+    bool? allowToolWrite,
+    bool? allowToolDelete,
+    bool? allowManualExecution,
+    bool? allowScheduledExecution,
+    bool? allowEventExecution,
   }) => AgentPermissionsRow(
     agentId: agentId ?? this.agentId,
     readKnowledge: readKnowledge ?? this.readKnowledge,
@@ -3270,6 +4537,18 @@ class AgentPermissionsRow extends DataClass
     canDelegate: canDelegate ?? this.canDelegate,
     canCommunicate: canCommunicate ?? this.canCommunicate,
     allowExternalNetwork: allowExternalNetwork ?? this.allowExternalNetwork,
+    allowInboundInvocation:
+        allowInboundInvocation ?? this.allowInboundInvocation,
+    restrictToHierarchy: restrictToHierarchy ?? this.restrictToHierarchy,
+    writeWorkspaceFiles: writeWorkspaceFiles ?? this.writeWorkspaceFiles,
+    accessSharedKnowledge: accessSharedKnowledge ?? this.accessSharedKnowledge,
+    accessMemory: accessMemory ?? this.accessMemory,
+    allowToolWrite: allowToolWrite ?? this.allowToolWrite,
+    allowToolDelete: allowToolDelete ?? this.allowToolDelete,
+    allowManualExecution: allowManualExecution ?? this.allowManualExecution,
+    allowScheduledExecution:
+        allowScheduledExecution ?? this.allowScheduledExecution,
+    allowEventExecution: allowEventExecution ?? this.allowEventExecution,
   );
   AgentPermissionsRow copyWithCompanion(AgentPermissionsTableCompanion data) {
     return AgentPermissionsRow(
@@ -3289,6 +4568,36 @@ class AgentPermissionsRow extends DataClass
       allowExternalNetwork: data.allowExternalNetwork.present
           ? data.allowExternalNetwork.value
           : this.allowExternalNetwork,
+      allowInboundInvocation: data.allowInboundInvocation.present
+          ? data.allowInboundInvocation.value
+          : this.allowInboundInvocation,
+      restrictToHierarchy: data.restrictToHierarchy.present
+          ? data.restrictToHierarchy.value
+          : this.restrictToHierarchy,
+      writeWorkspaceFiles: data.writeWorkspaceFiles.present
+          ? data.writeWorkspaceFiles.value
+          : this.writeWorkspaceFiles,
+      accessSharedKnowledge: data.accessSharedKnowledge.present
+          ? data.accessSharedKnowledge.value
+          : this.accessSharedKnowledge,
+      accessMemory: data.accessMemory.present
+          ? data.accessMemory.value
+          : this.accessMemory,
+      allowToolWrite: data.allowToolWrite.present
+          ? data.allowToolWrite.value
+          : this.allowToolWrite,
+      allowToolDelete: data.allowToolDelete.present
+          ? data.allowToolDelete.value
+          : this.allowToolDelete,
+      allowManualExecution: data.allowManualExecution.present
+          ? data.allowManualExecution.value
+          : this.allowManualExecution,
+      allowScheduledExecution: data.allowScheduledExecution.present
+          ? data.allowScheduledExecution.value
+          : this.allowScheduledExecution,
+      allowEventExecution: data.allowEventExecution.present
+          ? data.allowEventExecution.value
+          : this.allowEventExecution,
     );
   }
 
@@ -3300,7 +4609,17 @@ class AgentPermissionsRow extends DataClass
           ..write('executeTools: $executeTools, ')
           ..write('canDelegate: $canDelegate, ')
           ..write('canCommunicate: $canCommunicate, ')
-          ..write('allowExternalNetwork: $allowExternalNetwork')
+          ..write('allowExternalNetwork: $allowExternalNetwork, ')
+          ..write('allowInboundInvocation: $allowInboundInvocation, ')
+          ..write('restrictToHierarchy: $restrictToHierarchy, ')
+          ..write('writeWorkspaceFiles: $writeWorkspaceFiles, ')
+          ..write('accessSharedKnowledge: $accessSharedKnowledge, ')
+          ..write('accessMemory: $accessMemory, ')
+          ..write('allowToolWrite: $allowToolWrite, ')
+          ..write('allowToolDelete: $allowToolDelete, ')
+          ..write('allowManualExecution: $allowManualExecution, ')
+          ..write('allowScheduledExecution: $allowScheduledExecution, ')
+          ..write('allowEventExecution: $allowEventExecution')
           ..write(')'))
         .toString();
   }
@@ -3313,6 +4632,16 @@ class AgentPermissionsRow extends DataClass
     canDelegate,
     canCommunicate,
     allowExternalNetwork,
+    allowInboundInvocation,
+    restrictToHierarchy,
+    writeWorkspaceFiles,
+    accessSharedKnowledge,
+    accessMemory,
+    allowToolWrite,
+    allowToolDelete,
+    allowManualExecution,
+    allowScheduledExecution,
+    allowEventExecution,
   );
   @override
   bool operator ==(Object other) =>
@@ -3323,7 +4652,17 @@ class AgentPermissionsRow extends DataClass
           other.executeTools == this.executeTools &&
           other.canDelegate == this.canDelegate &&
           other.canCommunicate == this.canCommunicate &&
-          other.allowExternalNetwork == this.allowExternalNetwork);
+          other.allowExternalNetwork == this.allowExternalNetwork &&
+          other.allowInboundInvocation == this.allowInboundInvocation &&
+          other.restrictToHierarchy == this.restrictToHierarchy &&
+          other.writeWorkspaceFiles == this.writeWorkspaceFiles &&
+          other.accessSharedKnowledge == this.accessSharedKnowledge &&
+          other.accessMemory == this.accessMemory &&
+          other.allowToolWrite == this.allowToolWrite &&
+          other.allowToolDelete == this.allowToolDelete &&
+          other.allowManualExecution == this.allowManualExecution &&
+          other.allowScheduledExecution == this.allowScheduledExecution &&
+          other.allowEventExecution == this.allowEventExecution);
 }
 
 class AgentPermissionsTableCompanion
@@ -3334,6 +4673,16 @@ class AgentPermissionsTableCompanion
   final Value<bool> canDelegate;
   final Value<bool> canCommunicate;
   final Value<bool> allowExternalNetwork;
+  final Value<bool> allowInboundInvocation;
+  final Value<bool> restrictToHierarchy;
+  final Value<bool> writeWorkspaceFiles;
+  final Value<bool> accessSharedKnowledge;
+  final Value<bool> accessMemory;
+  final Value<bool> allowToolWrite;
+  final Value<bool> allowToolDelete;
+  final Value<bool> allowManualExecution;
+  final Value<bool> allowScheduledExecution;
+  final Value<bool> allowEventExecution;
   final Value<int> rowid;
   const AgentPermissionsTableCompanion({
     this.agentId = const Value.absent(),
@@ -3342,6 +4691,16 @@ class AgentPermissionsTableCompanion
     this.canDelegate = const Value.absent(),
     this.canCommunicate = const Value.absent(),
     this.allowExternalNetwork = const Value.absent(),
+    this.allowInboundInvocation = const Value.absent(),
+    this.restrictToHierarchy = const Value.absent(),
+    this.writeWorkspaceFiles = const Value.absent(),
+    this.accessSharedKnowledge = const Value.absent(),
+    this.accessMemory = const Value.absent(),
+    this.allowToolWrite = const Value.absent(),
+    this.allowToolDelete = const Value.absent(),
+    this.allowManualExecution = const Value.absent(),
+    this.allowScheduledExecution = const Value.absent(),
+    this.allowEventExecution = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   AgentPermissionsTableCompanion.insert({
@@ -3351,6 +4710,16 @@ class AgentPermissionsTableCompanion
     this.canDelegate = const Value.absent(),
     this.canCommunicate = const Value.absent(),
     this.allowExternalNetwork = const Value.absent(),
+    this.allowInboundInvocation = const Value.absent(),
+    this.restrictToHierarchy = const Value.absent(),
+    this.writeWorkspaceFiles = const Value.absent(),
+    this.accessSharedKnowledge = const Value.absent(),
+    this.accessMemory = const Value.absent(),
+    this.allowToolWrite = const Value.absent(),
+    this.allowToolDelete = const Value.absent(),
+    this.allowManualExecution = const Value.absent(),
+    this.allowScheduledExecution = const Value.absent(),
+    this.allowEventExecution = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : agentId = Value(agentId);
   static Insertable<AgentPermissionsRow> custom({
@@ -3360,6 +4729,16 @@ class AgentPermissionsTableCompanion
     Expression<bool>? canDelegate,
     Expression<bool>? canCommunicate,
     Expression<bool>? allowExternalNetwork,
+    Expression<bool>? allowInboundInvocation,
+    Expression<bool>? restrictToHierarchy,
+    Expression<bool>? writeWorkspaceFiles,
+    Expression<bool>? accessSharedKnowledge,
+    Expression<bool>? accessMemory,
+    Expression<bool>? allowToolWrite,
+    Expression<bool>? allowToolDelete,
+    Expression<bool>? allowManualExecution,
+    Expression<bool>? allowScheduledExecution,
+    Expression<bool>? allowEventExecution,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -3370,6 +4749,23 @@ class AgentPermissionsTableCompanion
       if (canCommunicate != null) 'can_communicate': canCommunicate,
       if (allowExternalNetwork != null)
         'allow_external_network': allowExternalNetwork,
+      if (allowInboundInvocation != null)
+        'allow_inbound_invocation': allowInboundInvocation,
+      if (restrictToHierarchy != null)
+        'restrict_to_hierarchy': restrictToHierarchy,
+      if (writeWorkspaceFiles != null)
+        'write_workspace_files': writeWorkspaceFiles,
+      if (accessSharedKnowledge != null)
+        'access_shared_knowledge': accessSharedKnowledge,
+      if (accessMemory != null) 'access_memory': accessMemory,
+      if (allowToolWrite != null) 'allow_tool_write': allowToolWrite,
+      if (allowToolDelete != null) 'allow_tool_delete': allowToolDelete,
+      if (allowManualExecution != null)
+        'allow_manual_execution': allowManualExecution,
+      if (allowScheduledExecution != null)
+        'allow_scheduled_execution': allowScheduledExecution,
+      if (allowEventExecution != null)
+        'allow_event_execution': allowEventExecution,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -3381,6 +4777,16 @@ class AgentPermissionsTableCompanion
     Value<bool>? canDelegate,
     Value<bool>? canCommunicate,
     Value<bool>? allowExternalNetwork,
+    Value<bool>? allowInboundInvocation,
+    Value<bool>? restrictToHierarchy,
+    Value<bool>? writeWorkspaceFiles,
+    Value<bool>? accessSharedKnowledge,
+    Value<bool>? accessMemory,
+    Value<bool>? allowToolWrite,
+    Value<bool>? allowToolDelete,
+    Value<bool>? allowManualExecution,
+    Value<bool>? allowScheduledExecution,
+    Value<bool>? allowEventExecution,
     Value<int>? rowid,
   }) {
     return AgentPermissionsTableCompanion(
@@ -3390,6 +4796,19 @@ class AgentPermissionsTableCompanion
       canDelegate: canDelegate ?? this.canDelegate,
       canCommunicate: canCommunicate ?? this.canCommunicate,
       allowExternalNetwork: allowExternalNetwork ?? this.allowExternalNetwork,
+      allowInboundInvocation:
+          allowInboundInvocation ?? this.allowInboundInvocation,
+      restrictToHierarchy: restrictToHierarchy ?? this.restrictToHierarchy,
+      writeWorkspaceFiles: writeWorkspaceFiles ?? this.writeWorkspaceFiles,
+      accessSharedKnowledge:
+          accessSharedKnowledge ?? this.accessSharedKnowledge,
+      accessMemory: accessMemory ?? this.accessMemory,
+      allowToolWrite: allowToolWrite ?? this.allowToolWrite,
+      allowToolDelete: allowToolDelete ?? this.allowToolDelete,
+      allowManualExecution: allowManualExecution ?? this.allowManualExecution,
+      allowScheduledExecution:
+          allowScheduledExecution ?? this.allowScheduledExecution,
+      allowEventExecution: allowEventExecution ?? this.allowEventExecution,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -3417,6 +4836,44 @@ class AgentPermissionsTableCompanion
         allowExternalNetwork.value,
       );
     }
+    if (allowInboundInvocation.present) {
+      map['allow_inbound_invocation'] = Variable<bool>(
+        allowInboundInvocation.value,
+      );
+    }
+    if (restrictToHierarchy.present) {
+      map['restrict_to_hierarchy'] = Variable<bool>(restrictToHierarchy.value);
+    }
+    if (writeWorkspaceFiles.present) {
+      map['write_workspace_files'] = Variable<bool>(writeWorkspaceFiles.value);
+    }
+    if (accessSharedKnowledge.present) {
+      map['access_shared_knowledge'] = Variable<bool>(
+        accessSharedKnowledge.value,
+      );
+    }
+    if (accessMemory.present) {
+      map['access_memory'] = Variable<bool>(accessMemory.value);
+    }
+    if (allowToolWrite.present) {
+      map['allow_tool_write'] = Variable<bool>(allowToolWrite.value);
+    }
+    if (allowToolDelete.present) {
+      map['allow_tool_delete'] = Variable<bool>(allowToolDelete.value);
+    }
+    if (allowManualExecution.present) {
+      map['allow_manual_execution'] = Variable<bool>(
+        allowManualExecution.value,
+      );
+    }
+    if (allowScheduledExecution.present) {
+      map['allow_scheduled_execution'] = Variable<bool>(
+        allowScheduledExecution.value,
+      );
+    }
+    if (allowEventExecution.present) {
+      map['allow_event_execution'] = Variable<bool>(allowEventExecution.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -3432,6 +4889,16 @@ class AgentPermissionsTableCompanion
           ..write('canDelegate: $canDelegate, ')
           ..write('canCommunicate: $canCommunicate, ')
           ..write('allowExternalNetwork: $allowExternalNetwork, ')
+          ..write('allowInboundInvocation: $allowInboundInvocation, ')
+          ..write('restrictToHierarchy: $restrictToHierarchy, ')
+          ..write('writeWorkspaceFiles: $writeWorkspaceFiles, ')
+          ..write('accessSharedKnowledge: $accessSharedKnowledge, ')
+          ..write('accessMemory: $accessMemory, ')
+          ..write('allowToolWrite: $allowToolWrite, ')
+          ..write('allowToolDelete: $allowToolDelete, ')
+          ..write('allowManualExecution: $allowManualExecution, ')
+          ..write('allowScheduledExecution: $allowScheduledExecution, ')
+          ..write('allowEventExecution: $allowEventExecution, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -3495,6 +4962,26 @@ class $AgentMemoriesTable extends AgentMemories
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _tierMeta = const VerificationMeta('tier');
+  @override
+  late final GeneratedColumn<String> tier = GeneratedColumn<String>(
+    'tier',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('long_term'),
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Explicit'),
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -3506,6 +4993,17 @@ class $AgentMemoriesTable extends AgentMemories
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+    'updated_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -3513,7 +5011,10 @@ class $AgentMemoriesTable extends AgentMemories
     title,
     content,
     category,
+    tier,
+    source,
     createdAt,
+    updatedAt,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -3564,6 +5065,18 @@ class $AgentMemoriesTable extends AgentMemories
     } else if (isInserting) {
       context.missing(_categoryMeta);
     }
+    if (data.containsKey('tier')) {
+      context.handle(
+        _tierMeta,
+        tier.isAcceptableOrUnknown(data['tier']!, _tierMeta),
+      );
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -3571,6 +5084,12 @@ class $AgentMemoriesTable extends AgentMemories
       );
     } else if (isInserting) {
       context.missing(_createdAtMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
     }
     return context;
   }
@@ -3601,10 +5120,22 @@ class $AgentMemoriesTable extends AgentMemories
         DriftSqlType.string,
         data['${effectivePrefix}category'],
       )!,
+      tier: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tier'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
+      )!,
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}created_at'],
       )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at'],
+      ),
     );
   }
 
@@ -3620,14 +5151,20 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
   final String title;
   final String content;
   final String category;
+  final String tier;
+  final String source;
   final int createdAt;
+  final int? updatedAt;
   const AgentMemoryRow({
     required this.id,
     required this.agentId,
     required this.title,
     required this.content,
     required this.category,
+    required this.tier,
+    required this.source,
     required this.createdAt,
+    this.updatedAt,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -3637,7 +5174,12 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
     map['title'] = Variable<String>(title);
     map['content'] = Variable<String>(content);
     map['category'] = Variable<String>(category);
+    map['tier'] = Variable<String>(tier);
+    map['source'] = Variable<String>(source);
     map['created_at'] = Variable<int>(createdAt);
+    if (!nullToAbsent || updatedAt != null) {
+      map['updated_at'] = Variable<int>(updatedAt);
+    }
     return map;
   }
 
@@ -3648,7 +5190,12 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
       title: Value(title),
       content: Value(content),
       category: Value(category),
+      tier: Value(tier),
+      source: Value(source),
       createdAt: Value(createdAt),
+      updatedAt: updatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(updatedAt),
     );
   }
 
@@ -3663,7 +5210,10 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
       title: serializer.fromJson<String>(json['title']),
       content: serializer.fromJson<String>(json['content']),
       category: serializer.fromJson<String>(json['category']),
+      tier: serializer.fromJson<String>(json['tier']),
+      source: serializer.fromJson<String>(json['source']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
+      updatedAt: serializer.fromJson<int?>(json['updatedAt']),
     );
   }
   @override
@@ -3675,7 +5225,10 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
       'title': serializer.toJson<String>(title),
       'content': serializer.toJson<String>(content),
       'category': serializer.toJson<String>(category),
+      'tier': serializer.toJson<String>(tier),
+      'source': serializer.toJson<String>(source),
       'createdAt': serializer.toJson<int>(createdAt),
+      'updatedAt': serializer.toJson<int?>(updatedAt),
     };
   }
 
@@ -3685,14 +5238,20 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
     String? title,
     String? content,
     String? category,
+    String? tier,
+    String? source,
     int? createdAt,
+    Value<int?> updatedAt = const Value.absent(),
   }) => AgentMemoryRow(
     id: id ?? this.id,
     agentId: agentId ?? this.agentId,
     title: title ?? this.title,
     content: content ?? this.content,
     category: category ?? this.category,
+    tier: tier ?? this.tier,
+    source: source ?? this.source,
     createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
   );
   AgentMemoryRow copyWithCompanion(AgentMemoriesCompanion data) {
     return AgentMemoryRow(
@@ -3701,7 +5260,10 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
       title: data.title.present ? data.title.value : this.title,
       content: data.content.present ? data.content.value : this.content,
       category: data.category.present ? data.category.value : this.category,
+      tier: data.tier.present ? data.tier.value : this.tier,
+      source: data.source.present ? data.source.value : this.source,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
   }
 
@@ -3713,14 +5275,26 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
           ..write('title: $title, ')
           ..write('content: $content, ')
           ..write('category: $category, ')
-          ..write('createdAt: $createdAt')
+          ..write('tier: $tier, ')
+          ..write('source: $source, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, agentId, title, content, category, createdAt);
+  int get hashCode => Object.hash(
+    id,
+    agentId,
+    title,
+    content,
+    category,
+    tier,
+    source,
+    createdAt,
+    updatedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -3730,7 +5304,10 @@ class AgentMemoryRow extends DataClass implements Insertable<AgentMemoryRow> {
           other.title == this.title &&
           other.content == this.content &&
           other.category == this.category &&
-          other.createdAt == this.createdAt);
+          other.tier == this.tier &&
+          other.source == this.source &&
+          other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt);
 }
 
 class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
@@ -3739,7 +5316,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
   final Value<String> title;
   final Value<String> content;
   final Value<String> category;
+  final Value<String> tier;
+  final Value<String> source;
   final Value<int> createdAt;
+  final Value<int?> updatedAt;
   final Value<int> rowid;
   const AgentMemoriesCompanion({
     this.id = const Value.absent(),
@@ -3747,7 +5327,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
     this.title = const Value.absent(),
     this.content = const Value.absent(),
     this.category = const Value.absent(),
+    this.tier = const Value.absent(),
+    this.source = const Value.absent(),
     this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   AgentMemoriesCompanion.insert({
@@ -3756,7 +5339,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
     required String title,
     required String content,
     required String category,
+    this.tier = const Value.absent(),
+    this.source = const Value.absent(),
     required int createdAt,
+    this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        agentId = Value(agentId),
@@ -3770,7 +5356,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
     Expression<String>? title,
     Expression<String>? content,
     Expression<String>? category,
+    Expression<String>? tier,
+    Expression<String>? source,
     Expression<int>? createdAt,
+    Expression<int>? updatedAt,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -3779,7 +5368,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
       if (title != null) 'title': title,
       if (content != null) 'content': content,
       if (category != null) 'category': category,
+      if (tier != null) 'tier': tier,
+      if (source != null) 'source': source,
       if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -3790,7 +5382,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
     Value<String>? title,
     Value<String>? content,
     Value<String>? category,
+    Value<String>? tier,
+    Value<String>? source,
     Value<int>? createdAt,
+    Value<int?>? updatedAt,
     Value<int>? rowid,
   }) {
     return AgentMemoriesCompanion(
@@ -3799,7 +5394,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
       title: title ?? this.title,
       content: content ?? this.content,
       category: category ?? this.category,
+      tier: tier ?? this.tier,
+      source: source ?? this.source,
       createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -3822,8 +5420,17 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
     if (category.present) {
       map['category'] = Variable<String>(category.value);
     }
+    if (tier.present) {
+      map['tier'] = Variable<String>(tier.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<int>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
     }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
@@ -3839,7 +5446,10 @@ class AgentMemoriesCompanion extends UpdateCompanion<AgentMemoryRow> {
           ..write('title: $title, ')
           ..write('content: $content, ')
           ..write('category: $category, ')
+          ..write('tier: $tier, ')
+          ..write('source: $source, ')
           ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -6278,6 +7888,839 @@ class AgentKnowledgeFilesCompanion
   }
 }
 
+class $AgentExecutionLogsTable extends AgentExecutionLogs
+    with TableInfo<$AgentExecutionLogsTable, AgentExecutionLogRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $AgentExecutionLogsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _agentIdMeta = const VerificationMeta(
+    'agentId',
+  );
+  @override
+  late final GeneratedColumn<String> agentId = GeneratedColumn<String>(
+    'agent_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workspaceIdMeta = const VerificationMeta(
+    'workspaceId',
+  );
+  @override
+  late final GeneratedColumn<String> workspaceId = GeneratedColumn<String>(
+    'workspace_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _executionTypeMeta = const VerificationMeta(
+    'executionType',
+  );
+  @override
+  late final GeneratedColumn<String> executionType = GeneratedColumn<String>(
+    'execution_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _summaryMeta = const VerificationMeta(
+    'summary',
+  );
+  @override
+  late final GeneratedColumn<String> summary = GeneratedColumn<String>(
+    'summary',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modelRefMeta = const VerificationMeta(
+    'modelRef',
+  );
+  @override
+  late final GeneratedColumn<String> modelRef = GeneratedColumn<String>(
+    'model_ref',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _toolRefMeta = const VerificationMeta(
+    'toolRef',
+  );
+  @override
+  late final GeneratedColumn<String> toolRef = GeneratedColumn<String>(
+    'tool_ref',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _peerAgentIdMeta = const VerificationMeta(
+    'peerAgentId',
+  );
+  @override
+  late final GeneratedColumn<String> peerAgentId = GeneratedColumn<String>(
+    'peer_agent_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _errorDetailMeta = const VerificationMeta(
+    'errorDetail',
+  );
+  @override
+  late final GeneratedColumn<String> errorDetail = GeneratedColumn<String>(
+    'error_detail',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _eventsJsonMeta = const VerificationMeta(
+    'eventsJson',
+  );
+  @override
+  late final GeneratedColumn<String> eventsJson = GeneratedColumn<String>(
+    'events_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _startedAtMeta = const VerificationMeta(
+    'startedAt',
+  );
+  @override
+  late final GeneratedColumn<int> startedAt = GeneratedColumn<int>(
+    'started_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _completedAtMeta = const VerificationMeta(
+    'completedAt',
+  );
+  @override
+  late final GeneratedColumn<int> completedAt = GeneratedColumn<int>(
+    'completed_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _durationMsMeta = const VerificationMeta(
+    'durationMs',
+  );
+  @override
+  late final GeneratedColumn<int> durationMs = GeneratedColumn<int>(
+    'duration_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    agentId,
+    workspaceId,
+    executionType,
+    status,
+    summary,
+    modelRef,
+    toolRef,
+    peerAgentId,
+    errorDetail,
+    eventsJson,
+    startedAt,
+    completedAt,
+    durationMs,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'agent_execution_logs';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<AgentExecutionLogRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('agent_id')) {
+      context.handle(
+        _agentIdMeta,
+        agentId.isAcceptableOrUnknown(data['agent_id']!, _agentIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_agentIdMeta);
+    }
+    if (data.containsKey('workspace_id')) {
+      context.handle(
+        _workspaceIdMeta,
+        workspaceId.isAcceptableOrUnknown(
+          data['workspace_id']!,
+          _workspaceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_workspaceIdMeta);
+    }
+    if (data.containsKey('execution_type')) {
+      context.handle(
+        _executionTypeMeta,
+        executionType.isAcceptableOrUnknown(
+          data['execution_type']!,
+          _executionTypeMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_executionTypeMeta);
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_statusMeta);
+    }
+    if (data.containsKey('summary')) {
+      context.handle(
+        _summaryMeta,
+        summary.isAcceptableOrUnknown(data['summary']!, _summaryMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_summaryMeta);
+    }
+    if (data.containsKey('model_ref')) {
+      context.handle(
+        _modelRefMeta,
+        modelRef.isAcceptableOrUnknown(data['model_ref']!, _modelRefMeta),
+      );
+    }
+    if (data.containsKey('tool_ref')) {
+      context.handle(
+        _toolRefMeta,
+        toolRef.isAcceptableOrUnknown(data['tool_ref']!, _toolRefMeta),
+      );
+    }
+    if (data.containsKey('peer_agent_id')) {
+      context.handle(
+        _peerAgentIdMeta,
+        peerAgentId.isAcceptableOrUnknown(
+          data['peer_agent_id']!,
+          _peerAgentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('error_detail')) {
+      context.handle(
+        _errorDetailMeta,
+        errorDetail.isAcceptableOrUnknown(
+          data['error_detail']!,
+          _errorDetailMeta,
+        ),
+      );
+    }
+    if (data.containsKey('events_json')) {
+      context.handle(
+        _eventsJsonMeta,
+        eventsJson.isAcceptableOrUnknown(data['events_json']!, _eventsJsonMeta),
+      );
+    }
+    if (data.containsKey('started_at')) {
+      context.handle(
+        _startedAtMeta,
+        startedAt.isAcceptableOrUnknown(data['started_at']!, _startedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_startedAtMeta);
+    }
+    if (data.containsKey('completed_at')) {
+      context.handle(
+        _completedAtMeta,
+        completedAt.isAcceptableOrUnknown(
+          data['completed_at']!,
+          _completedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('duration_ms')) {
+      context.handle(
+        _durationMsMeta,
+        durationMs.isAcceptableOrUnknown(data['duration_ms']!, _durationMsMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  AgentExecutionLogRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return AgentExecutionLogRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      agentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}agent_id'],
+      )!,
+      workspaceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}workspace_id'],
+      )!,
+      executionType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}execution_type'],
+      )!,
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      summary: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}summary'],
+      )!,
+      modelRef: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model_ref'],
+      ),
+      toolRef: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tool_ref'],
+      ),
+      peerAgentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer_agent_id'],
+      ),
+      errorDetail: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}error_detail'],
+      ),
+      eventsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}events_json'],
+      )!,
+      startedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}started_at'],
+      )!,
+      completedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}completed_at'],
+      ),
+      durationMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}duration_ms'],
+      ),
+    );
+  }
+
+  @override
+  $AgentExecutionLogsTable createAlias(String alias) {
+    return $AgentExecutionLogsTable(attachedDatabase, alias);
+  }
+}
+
+class AgentExecutionLogRow extends DataClass
+    implements Insertable<AgentExecutionLogRow> {
+  final String id;
+  final String agentId;
+  final String workspaceId;
+  final String executionType;
+  final String status;
+  final String summary;
+  final String? modelRef;
+  final String? toolRef;
+  final String? peerAgentId;
+  final String? errorDetail;
+  final String eventsJson;
+  final int startedAt;
+  final int? completedAt;
+  final int? durationMs;
+  const AgentExecutionLogRow({
+    required this.id,
+    required this.agentId,
+    required this.workspaceId,
+    required this.executionType,
+    required this.status,
+    required this.summary,
+    this.modelRef,
+    this.toolRef,
+    this.peerAgentId,
+    this.errorDetail,
+    required this.eventsJson,
+    required this.startedAt,
+    this.completedAt,
+    this.durationMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['agent_id'] = Variable<String>(agentId);
+    map['workspace_id'] = Variable<String>(workspaceId);
+    map['execution_type'] = Variable<String>(executionType);
+    map['status'] = Variable<String>(status);
+    map['summary'] = Variable<String>(summary);
+    if (!nullToAbsent || modelRef != null) {
+      map['model_ref'] = Variable<String>(modelRef);
+    }
+    if (!nullToAbsent || toolRef != null) {
+      map['tool_ref'] = Variable<String>(toolRef);
+    }
+    if (!nullToAbsent || peerAgentId != null) {
+      map['peer_agent_id'] = Variable<String>(peerAgentId);
+    }
+    if (!nullToAbsent || errorDetail != null) {
+      map['error_detail'] = Variable<String>(errorDetail);
+    }
+    map['events_json'] = Variable<String>(eventsJson);
+    map['started_at'] = Variable<int>(startedAt);
+    if (!nullToAbsent || completedAt != null) {
+      map['completed_at'] = Variable<int>(completedAt);
+    }
+    if (!nullToAbsent || durationMs != null) {
+      map['duration_ms'] = Variable<int>(durationMs);
+    }
+    return map;
+  }
+
+  AgentExecutionLogsCompanion toCompanion(bool nullToAbsent) {
+    return AgentExecutionLogsCompanion(
+      id: Value(id),
+      agentId: Value(agentId),
+      workspaceId: Value(workspaceId),
+      executionType: Value(executionType),
+      status: Value(status),
+      summary: Value(summary),
+      modelRef: modelRef == null && nullToAbsent
+          ? const Value.absent()
+          : Value(modelRef),
+      toolRef: toolRef == null && nullToAbsent
+          ? const Value.absent()
+          : Value(toolRef),
+      peerAgentId: peerAgentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(peerAgentId),
+      errorDetail: errorDetail == null && nullToAbsent
+          ? const Value.absent()
+          : Value(errorDetail),
+      eventsJson: Value(eventsJson),
+      startedAt: Value(startedAt),
+      completedAt: completedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(completedAt),
+      durationMs: durationMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(durationMs),
+    );
+  }
+
+  factory AgentExecutionLogRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return AgentExecutionLogRow(
+      id: serializer.fromJson<String>(json['id']),
+      agentId: serializer.fromJson<String>(json['agentId']),
+      workspaceId: serializer.fromJson<String>(json['workspaceId']),
+      executionType: serializer.fromJson<String>(json['executionType']),
+      status: serializer.fromJson<String>(json['status']),
+      summary: serializer.fromJson<String>(json['summary']),
+      modelRef: serializer.fromJson<String?>(json['modelRef']),
+      toolRef: serializer.fromJson<String?>(json['toolRef']),
+      peerAgentId: serializer.fromJson<String?>(json['peerAgentId']),
+      errorDetail: serializer.fromJson<String?>(json['errorDetail']),
+      eventsJson: serializer.fromJson<String>(json['eventsJson']),
+      startedAt: serializer.fromJson<int>(json['startedAt']),
+      completedAt: serializer.fromJson<int?>(json['completedAt']),
+      durationMs: serializer.fromJson<int?>(json['durationMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'agentId': serializer.toJson<String>(agentId),
+      'workspaceId': serializer.toJson<String>(workspaceId),
+      'executionType': serializer.toJson<String>(executionType),
+      'status': serializer.toJson<String>(status),
+      'summary': serializer.toJson<String>(summary),
+      'modelRef': serializer.toJson<String?>(modelRef),
+      'toolRef': serializer.toJson<String?>(toolRef),
+      'peerAgentId': serializer.toJson<String?>(peerAgentId),
+      'errorDetail': serializer.toJson<String?>(errorDetail),
+      'eventsJson': serializer.toJson<String>(eventsJson),
+      'startedAt': serializer.toJson<int>(startedAt),
+      'completedAt': serializer.toJson<int?>(completedAt),
+      'durationMs': serializer.toJson<int?>(durationMs),
+    };
+  }
+
+  AgentExecutionLogRow copyWith({
+    String? id,
+    String? agentId,
+    String? workspaceId,
+    String? executionType,
+    String? status,
+    String? summary,
+    Value<String?> modelRef = const Value.absent(),
+    Value<String?> toolRef = const Value.absent(),
+    Value<String?> peerAgentId = const Value.absent(),
+    Value<String?> errorDetail = const Value.absent(),
+    String? eventsJson,
+    int? startedAt,
+    Value<int?> completedAt = const Value.absent(),
+    Value<int?> durationMs = const Value.absent(),
+  }) => AgentExecutionLogRow(
+    id: id ?? this.id,
+    agentId: agentId ?? this.agentId,
+    workspaceId: workspaceId ?? this.workspaceId,
+    executionType: executionType ?? this.executionType,
+    status: status ?? this.status,
+    summary: summary ?? this.summary,
+    modelRef: modelRef.present ? modelRef.value : this.modelRef,
+    toolRef: toolRef.present ? toolRef.value : this.toolRef,
+    peerAgentId: peerAgentId.present ? peerAgentId.value : this.peerAgentId,
+    errorDetail: errorDetail.present ? errorDetail.value : this.errorDetail,
+    eventsJson: eventsJson ?? this.eventsJson,
+    startedAt: startedAt ?? this.startedAt,
+    completedAt: completedAt.present ? completedAt.value : this.completedAt,
+    durationMs: durationMs.present ? durationMs.value : this.durationMs,
+  );
+  AgentExecutionLogRow copyWithCompanion(AgentExecutionLogsCompanion data) {
+    return AgentExecutionLogRow(
+      id: data.id.present ? data.id.value : this.id,
+      agentId: data.agentId.present ? data.agentId.value : this.agentId,
+      workspaceId: data.workspaceId.present
+          ? data.workspaceId.value
+          : this.workspaceId,
+      executionType: data.executionType.present
+          ? data.executionType.value
+          : this.executionType,
+      status: data.status.present ? data.status.value : this.status,
+      summary: data.summary.present ? data.summary.value : this.summary,
+      modelRef: data.modelRef.present ? data.modelRef.value : this.modelRef,
+      toolRef: data.toolRef.present ? data.toolRef.value : this.toolRef,
+      peerAgentId: data.peerAgentId.present
+          ? data.peerAgentId.value
+          : this.peerAgentId,
+      errorDetail: data.errorDetail.present
+          ? data.errorDetail.value
+          : this.errorDetail,
+      eventsJson: data.eventsJson.present
+          ? data.eventsJson.value
+          : this.eventsJson,
+      startedAt: data.startedAt.present ? data.startedAt.value : this.startedAt,
+      completedAt: data.completedAt.present
+          ? data.completedAt.value
+          : this.completedAt,
+      durationMs: data.durationMs.present
+          ? data.durationMs.value
+          : this.durationMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('AgentExecutionLogRow(')
+          ..write('id: $id, ')
+          ..write('agentId: $agentId, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('executionType: $executionType, ')
+          ..write('status: $status, ')
+          ..write('summary: $summary, ')
+          ..write('modelRef: $modelRef, ')
+          ..write('toolRef: $toolRef, ')
+          ..write('peerAgentId: $peerAgentId, ')
+          ..write('errorDetail: $errorDetail, ')
+          ..write('eventsJson: $eventsJson, ')
+          ..write('startedAt: $startedAt, ')
+          ..write('completedAt: $completedAt, ')
+          ..write('durationMs: $durationMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    agentId,
+    workspaceId,
+    executionType,
+    status,
+    summary,
+    modelRef,
+    toolRef,
+    peerAgentId,
+    errorDetail,
+    eventsJson,
+    startedAt,
+    completedAt,
+    durationMs,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is AgentExecutionLogRow &&
+          other.id == this.id &&
+          other.agentId == this.agentId &&
+          other.workspaceId == this.workspaceId &&
+          other.executionType == this.executionType &&
+          other.status == this.status &&
+          other.summary == this.summary &&
+          other.modelRef == this.modelRef &&
+          other.toolRef == this.toolRef &&
+          other.peerAgentId == this.peerAgentId &&
+          other.errorDetail == this.errorDetail &&
+          other.eventsJson == this.eventsJson &&
+          other.startedAt == this.startedAt &&
+          other.completedAt == this.completedAt &&
+          other.durationMs == this.durationMs);
+}
+
+class AgentExecutionLogsCompanion
+    extends UpdateCompanion<AgentExecutionLogRow> {
+  final Value<String> id;
+  final Value<String> agentId;
+  final Value<String> workspaceId;
+  final Value<String> executionType;
+  final Value<String> status;
+  final Value<String> summary;
+  final Value<String?> modelRef;
+  final Value<String?> toolRef;
+  final Value<String?> peerAgentId;
+  final Value<String?> errorDetail;
+  final Value<String> eventsJson;
+  final Value<int> startedAt;
+  final Value<int?> completedAt;
+  final Value<int?> durationMs;
+  final Value<int> rowid;
+  const AgentExecutionLogsCompanion({
+    this.id = const Value.absent(),
+    this.agentId = const Value.absent(),
+    this.workspaceId = const Value.absent(),
+    this.executionType = const Value.absent(),
+    this.status = const Value.absent(),
+    this.summary = const Value.absent(),
+    this.modelRef = const Value.absent(),
+    this.toolRef = const Value.absent(),
+    this.peerAgentId = const Value.absent(),
+    this.errorDetail = const Value.absent(),
+    this.eventsJson = const Value.absent(),
+    this.startedAt = const Value.absent(),
+    this.completedAt = const Value.absent(),
+    this.durationMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  AgentExecutionLogsCompanion.insert({
+    required String id,
+    required String agentId,
+    required String workspaceId,
+    required String executionType,
+    required String status,
+    required String summary,
+    this.modelRef = const Value.absent(),
+    this.toolRef = const Value.absent(),
+    this.peerAgentId = const Value.absent(),
+    this.errorDetail = const Value.absent(),
+    this.eventsJson = const Value.absent(),
+    required int startedAt,
+    this.completedAt = const Value.absent(),
+    this.durationMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       agentId = Value(agentId),
+       workspaceId = Value(workspaceId),
+       executionType = Value(executionType),
+       status = Value(status),
+       summary = Value(summary),
+       startedAt = Value(startedAt);
+  static Insertable<AgentExecutionLogRow> custom({
+    Expression<String>? id,
+    Expression<String>? agentId,
+    Expression<String>? workspaceId,
+    Expression<String>? executionType,
+    Expression<String>? status,
+    Expression<String>? summary,
+    Expression<String>? modelRef,
+    Expression<String>? toolRef,
+    Expression<String>? peerAgentId,
+    Expression<String>? errorDetail,
+    Expression<String>? eventsJson,
+    Expression<int>? startedAt,
+    Expression<int>? completedAt,
+    Expression<int>? durationMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (agentId != null) 'agent_id': agentId,
+      if (workspaceId != null) 'workspace_id': workspaceId,
+      if (executionType != null) 'execution_type': executionType,
+      if (status != null) 'status': status,
+      if (summary != null) 'summary': summary,
+      if (modelRef != null) 'model_ref': modelRef,
+      if (toolRef != null) 'tool_ref': toolRef,
+      if (peerAgentId != null) 'peer_agent_id': peerAgentId,
+      if (errorDetail != null) 'error_detail': errorDetail,
+      if (eventsJson != null) 'events_json': eventsJson,
+      if (startedAt != null) 'started_at': startedAt,
+      if (completedAt != null) 'completed_at': completedAt,
+      if (durationMs != null) 'duration_ms': durationMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  AgentExecutionLogsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? agentId,
+    Value<String>? workspaceId,
+    Value<String>? executionType,
+    Value<String>? status,
+    Value<String>? summary,
+    Value<String?>? modelRef,
+    Value<String?>? toolRef,
+    Value<String?>? peerAgentId,
+    Value<String?>? errorDetail,
+    Value<String>? eventsJson,
+    Value<int>? startedAt,
+    Value<int?>? completedAt,
+    Value<int?>? durationMs,
+    Value<int>? rowid,
+  }) {
+    return AgentExecutionLogsCompanion(
+      id: id ?? this.id,
+      agentId: agentId ?? this.agentId,
+      workspaceId: workspaceId ?? this.workspaceId,
+      executionType: executionType ?? this.executionType,
+      status: status ?? this.status,
+      summary: summary ?? this.summary,
+      modelRef: modelRef ?? this.modelRef,
+      toolRef: toolRef ?? this.toolRef,
+      peerAgentId: peerAgentId ?? this.peerAgentId,
+      errorDetail: errorDetail ?? this.errorDetail,
+      eventsJson: eventsJson ?? this.eventsJson,
+      startedAt: startedAt ?? this.startedAt,
+      completedAt: completedAt ?? this.completedAt,
+      durationMs: durationMs ?? this.durationMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (agentId.present) {
+      map['agent_id'] = Variable<String>(agentId.value);
+    }
+    if (workspaceId.present) {
+      map['workspace_id'] = Variable<String>(workspaceId.value);
+    }
+    if (executionType.present) {
+      map['execution_type'] = Variable<String>(executionType.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (summary.present) {
+      map['summary'] = Variable<String>(summary.value);
+    }
+    if (modelRef.present) {
+      map['model_ref'] = Variable<String>(modelRef.value);
+    }
+    if (toolRef.present) {
+      map['tool_ref'] = Variable<String>(toolRef.value);
+    }
+    if (peerAgentId.present) {
+      map['peer_agent_id'] = Variable<String>(peerAgentId.value);
+    }
+    if (errorDetail.present) {
+      map['error_detail'] = Variable<String>(errorDetail.value);
+    }
+    if (eventsJson.present) {
+      map['events_json'] = Variable<String>(eventsJson.value);
+    }
+    if (startedAt.present) {
+      map['started_at'] = Variable<int>(startedAt.value);
+    }
+    if (completedAt.present) {
+      map['completed_at'] = Variable<int>(completedAt.value);
+    }
+    if (durationMs.present) {
+      map['duration_ms'] = Variable<int>(durationMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('AgentExecutionLogsCompanion(')
+          ..write('id: $id, ')
+          ..write('agentId: $agentId, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('executionType: $executionType, ')
+          ..write('status: $status, ')
+          ..write('summary: $summary, ')
+          ..write('modelRef: $modelRef, ')
+          ..write('toolRef: $toolRef, ')
+          ..write('peerAgentId: $peerAgentId, ')
+          ..write('errorDetail: $errorDetail, ')
+          ..write('eventsJson: $eventsJson, ')
+          ..write('startedAt: $startedAt, ')
+          ..write('completedAt: $completedAt, ')
+          ..write('durationMs: $durationMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $StudioPrefsTable extends StudioPrefs
     with TableInfo<$StudioPrefsTable, StudioPrefRow> {
   @override
@@ -6617,6 +9060,29 @@ class $ProviderConnectionsTable extends ProviderConnections
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _requestTemplateMeta = const VerificationMeta(
+    'requestTemplate',
+  );
+  @override
+  late final GeneratedColumn<String> requestTemplate = GeneratedColumn<String>(
+    'request_template',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _templateConfigJsonMeta =
+      const VerificationMeta('templateConfigJson');
+  @override
+  late final GeneratedColumn<String> templateConfigJson =
+      GeneratedColumn<String>(
+        'template_config_json',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(''),
+      );
   static const VerificationMeta _isConnectedMeta = const VerificationMeta(
     'isConnected',
   );
@@ -6662,6 +9128,8 @@ class $ProviderConnectionsTable extends ProviderConnections
     name,
     endpointUrl,
     apiKey,
+    requestTemplate,
+    templateConfigJson,
     isConnected,
     lastVerifiedAt,
     lastError,
@@ -6727,6 +9195,24 @@ class $ProviderConnectionsTable extends ProviderConnections
         apiKey.isAcceptableOrUnknown(data['api_key']!, _apiKeyMeta),
       );
     }
+    if (data.containsKey('request_template')) {
+      context.handle(
+        _requestTemplateMeta,
+        requestTemplate.isAcceptableOrUnknown(
+          data['request_template']!,
+          _requestTemplateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('template_config_json')) {
+      context.handle(
+        _templateConfigJsonMeta,
+        templateConfigJson.isAcceptableOrUnknown(
+          data['template_config_json']!,
+          _templateConfigJsonMeta,
+        ),
+      );
+    }
     if (data.containsKey('is_connected')) {
       context.handle(
         _isConnectedMeta,
@@ -6784,6 +9270,14 @@ class $ProviderConnectionsTable extends ProviderConnections
         DriftSqlType.string,
         data['${effectivePrefix}api_key'],
       )!,
+      requestTemplate: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}request_template'],
+      ),
+      templateConfigJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}template_config_json'],
+      )!,
       isConnected: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}is_connected'],
@@ -6813,6 +9307,8 @@ class ProviderConnectionRow extends DataClass
   final String name;
   final String endpointUrl;
   final String apiKey;
+  final String? requestTemplate;
+  final String templateConfigJson;
   final bool isConnected;
   final int? lastVerifiedAt;
   final String? lastError;
@@ -6823,6 +9319,8 @@ class ProviderConnectionRow extends DataClass
     required this.name,
     required this.endpointUrl,
     required this.apiKey,
+    this.requestTemplate,
+    required this.templateConfigJson,
     required this.isConnected,
     this.lastVerifiedAt,
     this.lastError,
@@ -6836,6 +9334,10 @@ class ProviderConnectionRow extends DataClass
     map['name'] = Variable<String>(name);
     map['endpoint_url'] = Variable<String>(endpointUrl);
     map['api_key'] = Variable<String>(apiKey);
+    if (!nullToAbsent || requestTemplate != null) {
+      map['request_template'] = Variable<String>(requestTemplate);
+    }
+    map['template_config_json'] = Variable<String>(templateConfigJson);
     map['is_connected'] = Variable<bool>(isConnected);
     if (!nullToAbsent || lastVerifiedAt != null) {
       map['last_verified_at'] = Variable<int>(lastVerifiedAt);
@@ -6854,6 +9356,10 @@ class ProviderConnectionRow extends DataClass
       name: Value(name),
       endpointUrl: Value(endpointUrl),
       apiKey: Value(apiKey),
+      requestTemplate: requestTemplate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(requestTemplate),
+      templateConfigJson: Value(templateConfigJson),
       isConnected: Value(isConnected),
       lastVerifiedAt: lastVerifiedAt == null && nullToAbsent
           ? const Value.absent()
@@ -6876,6 +9382,10 @@ class ProviderConnectionRow extends DataClass
       name: serializer.fromJson<String>(json['name']),
       endpointUrl: serializer.fromJson<String>(json['endpointUrl']),
       apiKey: serializer.fromJson<String>(json['apiKey']),
+      requestTemplate: serializer.fromJson<String?>(json['requestTemplate']),
+      templateConfigJson: serializer.fromJson<String>(
+        json['templateConfigJson'],
+      ),
       isConnected: serializer.fromJson<bool>(json['isConnected']),
       lastVerifiedAt: serializer.fromJson<int?>(json['lastVerifiedAt']),
       lastError: serializer.fromJson<String?>(json['lastError']),
@@ -6891,6 +9401,8 @@ class ProviderConnectionRow extends DataClass
       'name': serializer.toJson<String>(name),
       'endpointUrl': serializer.toJson<String>(endpointUrl),
       'apiKey': serializer.toJson<String>(apiKey),
+      'requestTemplate': serializer.toJson<String?>(requestTemplate),
+      'templateConfigJson': serializer.toJson<String>(templateConfigJson),
       'isConnected': serializer.toJson<bool>(isConnected),
       'lastVerifiedAt': serializer.toJson<int?>(lastVerifiedAt),
       'lastError': serializer.toJson<String?>(lastError),
@@ -6904,6 +9416,8 @@ class ProviderConnectionRow extends DataClass
     String? name,
     String? endpointUrl,
     String? apiKey,
+    Value<String?> requestTemplate = const Value.absent(),
+    String? templateConfigJson,
     bool? isConnected,
     Value<int?> lastVerifiedAt = const Value.absent(),
     Value<String?> lastError = const Value.absent(),
@@ -6914,6 +9428,10 @@ class ProviderConnectionRow extends DataClass
     name: name ?? this.name,
     endpointUrl: endpointUrl ?? this.endpointUrl,
     apiKey: apiKey ?? this.apiKey,
+    requestTemplate: requestTemplate.present
+        ? requestTemplate.value
+        : this.requestTemplate,
+    templateConfigJson: templateConfigJson ?? this.templateConfigJson,
     isConnected: isConnected ?? this.isConnected,
     lastVerifiedAt: lastVerifiedAt.present
         ? lastVerifiedAt.value
@@ -6932,6 +9450,12 @@ class ProviderConnectionRow extends DataClass
           ? data.endpointUrl.value
           : this.endpointUrl,
       apiKey: data.apiKey.present ? data.apiKey.value : this.apiKey,
+      requestTemplate: data.requestTemplate.present
+          ? data.requestTemplate.value
+          : this.requestTemplate,
+      templateConfigJson: data.templateConfigJson.present
+          ? data.templateConfigJson.value
+          : this.templateConfigJson,
       isConnected: data.isConnected.present
           ? data.isConnected.value
           : this.isConnected,
@@ -6951,6 +9475,8 @@ class ProviderConnectionRow extends DataClass
           ..write('name: $name, ')
           ..write('endpointUrl: $endpointUrl, ')
           ..write('apiKey: $apiKey, ')
+          ..write('requestTemplate: $requestTemplate, ')
+          ..write('templateConfigJson: $templateConfigJson, ')
           ..write('isConnected: $isConnected, ')
           ..write('lastVerifiedAt: $lastVerifiedAt, ')
           ..write('lastError: $lastError')
@@ -6966,6 +9492,8 @@ class ProviderConnectionRow extends DataClass
     name,
     endpointUrl,
     apiKey,
+    requestTemplate,
+    templateConfigJson,
     isConnected,
     lastVerifiedAt,
     lastError,
@@ -6980,6 +9508,8 @@ class ProviderConnectionRow extends DataClass
           other.name == this.name &&
           other.endpointUrl == this.endpointUrl &&
           other.apiKey == this.apiKey &&
+          other.requestTemplate == this.requestTemplate &&
+          other.templateConfigJson == this.templateConfigJson &&
           other.isConnected == this.isConnected &&
           other.lastVerifiedAt == this.lastVerifiedAt &&
           other.lastError == this.lastError);
@@ -6993,6 +9523,8 @@ class ProviderConnectionsCompanion
   final Value<String> name;
   final Value<String> endpointUrl;
   final Value<String> apiKey;
+  final Value<String?> requestTemplate;
+  final Value<String> templateConfigJson;
   final Value<bool> isConnected;
   final Value<int?> lastVerifiedAt;
   final Value<String?> lastError;
@@ -7004,6 +9536,8 @@ class ProviderConnectionsCompanion
     this.name = const Value.absent(),
     this.endpointUrl = const Value.absent(),
     this.apiKey = const Value.absent(),
+    this.requestTemplate = const Value.absent(),
+    this.templateConfigJson = const Value.absent(),
     this.isConnected = const Value.absent(),
     this.lastVerifiedAt = const Value.absent(),
     this.lastError = const Value.absent(),
@@ -7016,6 +9550,8 @@ class ProviderConnectionsCompanion
     required String name,
     required String endpointUrl,
     this.apiKey = const Value.absent(),
+    this.requestTemplate = const Value.absent(),
+    this.templateConfigJson = const Value.absent(),
     this.isConnected = const Value.absent(),
     this.lastVerifiedAt = const Value.absent(),
     this.lastError = const Value.absent(),
@@ -7032,6 +9568,8 @@ class ProviderConnectionsCompanion
     Expression<String>? name,
     Expression<String>? endpointUrl,
     Expression<String>? apiKey,
+    Expression<String>? requestTemplate,
+    Expression<String>? templateConfigJson,
     Expression<bool>? isConnected,
     Expression<int>? lastVerifiedAt,
     Expression<String>? lastError,
@@ -7044,6 +9582,9 @@ class ProviderConnectionsCompanion
       if (name != null) 'name': name,
       if (endpointUrl != null) 'endpoint_url': endpointUrl,
       if (apiKey != null) 'api_key': apiKey,
+      if (requestTemplate != null) 'request_template': requestTemplate,
+      if (templateConfigJson != null)
+        'template_config_json': templateConfigJson,
       if (isConnected != null) 'is_connected': isConnected,
       if (lastVerifiedAt != null) 'last_verified_at': lastVerifiedAt,
       if (lastError != null) 'last_error': lastError,
@@ -7058,6 +9599,8 @@ class ProviderConnectionsCompanion
     Value<String>? name,
     Value<String>? endpointUrl,
     Value<String>? apiKey,
+    Value<String?>? requestTemplate,
+    Value<String>? templateConfigJson,
     Value<bool>? isConnected,
     Value<int?>? lastVerifiedAt,
     Value<String?>? lastError,
@@ -7070,6 +9613,8 @@ class ProviderConnectionsCompanion
       name: name ?? this.name,
       endpointUrl: endpointUrl ?? this.endpointUrl,
       apiKey: apiKey ?? this.apiKey,
+      requestTemplate: requestTemplate ?? this.requestTemplate,
+      templateConfigJson: templateConfigJson ?? this.templateConfigJson,
       isConnected: isConnected ?? this.isConnected,
       lastVerifiedAt: lastVerifiedAt ?? this.lastVerifiedAt,
       lastError: lastError ?? this.lastError,
@@ -7098,6 +9643,12 @@ class ProviderConnectionsCompanion
     if (apiKey.present) {
       map['api_key'] = Variable<String>(apiKey.value);
     }
+    if (requestTemplate.present) {
+      map['request_template'] = Variable<String>(requestTemplate.value);
+    }
+    if (templateConfigJson.present) {
+      map['template_config_json'] = Variable<String>(templateConfigJson.value);
+    }
     if (isConnected.present) {
       map['is_connected'] = Variable<bool>(isConnected.value);
     }
@@ -7122,6 +9673,8 @@ class ProviderConnectionsCompanion
           ..write('name: $name, ')
           ..write('endpointUrl: $endpointUrl, ')
           ..write('apiKey: $apiKey, ')
+          ..write('requestTemplate: $requestTemplate, ')
+          ..write('templateConfigJson: $templateConfigJson, ')
           ..write('isConnected: $isConnected, ')
           ..write('lastVerifiedAt: $lastVerifiedAt, ')
           ..write('lastError: $lastError, ')
@@ -7253,6 +9806,54 @@ class $WorkspaceModelsTable extends WorkspaceModels
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _revisionMeta = const VerificationMeta(
+    'revision',
+  );
+  @override
+  late final GeneratedColumn<String> revision = GeneratedColumn<String>(
+    'revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _architectureMeta = const VerificationMeta(
+    'architecture',
+  );
+  @override
+  late final GeneratedColumn<String> architecture = GeneratedColumn<String>(
+    'architecture',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _parameterCountMeta = const VerificationMeta(
+    'parameterCount',
+  );
+  @override
+  late final GeneratedColumn<String> parameterCount = GeneratedColumn<String>(
+    'parameter_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _licenseMeta = const VerificationMeta(
+    'license',
+  );
+  @override
+  late final GeneratedColumn<String> license = GeneratedColumn<String>(
+    'license',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _localPathMeta = const VerificationMeta(
     'localPath',
   );
@@ -7264,6 +9865,57 @@ class $WorkspaceModelsTable extends WorkspaceModels
     type: DriftSqlType.string,
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _manifestJsonMeta = const VerificationMeta(
+    'manifestJson',
+  );
+  @override
+  late final GeneratedColumn<String> manifestJson = GeneratedColumn<String>(
+    'manifest_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _validationStatusMeta = const VerificationMeta(
+    'validationStatus',
+  );
+  @override
+  late final GeneratedColumn<String> validationStatus = GeneratedColumn<String>(
+    'validation_status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('registered'),
+  );
+  static const VerificationMeta _validationNotesMeta = const VerificationMeta(
+    'validationNotes',
+  );
+  @override
+  late final GeneratedColumn<String> validationNotes = GeneratedColumn<String>(
+    'validation_notes',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _metadataVerifiedMeta = const VerificationMeta(
+    'metadataVerified',
+  );
+  @override
+  late final GeneratedColumn<bool> metadataVerified = GeneratedColumn<bool>(
+    'metadata_verified',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("metadata_verified" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
   );
   static const VerificationMeta _sizeBytesMeta = const VerificationMeta(
     'sizeBytes',
@@ -7312,7 +9964,15 @@ class $WorkspaceModelsTable extends WorkspaceModels
     quantization,
     providerConnectionId,
     sourceRepo,
+    revision,
+    architecture,
+    parameterCount,
+    license,
     localPath,
+    manifestJson,
+    validationStatus,
+    validationNotes,
+    metadataVerified,
     sizeBytes,
     checksumSha256,
     createdAt,
@@ -7418,10 +10078,76 @@ class $WorkspaceModelsTable extends WorkspaceModels
         sourceRepo.isAcceptableOrUnknown(data['source_repo']!, _sourceRepoMeta),
       );
     }
+    if (data.containsKey('revision')) {
+      context.handle(
+        _revisionMeta,
+        revision.isAcceptableOrUnknown(data['revision']!, _revisionMeta),
+      );
+    }
+    if (data.containsKey('architecture')) {
+      context.handle(
+        _architectureMeta,
+        architecture.isAcceptableOrUnknown(
+          data['architecture']!,
+          _architectureMeta,
+        ),
+      );
+    }
+    if (data.containsKey('parameter_count')) {
+      context.handle(
+        _parameterCountMeta,
+        parameterCount.isAcceptableOrUnknown(
+          data['parameter_count']!,
+          _parameterCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('license')) {
+      context.handle(
+        _licenseMeta,
+        license.isAcceptableOrUnknown(data['license']!, _licenseMeta),
+      );
+    }
     if (data.containsKey('local_path')) {
       context.handle(
         _localPathMeta,
         localPath.isAcceptableOrUnknown(data['local_path']!, _localPathMeta),
+      );
+    }
+    if (data.containsKey('manifest_json')) {
+      context.handle(
+        _manifestJsonMeta,
+        manifestJson.isAcceptableOrUnknown(
+          data['manifest_json']!,
+          _manifestJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('validation_status')) {
+      context.handle(
+        _validationStatusMeta,
+        validationStatus.isAcceptableOrUnknown(
+          data['validation_status']!,
+          _validationStatusMeta,
+        ),
+      );
+    }
+    if (data.containsKey('validation_notes')) {
+      context.handle(
+        _validationNotesMeta,
+        validationNotes.isAcceptableOrUnknown(
+          data['validation_notes']!,
+          _validationNotesMeta,
+        ),
+      );
+    }
+    if (data.containsKey('metadata_verified')) {
+      context.handle(
+        _metadataVerifiedMeta,
+        metadataVerified.isAcceptableOrUnknown(
+          data['metadata_verified']!,
+          _metadataVerifiedMeta,
+        ),
       );
     }
     if (data.containsKey('size_bytes')) {
@@ -7500,9 +10226,41 @@ class $WorkspaceModelsTable extends WorkspaceModels
         DriftSqlType.string,
         data['${effectivePrefix}source_repo'],
       )!,
+      revision: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}revision'],
+      )!,
+      architecture: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}architecture'],
+      )!,
+      parameterCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}parameter_count'],
+      )!,
+      license: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}license'],
+      )!,
       localPath: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}local_path'],
+      )!,
+      manifestJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}manifest_json'],
+      )!,
+      validationStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}validation_status'],
+      )!,
+      validationNotes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}validation_notes'],
+      )!,
+      metadataVerified: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}metadata_verified'],
       )!,
       sizeBytes: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -7538,7 +10296,15 @@ class WorkspaceModelRow extends DataClass
   final String quantization;
   final String? providerConnectionId;
   final String sourceRepo;
+  final String revision;
+  final String architecture;
+  final String parameterCount;
+  final String license;
   final String localPath;
+  final String manifestJson;
+  final String validationStatus;
+  final String validationNotes;
+  final bool metadataVerified;
   final int? sizeBytes;
   final String checksumSha256;
   final int createdAt;
@@ -7554,7 +10320,15 @@ class WorkspaceModelRow extends DataClass
     required this.quantization,
     this.providerConnectionId,
     required this.sourceRepo,
+    required this.revision,
+    required this.architecture,
+    required this.parameterCount,
+    required this.license,
     required this.localPath,
+    required this.manifestJson,
+    required this.validationStatus,
+    required this.validationNotes,
+    required this.metadataVerified,
     this.sizeBytes,
     required this.checksumSha256,
     required this.createdAt,
@@ -7575,7 +10349,15 @@ class WorkspaceModelRow extends DataClass
       map['provider_connection_id'] = Variable<String>(providerConnectionId);
     }
     map['source_repo'] = Variable<String>(sourceRepo);
+    map['revision'] = Variable<String>(revision);
+    map['architecture'] = Variable<String>(architecture);
+    map['parameter_count'] = Variable<String>(parameterCount);
+    map['license'] = Variable<String>(license);
     map['local_path'] = Variable<String>(localPath);
+    map['manifest_json'] = Variable<String>(manifestJson);
+    map['validation_status'] = Variable<String>(validationStatus);
+    map['validation_notes'] = Variable<String>(validationNotes);
+    map['metadata_verified'] = Variable<bool>(metadataVerified);
     if (!nullToAbsent || sizeBytes != null) {
       map['size_bytes'] = Variable<int>(sizeBytes);
     }
@@ -7599,7 +10381,15 @@ class WorkspaceModelRow extends DataClass
           ? const Value.absent()
           : Value(providerConnectionId),
       sourceRepo: Value(sourceRepo),
+      revision: Value(revision),
+      architecture: Value(architecture),
+      parameterCount: Value(parameterCount),
+      license: Value(license),
       localPath: Value(localPath),
+      manifestJson: Value(manifestJson),
+      validationStatus: Value(validationStatus),
+      validationNotes: Value(validationNotes),
+      metadataVerified: Value(metadataVerified),
       sizeBytes: sizeBytes == null && nullToAbsent
           ? const Value.absent()
           : Value(sizeBytes),
@@ -7627,7 +10417,15 @@ class WorkspaceModelRow extends DataClass
         json['providerConnectionId'],
       ),
       sourceRepo: serializer.fromJson<String>(json['sourceRepo']),
+      revision: serializer.fromJson<String>(json['revision']),
+      architecture: serializer.fromJson<String>(json['architecture']),
+      parameterCount: serializer.fromJson<String>(json['parameterCount']),
+      license: serializer.fromJson<String>(json['license']),
       localPath: serializer.fromJson<String>(json['localPath']),
+      manifestJson: serializer.fromJson<String>(json['manifestJson']),
+      validationStatus: serializer.fromJson<String>(json['validationStatus']),
+      validationNotes: serializer.fromJson<String>(json['validationNotes']),
+      metadataVerified: serializer.fromJson<bool>(json['metadataVerified']),
       sizeBytes: serializer.fromJson<int?>(json['sizeBytes']),
       checksumSha256: serializer.fromJson<String>(json['checksumSha256']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
@@ -7648,7 +10446,15 @@ class WorkspaceModelRow extends DataClass
       'quantization': serializer.toJson<String>(quantization),
       'providerConnectionId': serializer.toJson<String?>(providerConnectionId),
       'sourceRepo': serializer.toJson<String>(sourceRepo),
+      'revision': serializer.toJson<String>(revision),
+      'architecture': serializer.toJson<String>(architecture),
+      'parameterCount': serializer.toJson<String>(parameterCount),
+      'license': serializer.toJson<String>(license),
       'localPath': serializer.toJson<String>(localPath),
+      'manifestJson': serializer.toJson<String>(manifestJson),
+      'validationStatus': serializer.toJson<String>(validationStatus),
+      'validationNotes': serializer.toJson<String>(validationNotes),
+      'metadataVerified': serializer.toJson<bool>(metadataVerified),
       'sizeBytes': serializer.toJson<int?>(sizeBytes),
       'checksumSha256': serializer.toJson<String>(checksumSha256),
       'createdAt': serializer.toJson<int>(createdAt),
@@ -7667,7 +10473,15 @@ class WorkspaceModelRow extends DataClass
     String? quantization,
     Value<String?> providerConnectionId = const Value.absent(),
     String? sourceRepo,
+    String? revision,
+    String? architecture,
+    String? parameterCount,
+    String? license,
     String? localPath,
+    String? manifestJson,
+    String? validationStatus,
+    String? validationNotes,
+    bool? metadataVerified,
     Value<int?> sizeBytes = const Value.absent(),
     String? checksumSha256,
     int? createdAt,
@@ -7685,7 +10499,15 @@ class WorkspaceModelRow extends DataClass
         ? providerConnectionId.value
         : this.providerConnectionId,
     sourceRepo: sourceRepo ?? this.sourceRepo,
+    revision: revision ?? this.revision,
+    architecture: architecture ?? this.architecture,
+    parameterCount: parameterCount ?? this.parameterCount,
+    license: license ?? this.license,
     localPath: localPath ?? this.localPath,
+    manifestJson: manifestJson ?? this.manifestJson,
+    validationStatus: validationStatus ?? this.validationStatus,
+    validationNotes: validationNotes ?? this.validationNotes,
+    metadataVerified: metadataVerified ?? this.metadataVerified,
     sizeBytes: sizeBytes.present ? sizeBytes.value : this.sizeBytes,
     checksumSha256: checksumSha256 ?? this.checksumSha256,
     createdAt: createdAt ?? this.createdAt,
@@ -7713,7 +10535,27 @@ class WorkspaceModelRow extends DataClass
       sourceRepo: data.sourceRepo.present
           ? data.sourceRepo.value
           : this.sourceRepo,
+      revision: data.revision.present ? data.revision.value : this.revision,
+      architecture: data.architecture.present
+          ? data.architecture.value
+          : this.architecture,
+      parameterCount: data.parameterCount.present
+          ? data.parameterCount.value
+          : this.parameterCount,
+      license: data.license.present ? data.license.value : this.license,
       localPath: data.localPath.present ? data.localPath.value : this.localPath,
+      manifestJson: data.manifestJson.present
+          ? data.manifestJson.value
+          : this.manifestJson,
+      validationStatus: data.validationStatus.present
+          ? data.validationStatus.value
+          : this.validationStatus,
+      validationNotes: data.validationNotes.present
+          ? data.validationNotes.value
+          : this.validationNotes,
+      metadataVerified: data.metadataVerified.present
+          ? data.metadataVerified.value
+          : this.metadataVerified,
       sizeBytes: data.sizeBytes.present ? data.sizeBytes.value : this.sizeBytes,
       checksumSha256: data.checksumSha256.present
           ? data.checksumSha256.value
@@ -7736,7 +10578,15 @@ class WorkspaceModelRow extends DataClass
           ..write('quantization: $quantization, ')
           ..write('providerConnectionId: $providerConnectionId, ')
           ..write('sourceRepo: $sourceRepo, ')
+          ..write('revision: $revision, ')
+          ..write('architecture: $architecture, ')
+          ..write('parameterCount: $parameterCount, ')
+          ..write('license: $license, ')
           ..write('localPath: $localPath, ')
+          ..write('manifestJson: $manifestJson, ')
+          ..write('validationStatus: $validationStatus, ')
+          ..write('validationNotes: $validationNotes, ')
+          ..write('metadataVerified: $metadataVerified, ')
           ..write('sizeBytes: $sizeBytes, ')
           ..write('checksumSha256: $checksumSha256, ')
           ..write('createdAt: $createdAt')
@@ -7745,7 +10595,7 @@ class WorkspaceModelRow extends DataClass
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     id,
     workspaceId,
     name,
@@ -7757,11 +10607,19 @@ class WorkspaceModelRow extends DataClass
     quantization,
     providerConnectionId,
     sourceRepo,
+    revision,
+    architecture,
+    parameterCount,
+    license,
     localPath,
+    manifestJson,
+    validationStatus,
+    validationNotes,
+    metadataVerified,
     sizeBytes,
     checksumSha256,
     createdAt,
-  );
+  ]);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -7777,7 +10635,15 @@ class WorkspaceModelRow extends DataClass
           other.quantization == this.quantization &&
           other.providerConnectionId == this.providerConnectionId &&
           other.sourceRepo == this.sourceRepo &&
+          other.revision == this.revision &&
+          other.architecture == this.architecture &&
+          other.parameterCount == this.parameterCount &&
+          other.license == this.license &&
           other.localPath == this.localPath &&
+          other.manifestJson == this.manifestJson &&
+          other.validationStatus == this.validationStatus &&
+          other.validationNotes == this.validationNotes &&
+          other.metadataVerified == this.metadataVerified &&
           other.sizeBytes == this.sizeBytes &&
           other.checksumSha256 == this.checksumSha256 &&
           other.createdAt == this.createdAt);
@@ -7795,7 +10661,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
   final Value<String> quantization;
   final Value<String?> providerConnectionId;
   final Value<String> sourceRepo;
+  final Value<String> revision;
+  final Value<String> architecture;
+  final Value<String> parameterCount;
+  final Value<String> license;
   final Value<String> localPath;
+  final Value<String> manifestJson;
+  final Value<String> validationStatus;
+  final Value<String> validationNotes;
+  final Value<bool> metadataVerified;
   final Value<int?> sizeBytes;
   final Value<String> checksumSha256;
   final Value<int> createdAt;
@@ -7812,7 +10686,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     this.quantization = const Value.absent(),
     this.providerConnectionId = const Value.absent(),
     this.sourceRepo = const Value.absent(),
+    this.revision = const Value.absent(),
+    this.architecture = const Value.absent(),
+    this.parameterCount = const Value.absent(),
+    this.license = const Value.absent(),
     this.localPath = const Value.absent(),
+    this.manifestJson = const Value.absent(),
+    this.validationStatus = const Value.absent(),
+    this.validationNotes = const Value.absent(),
+    this.metadataVerified = const Value.absent(),
     this.sizeBytes = const Value.absent(),
     this.checksumSha256 = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -7830,7 +10712,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     this.quantization = const Value.absent(),
     this.providerConnectionId = const Value.absent(),
     this.sourceRepo = const Value.absent(),
+    this.revision = const Value.absent(),
+    this.architecture = const Value.absent(),
+    this.parameterCount = const Value.absent(),
+    this.license = const Value.absent(),
     this.localPath = const Value.absent(),
+    this.manifestJson = const Value.absent(),
+    this.validationStatus = const Value.absent(),
+    this.validationNotes = const Value.absent(),
+    this.metadataVerified = const Value.absent(),
     this.sizeBytes = const Value.absent(),
     this.checksumSha256 = const Value.absent(),
     required int createdAt,
@@ -7855,7 +10745,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     Expression<String>? quantization,
     Expression<String>? providerConnectionId,
     Expression<String>? sourceRepo,
+    Expression<String>? revision,
+    Expression<String>? architecture,
+    Expression<String>? parameterCount,
+    Expression<String>? license,
     Expression<String>? localPath,
+    Expression<String>? manifestJson,
+    Expression<String>? validationStatus,
+    Expression<String>? validationNotes,
+    Expression<bool>? metadataVerified,
     Expression<int>? sizeBytes,
     Expression<String>? checksumSha256,
     Expression<int>? createdAt,
@@ -7874,7 +10772,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
       if (providerConnectionId != null)
         'provider_connection_id': providerConnectionId,
       if (sourceRepo != null) 'source_repo': sourceRepo,
+      if (revision != null) 'revision': revision,
+      if (architecture != null) 'architecture': architecture,
+      if (parameterCount != null) 'parameter_count': parameterCount,
+      if (license != null) 'license': license,
       if (localPath != null) 'local_path': localPath,
+      if (manifestJson != null) 'manifest_json': manifestJson,
+      if (validationStatus != null) 'validation_status': validationStatus,
+      if (validationNotes != null) 'validation_notes': validationNotes,
+      if (metadataVerified != null) 'metadata_verified': metadataVerified,
       if (sizeBytes != null) 'size_bytes': sizeBytes,
       if (checksumSha256 != null) 'checksum_sha256': checksumSha256,
       if (createdAt != null) 'created_at': createdAt,
@@ -7894,7 +10800,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     Value<String>? quantization,
     Value<String?>? providerConnectionId,
     Value<String>? sourceRepo,
+    Value<String>? revision,
+    Value<String>? architecture,
+    Value<String>? parameterCount,
+    Value<String>? license,
     Value<String>? localPath,
+    Value<String>? manifestJson,
+    Value<String>? validationStatus,
+    Value<String>? validationNotes,
+    Value<bool>? metadataVerified,
     Value<int?>? sizeBytes,
     Value<String>? checksumSha256,
     Value<int>? createdAt,
@@ -7912,7 +10826,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
       quantization: quantization ?? this.quantization,
       providerConnectionId: providerConnectionId ?? this.providerConnectionId,
       sourceRepo: sourceRepo ?? this.sourceRepo,
+      revision: revision ?? this.revision,
+      architecture: architecture ?? this.architecture,
+      parameterCount: parameterCount ?? this.parameterCount,
+      license: license ?? this.license,
       localPath: localPath ?? this.localPath,
+      manifestJson: manifestJson ?? this.manifestJson,
+      validationStatus: validationStatus ?? this.validationStatus,
+      validationNotes: validationNotes ?? this.validationNotes,
+      metadataVerified: metadataVerified ?? this.metadataVerified,
       sizeBytes: sizeBytes ?? this.sizeBytes,
       checksumSha256: checksumSha256 ?? this.checksumSha256,
       createdAt: createdAt ?? this.createdAt,
@@ -7958,8 +10880,32 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     if (sourceRepo.present) {
       map['source_repo'] = Variable<String>(sourceRepo.value);
     }
+    if (revision.present) {
+      map['revision'] = Variable<String>(revision.value);
+    }
+    if (architecture.present) {
+      map['architecture'] = Variable<String>(architecture.value);
+    }
+    if (parameterCount.present) {
+      map['parameter_count'] = Variable<String>(parameterCount.value);
+    }
+    if (license.present) {
+      map['license'] = Variable<String>(license.value);
+    }
     if (localPath.present) {
       map['local_path'] = Variable<String>(localPath.value);
+    }
+    if (manifestJson.present) {
+      map['manifest_json'] = Variable<String>(manifestJson.value);
+    }
+    if (validationStatus.present) {
+      map['validation_status'] = Variable<String>(validationStatus.value);
+    }
+    if (validationNotes.present) {
+      map['validation_notes'] = Variable<String>(validationNotes.value);
+    }
+    if (metadataVerified.present) {
+      map['metadata_verified'] = Variable<bool>(metadataVerified.value);
     }
     if (sizeBytes.present) {
       map['size_bytes'] = Variable<int>(sizeBytes.value);
@@ -7990,7 +10936,15 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
           ..write('quantization: $quantization, ')
           ..write('providerConnectionId: $providerConnectionId, ')
           ..write('sourceRepo: $sourceRepo, ')
+          ..write('revision: $revision, ')
+          ..write('architecture: $architecture, ')
+          ..write('parameterCount: $parameterCount, ')
+          ..write('license: $license, ')
           ..write('localPath: $localPath, ')
+          ..write('manifestJson: $manifestJson, ')
+          ..write('validationStatus: $validationStatus, ')
+          ..write('validationNotes: $validationNotes, ')
+          ..write('metadataVerified: $metadataVerified, ')
           ..write('sizeBytes: $sizeBytes, ')
           ..write('checksumSha256: $checksumSha256, ')
           ..write('createdAt: $createdAt, ')
@@ -8915,6 +11869,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   );
   late final $AgentKnowledgeFilesTable agentKnowledgeFiles =
       $AgentKnowledgeFilesTable(this);
+  late final $AgentExecutionLogsTable agentExecutionLogs =
+      $AgentExecutionLogsTable(this);
   late final $StudioPrefsTable studioPrefs = $StudioPrefsTable(this);
   late final $ProviderConnectionsTable providerConnections =
       $ProviderConnectionsTable(this);
@@ -8965,6 +11921,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'idx_file_agent',
     'CREATE INDEX idx_file_agent ON agent_knowledge_files (agent_id)',
   );
+  late final Index idxExecLogAgent = Index(
+    'idx_exec_log_agent',
+    'CREATE INDEX idx_exec_log_agent ON agent_execution_logs (agent_id, started_at)',
+  );
   late final Index idxProviderWs = Index(
     'idx_provider_ws',
     'CREATE INDEX idx_provider_ws ON provider_connections (workspace_id)',
@@ -9000,6 +11960,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     agentTools,
     agentMcpServers,
     agentKnowledgeFiles,
+    agentExecutionLogs,
     studioPrefs,
     providerConnections,
     workspaceModels,
@@ -9015,6 +11976,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     idxToolAgent,
     idxMcpAgent,
     idxFileAgent,
+    idxExecLogAgent,
     idxProviderWs,
     idxModelWs,
     idxPgConvWs,
@@ -10088,6 +13050,8 @@ typedef $$AgentSoulsTableCreateCompanionBuilder = AgentSoulsCompanion Function({
   Value<String> purpose,
   Value<String> personality,
   Value<String> systemInstructions,
+  Value<String> behavioralPrinciples,
+  Value<String> constraints,
   Value<String> identityNotes,
   Value<int> rowid,
 });
@@ -10096,6 +13060,8 @@ typedef $$AgentSoulsTableUpdateCompanionBuilder = AgentSoulsCompanion Function({
   Value<String> purpose,
   Value<String> personality,
   Value<String> systemInstructions,
+  Value<String> behavioralPrinciples,
+  Value<String> constraints,
   Value<String> identityNotes,
   Value<int> rowid,
 });
@@ -10126,6 +13092,16 @@ class $$AgentSoulsTableFilterComposer
 
   ColumnFilters<String> get systemInstructions => $composableBuilder(
     column: $table.systemInstructions,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get behavioralPrinciples => $composableBuilder(
+    column: $table.behavioralPrinciples,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get constraints => $composableBuilder(
+    column: $table.constraints,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -10164,6 +13140,16 @@ class $$AgentSoulsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get behavioralPrinciples => $composableBuilder(
+    column: $table.behavioralPrinciples,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get constraints => $composableBuilder(
+    column: $table.constraints,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get identityNotes => $composableBuilder(
     column: $table.identityNotes,
     builder: (column) => ColumnOrderings(column),
@@ -10192,6 +13178,16 @@ class $$AgentSoulsTableAnnotationComposer
 
   GeneratedColumn<String> get systemInstructions => $composableBuilder(
     column: $table.systemInstructions,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get behavioralPrinciples => $composableBuilder(
+    column: $table.behavioralPrinciples,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get constraints => $composableBuilder(
+    column: $table.constraints,
     builder: (column) => column,
   );
 
@@ -10236,6 +13232,8 @@ class $$AgentSoulsTableTableManager
                 Value<String> purpose = const Value.absent(),
                 Value<String> personality = const Value.absent(),
                 Value<String> systemInstructions = const Value.absent(),
+                Value<String> behavioralPrinciples = const Value.absent(),
+                Value<String> constraints = const Value.absent(),
                 Value<String> identityNotes = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentSoulsCompanion(
@@ -10243,6 +13241,8 @@ class $$AgentSoulsTableTableManager
                 purpose: purpose,
                 personality: personality,
                 systemInstructions: systemInstructions,
+                behavioralPrinciples: behavioralPrinciples,
+                constraints: constraints,
                 identityNotes: identityNotes,
                 rowid: rowid,
               ),
@@ -10252,6 +13252,8 @@ class $$AgentSoulsTableTableManager
                 Value<String> purpose = const Value.absent(),
                 Value<String> personality = const Value.absent(),
                 Value<String> systemInstructions = const Value.absent(),
+                Value<String> behavioralPrinciples = const Value.absent(),
+                Value<String> constraints = const Value.absent(),
                 Value<String> identityNotes = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentSoulsCompanion.insert(
@@ -10259,6 +13261,8 @@ class $$AgentSoulsTableTableManager
                 purpose: purpose,
                 personality: personality,
                 systemInstructions: systemInstructions,
+                behavioralPrinciples: behavioralPrinciples,
+                constraints: constraints,
                 identityNotes: identityNotes,
                 rowid: rowid,
               ),
@@ -10302,9 +13306,24 @@ typedef $$AgentBrainsTableCreateCompanionBuilder =
       Value<String> provider,
       Value<String> modelName,
       Value<String> fallbackModel,
+      Value<String?> primaryModelId,
+      Value<String?> fallbackModelId,
       Value<String> reasoningMode,
+      Value<String> planningBehavior,
+      Value<String> taskDecomposition,
+      Value<String> contextManagement,
+      Value<String> decisionStrategy,
+      Value<String> responseStyle,
+      Value<String> errorHandling,
+      Value<String> delegationStrategy,
       Value<double> temperature,
+      Value<double> topP,
       Value<int> maxTokens,
+      Value<bool> toolCallingEnabled,
+      Value<String> memoryRetrievalMode,
+      Value<String> memoryRetentionPolicy,
+      Value<String> scheduleMode,
+      Value<String> scheduleExpression,
       Value<bool> isLocalModel,
       Value<String> apiCredentialRef,
       Value<int> rowid,
@@ -10315,9 +13334,24 @@ typedef $$AgentBrainsTableUpdateCompanionBuilder =
       Value<String> provider,
       Value<String> modelName,
       Value<String> fallbackModel,
+      Value<String?> primaryModelId,
+      Value<String?> fallbackModelId,
       Value<String> reasoningMode,
+      Value<String> planningBehavior,
+      Value<String> taskDecomposition,
+      Value<String> contextManagement,
+      Value<String> decisionStrategy,
+      Value<String> responseStyle,
+      Value<String> errorHandling,
+      Value<String> delegationStrategy,
       Value<double> temperature,
+      Value<double> topP,
       Value<int> maxTokens,
+      Value<bool> toolCallingEnabled,
+      Value<String> memoryRetrievalMode,
+      Value<String> memoryRetentionPolicy,
+      Value<String> scheduleMode,
+      Value<String> scheduleExpression,
       Value<bool> isLocalModel,
       Value<String> apiCredentialRef,
       Value<int> rowid,
@@ -10352,8 +13386,53 @@ class $$AgentBrainsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get primaryModelId => $composableBuilder(
+    column: $table.primaryModelId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get fallbackModelId => $composableBuilder(
+    column: $table.fallbackModelId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get reasoningMode => $composableBuilder(
     column: $table.reasoningMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get planningBehavior => $composableBuilder(
+    column: $table.planningBehavior,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get taskDecomposition => $composableBuilder(
+    column: $table.taskDecomposition,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get contextManagement => $composableBuilder(
+    column: $table.contextManagement,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get decisionStrategy => $composableBuilder(
+    column: $table.decisionStrategy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get responseStyle => $composableBuilder(
+    column: $table.responseStyle,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get errorHandling => $composableBuilder(
+    column: $table.errorHandling,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get delegationStrategy => $composableBuilder(
+    column: $table.delegationStrategy,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -10362,8 +13441,38 @@ class $$AgentBrainsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<double> get topP => $composableBuilder(
+    column: $table.topP,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get maxTokens => $composableBuilder(
     column: $table.maxTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get toolCallingEnabled => $composableBuilder(
+    column: $table.toolCallingEnabled,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get memoryRetrievalMode => $composableBuilder(
+    column: $table.memoryRetrievalMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get memoryRetentionPolicy => $composableBuilder(
+    column: $table.memoryRetentionPolicy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get scheduleMode => $composableBuilder(
+    column: $table.scheduleMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get scheduleExpression => $composableBuilder(
+    column: $table.scheduleExpression,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -10407,8 +13516,53 @@ class $$AgentBrainsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get primaryModelId => $composableBuilder(
+    column: $table.primaryModelId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get fallbackModelId => $composableBuilder(
+    column: $table.fallbackModelId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get reasoningMode => $composableBuilder(
     column: $table.reasoningMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get planningBehavior => $composableBuilder(
+    column: $table.planningBehavior,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get taskDecomposition => $composableBuilder(
+    column: $table.taskDecomposition,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get contextManagement => $composableBuilder(
+    column: $table.contextManagement,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get decisionStrategy => $composableBuilder(
+    column: $table.decisionStrategy,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get responseStyle => $composableBuilder(
+    column: $table.responseStyle,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get errorHandling => $composableBuilder(
+    column: $table.errorHandling,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get delegationStrategy => $composableBuilder(
+    column: $table.delegationStrategy,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -10417,8 +13571,38 @@ class $$AgentBrainsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<double> get topP => $composableBuilder(
+    column: $table.topP,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get maxTokens => $composableBuilder(
     column: $table.maxTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get toolCallingEnabled => $composableBuilder(
+    column: $table.toolCallingEnabled,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get memoryRetrievalMode => $composableBuilder(
+    column: $table.memoryRetrievalMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get memoryRetentionPolicy => $composableBuilder(
+    column: $table.memoryRetentionPolicy,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get scheduleMode => $composableBuilder(
+    column: $table.scheduleMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get scheduleExpression => $composableBuilder(
+    column: $table.scheduleExpression,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -10456,8 +13640,53 @@ class $$AgentBrainsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get primaryModelId => $composableBuilder(
+    column: $table.primaryModelId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get fallbackModelId => $composableBuilder(
+    column: $table.fallbackModelId,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get reasoningMode => $composableBuilder(
     column: $table.reasoningMode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get planningBehavior => $composableBuilder(
+    column: $table.planningBehavior,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get taskDecomposition => $composableBuilder(
+    column: $table.taskDecomposition,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get contextManagement => $composableBuilder(
+    column: $table.contextManagement,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get decisionStrategy => $composableBuilder(
+    column: $table.decisionStrategy,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get responseStyle => $composableBuilder(
+    column: $table.responseStyle,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get errorHandling => $composableBuilder(
+    column: $table.errorHandling,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get delegationStrategy => $composableBuilder(
+    column: $table.delegationStrategy,
     builder: (column) => column,
   );
 
@@ -10466,8 +13695,36 @@ class $$AgentBrainsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<double> get topP =>
+      $composableBuilder(column: $table.topP, builder: (column) => column);
+
   GeneratedColumn<int> get maxTokens =>
       $composableBuilder(column: $table.maxTokens, builder: (column) => column);
+
+  GeneratedColumn<bool> get toolCallingEnabled => $composableBuilder(
+    column: $table.toolCallingEnabled,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get memoryRetrievalMode => $composableBuilder(
+    column: $table.memoryRetrievalMode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get memoryRetentionPolicy => $composableBuilder(
+    column: $table.memoryRetentionPolicy,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get scheduleMode => $composableBuilder(
+    column: $table.scheduleMode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get scheduleExpression => $composableBuilder(
+    column: $table.scheduleExpression,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<bool> get isLocalModel => $composableBuilder(
     column: $table.isLocalModel,
@@ -10515,9 +13772,24 @@ class $$AgentBrainsTableTableManager
                 Value<String> provider = const Value.absent(),
                 Value<String> modelName = const Value.absent(),
                 Value<String> fallbackModel = const Value.absent(),
+                Value<String?> primaryModelId = const Value.absent(),
+                Value<String?> fallbackModelId = const Value.absent(),
                 Value<String> reasoningMode = const Value.absent(),
+                Value<String> planningBehavior = const Value.absent(),
+                Value<String> taskDecomposition = const Value.absent(),
+                Value<String> contextManagement = const Value.absent(),
+                Value<String> decisionStrategy = const Value.absent(),
+                Value<String> responseStyle = const Value.absent(),
+                Value<String> errorHandling = const Value.absent(),
+                Value<String> delegationStrategy = const Value.absent(),
                 Value<double> temperature = const Value.absent(),
+                Value<double> topP = const Value.absent(),
                 Value<int> maxTokens = const Value.absent(),
+                Value<bool> toolCallingEnabled = const Value.absent(),
+                Value<String> memoryRetrievalMode = const Value.absent(),
+                Value<String> memoryRetentionPolicy = const Value.absent(),
+                Value<String> scheduleMode = const Value.absent(),
+                Value<String> scheduleExpression = const Value.absent(),
                 Value<bool> isLocalModel = const Value.absent(),
                 Value<String> apiCredentialRef = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -10526,9 +13798,24 @@ class $$AgentBrainsTableTableManager
                 provider: provider,
                 modelName: modelName,
                 fallbackModel: fallbackModel,
+                primaryModelId: primaryModelId,
+                fallbackModelId: fallbackModelId,
                 reasoningMode: reasoningMode,
+                planningBehavior: planningBehavior,
+                taskDecomposition: taskDecomposition,
+                contextManagement: contextManagement,
+                decisionStrategy: decisionStrategy,
+                responseStyle: responseStyle,
+                errorHandling: errorHandling,
+                delegationStrategy: delegationStrategy,
                 temperature: temperature,
+                topP: topP,
                 maxTokens: maxTokens,
+                toolCallingEnabled: toolCallingEnabled,
+                memoryRetrievalMode: memoryRetrievalMode,
+                memoryRetentionPolicy: memoryRetentionPolicy,
+                scheduleMode: scheduleMode,
+                scheduleExpression: scheduleExpression,
                 isLocalModel: isLocalModel,
                 apiCredentialRef: apiCredentialRef,
                 rowid: rowid,
@@ -10539,9 +13826,24 @@ class $$AgentBrainsTableTableManager
                 Value<String> provider = const Value.absent(),
                 Value<String> modelName = const Value.absent(),
                 Value<String> fallbackModel = const Value.absent(),
+                Value<String?> primaryModelId = const Value.absent(),
+                Value<String?> fallbackModelId = const Value.absent(),
                 Value<String> reasoningMode = const Value.absent(),
+                Value<String> planningBehavior = const Value.absent(),
+                Value<String> taskDecomposition = const Value.absent(),
+                Value<String> contextManagement = const Value.absent(),
+                Value<String> decisionStrategy = const Value.absent(),
+                Value<String> responseStyle = const Value.absent(),
+                Value<String> errorHandling = const Value.absent(),
+                Value<String> delegationStrategy = const Value.absent(),
                 Value<double> temperature = const Value.absent(),
+                Value<double> topP = const Value.absent(),
                 Value<int> maxTokens = const Value.absent(),
+                Value<bool> toolCallingEnabled = const Value.absent(),
+                Value<String> memoryRetrievalMode = const Value.absent(),
+                Value<String> memoryRetentionPolicy = const Value.absent(),
+                Value<String> scheduleMode = const Value.absent(),
+                Value<String> scheduleExpression = const Value.absent(),
                 Value<bool> isLocalModel = const Value.absent(),
                 Value<String> apiCredentialRef = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -10550,9 +13852,24 @@ class $$AgentBrainsTableTableManager
                 provider: provider,
                 modelName: modelName,
                 fallbackModel: fallbackModel,
+                primaryModelId: primaryModelId,
+                fallbackModelId: fallbackModelId,
                 reasoningMode: reasoningMode,
+                planningBehavior: planningBehavior,
+                taskDecomposition: taskDecomposition,
+                contextManagement: contextManagement,
+                decisionStrategy: decisionStrategy,
+                responseStyle: responseStyle,
+                errorHandling: errorHandling,
+                delegationStrategy: delegationStrategy,
                 temperature: temperature,
+                topP: topP,
                 maxTokens: maxTokens,
+                toolCallingEnabled: toolCallingEnabled,
+                memoryRetrievalMode: memoryRetrievalMode,
+                memoryRetentionPolicy: memoryRetentionPolicy,
+                scheduleMode: scheduleMode,
+                scheduleExpression: scheduleExpression,
                 isLocalModel: isLocalModel,
                 apiCredentialRef: apiCredentialRef,
                 rowid: rowid,
@@ -10599,6 +13916,16 @@ typedef $$AgentPermissionsTableTableCreateCompanionBuilder =
       Value<bool> canDelegate,
       Value<bool> canCommunicate,
       Value<bool> allowExternalNetwork,
+      Value<bool> allowInboundInvocation,
+      Value<bool> restrictToHierarchy,
+      Value<bool> writeWorkspaceFiles,
+      Value<bool> accessSharedKnowledge,
+      Value<bool> accessMemory,
+      Value<bool> allowToolWrite,
+      Value<bool> allowToolDelete,
+      Value<bool> allowManualExecution,
+      Value<bool> allowScheduledExecution,
+      Value<bool> allowEventExecution,
       Value<int> rowid,
     });
 typedef $$AgentPermissionsTableTableUpdateCompanionBuilder =
@@ -10609,6 +13936,16 @@ typedef $$AgentPermissionsTableTableUpdateCompanionBuilder =
       Value<bool> canDelegate,
       Value<bool> canCommunicate,
       Value<bool> allowExternalNetwork,
+      Value<bool> allowInboundInvocation,
+      Value<bool> restrictToHierarchy,
+      Value<bool> writeWorkspaceFiles,
+      Value<bool> accessSharedKnowledge,
+      Value<bool> accessMemory,
+      Value<bool> allowToolWrite,
+      Value<bool> allowToolDelete,
+      Value<bool> allowManualExecution,
+      Value<bool> allowScheduledExecution,
+      Value<bool> allowEventExecution,
       Value<int> rowid,
     });
 
@@ -10648,6 +13985,56 @@ class $$AgentPermissionsTableTableFilterComposer
 
   ColumnFilters<bool> get allowExternalNetwork => $composableBuilder(
     column: $table.allowExternalNetwork,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get allowInboundInvocation => $composableBuilder(
+    column: $table.allowInboundInvocation,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get restrictToHierarchy => $composableBuilder(
+    column: $table.restrictToHierarchy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get writeWorkspaceFiles => $composableBuilder(
+    column: $table.writeWorkspaceFiles,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get accessSharedKnowledge => $composableBuilder(
+    column: $table.accessSharedKnowledge,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get accessMemory => $composableBuilder(
+    column: $table.accessMemory,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get allowToolWrite => $composableBuilder(
+    column: $table.allowToolWrite,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get allowToolDelete => $composableBuilder(
+    column: $table.allowToolDelete,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get allowManualExecution => $composableBuilder(
+    column: $table.allowManualExecution,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get allowScheduledExecution => $composableBuilder(
+    column: $table.allowScheduledExecution,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get allowEventExecution => $composableBuilder(
+    column: $table.allowEventExecution,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -10690,6 +14077,56 @@ class $$AgentPermissionsTableTableOrderingComposer
     column: $table.allowExternalNetwork,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get allowInboundInvocation => $composableBuilder(
+    column: $table.allowInboundInvocation,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get restrictToHierarchy => $composableBuilder(
+    column: $table.restrictToHierarchy,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get writeWorkspaceFiles => $composableBuilder(
+    column: $table.writeWorkspaceFiles,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get accessSharedKnowledge => $composableBuilder(
+    column: $table.accessSharedKnowledge,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get accessMemory => $composableBuilder(
+    column: $table.accessMemory,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get allowToolWrite => $composableBuilder(
+    column: $table.allowToolWrite,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get allowToolDelete => $composableBuilder(
+    column: $table.allowToolDelete,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get allowManualExecution => $composableBuilder(
+    column: $table.allowManualExecution,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get allowScheduledExecution => $composableBuilder(
+    column: $table.allowScheduledExecution,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get allowEventExecution => $composableBuilder(
+    column: $table.allowEventExecution,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$AgentPermissionsTableTableAnnotationComposer
@@ -10726,6 +14163,56 @@ class $$AgentPermissionsTableTableAnnotationComposer
 
   GeneratedColumn<bool> get allowExternalNetwork => $composableBuilder(
     column: $table.allowExternalNetwork,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get allowInboundInvocation => $composableBuilder(
+    column: $table.allowInboundInvocation,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get restrictToHierarchy => $composableBuilder(
+    column: $table.restrictToHierarchy,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get writeWorkspaceFiles => $composableBuilder(
+    column: $table.writeWorkspaceFiles,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get accessSharedKnowledge => $composableBuilder(
+    column: $table.accessSharedKnowledge,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get accessMemory => $composableBuilder(
+    column: $table.accessMemory,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get allowToolWrite => $composableBuilder(
+    column: $table.allowToolWrite,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get allowToolDelete => $composableBuilder(
+    column: $table.allowToolDelete,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get allowManualExecution => $composableBuilder(
+    column: $table.allowManualExecution,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get allowScheduledExecution => $composableBuilder(
+    column: $table.allowScheduledExecution,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get allowEventExecution => $composableBuilder(
+    column: $table.allowEventExecution,
     builder: (column) => column,
   );
 }
@@ -10782,6 +14269,16 @@ class $$AgentPermissionsTableTableTableManager
                 Value<bool> canDelegate = const Value.absent(),
                 Value<bool> canCommunicate = const Value.absent(),
                 Value<bool> allowExternalNetwork = const Value.absent(),
+                Value<bool> allowInboundInvocation = const Value.absent(),
+                Value<bool> restrictToHierarchy = const Value.absent(),
+                Value<bool> writeWorkspaceFiles = const Value.absent(),
+                Value<bool> accessSharedKnowledge = const Value.absent(),
+                Value<bool> accessMemory = const Value.absent(),
+                Value<bool> allowToolWrite = const Value.absent(),
+                Value<bool> allowToolDelete = const Value.absent(),
+                Value<bool> allowManualExecution = const Value.absent(),
+                Value<bool> allowScheduledExecution = const Value.absent(),
+                Value<bool> allowEventExecution = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentPermissionsTableCompanion(
                 agentId: agentId,
@@ -10790,6 +14287,16 @@ class $$AgentPermissionsTableTableTableManager
                 canDelegate: canDelegate,
                 canCommunicate: canCommunicate,
                 allowExternalNetwork: allowExternalNetwork,
+                allowInboundInvocation: allowInboundInvocation,
+                restrictToHierarchy: restrictToHierarchy,
+                writeWorkspaceFiles: writeWorkspaceFiles,
+                accessSharedKnowledge: accessSharedKnowledge,
+                accessMemory: accessMemory,
+                allowToolWrite: allowToolWrite,
+                allowToolDelete: allowToolDelete,
+                allowManualExecution: allowManualExecution,
+                allowScheduledExecution: allowScheduledExecution,
+                allowEventExecution: allowEventExecution,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -10800,6 +14307,16 @@ class $$AgentPermissionsTableTableTableManager
                 Value<bool> canDelegate = const Value.absent(),
                 Value<bool> canCommunicate = const Value.absent(),
                 Value<bool> allowExternalNetwork = const Value.absent(),
+                Value<bool> allowInboundInvocation = const Value.absent(),
+                Value<bool> restrictToHierarchy = const Value.absent(),
+                Value<bool> writeWorkspaceFiles = const Value.absent(),
+                Value<bool> accessSharedKnowledge = const Value.absent(),
+                Value<bool> accessMemory = const Value.absent(),
+                Value<bool> allowToolWrite = const Value.absent(),
+                Value<bool> allowToolDelete = const Value.absent(),
+                Value<bool> allowManualExecution = const Value.absent(),
+                Value<bool> allowScheduledExecution = const Value.absent(),
+                Value<bool> allowEventExecution = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentPermissionsTableCompanion.insert(
                 agentId: agentId,
@@ -10808,6 +14325,16 @@ class $$AgentPermissionsTableTableTableManager
                 canDelegate: canDelegate,
                 canCommunicate: canCommunicate,
                 allowExternalNetwork: allowExternalNetwork,
+                allowInboundInvocation: allowInboundInvocation,
+                restrictToHierarchy: restrictToHierarchy,
+                writeWorkspaceFiles: writeWorkspaceFiles,
+                accessSharedKnowledge: accessSharedKnowledge,
+                accessMemory: accessMemory,
+                allowToolWrite: allowToolWrite,
+                allowToolDelete: allowToolDelete,
+                allowManualExecution: allowManualExecution,
+                allowScheduledExecution: allowScheduledExecution,
+                allowEventExecution: allowEventExecution,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -10857,7 +14384,10 @@ typedef $$AgentMemoriesTableCreateCompanionBuilder =
       required String title,
       required String content,
       required String category,
+      Value<String> tier,
+      Value<String> source,
       required int createdAt,
+      Value<int?> updatedAt,
       Value<int> rowid,
     });
 typedef $$AgentMemoriesTableUpdateCompanionBuilder =
@@ -10867,7 +14397,10 @@ typedef $$AgentMemoriesTableUpdateCompanionBuilder =
       Value<String> title,
       Value<String> content,
       Value<String> category,
+      Value<String> tier,
+      Value<String> source,
       Value<int> createdAt,
+      Value<int?> updatedAt,
       Value<int> rowid,
     });
 
@@ -10905,8 +14438,23 @@ class $$AgentMemoriesTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get tier => $composableBuilder(
+    column: $table.tier,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get createdAt => $composableBuilder(
     column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -10945,8 +14493,23 @@ class $$AgentMemoriesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get tier => $composableBuilder(
+    column: $table.tier,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get createdAt => $composableBuilder(
     column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
   );
 }
@@ -10975,8 +14538,17 @@ class $$AgentMemoriesTableAnnotationComposer
   GeneratedColumn<String> get category =>
       $composableBuilder(column: $table.category, builder: (column) => column);
 
+  GeneratedColumn<String> get tier =>
+      $composableBuilder(column: $table.tier, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
+
   GeneratedColumn<int> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
 }
 
 class $$AgentMemoriesTableTableManager
@@ -11015,7 +14587,10 @@ class $$AgentMemoriesTableTableManager
                 Value<String> title = const Value.absent(),
                 Value<String> content = const Value.absent(),
                 Value<String> category = const Value.absent(),
+                Value<String> tier = const Value.absent(),
+                Value<String> source = const Value.absent(),
                 Value<int> createdAt = const Value.absent(),
+                Value<int?> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentMemoriesCompanion(
                 id: id,
@@ -11023,7 +14598,10 @@ class $$AgentMemoriesTableTableManager
                 title: title,
                 content: content,
                 category: category,
+                tier: tier,
+                source: source,
                 createdAt: createdAt,
+                updatedAt: updatedAt,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -11033,7 +14611,10 @@ class $$AgentMemoriesTableTableManager
                 required String title,
                 required String content,
                 required String category,
+                Value<String> tier = const Value.absent(),
+                Value<String> source = const Value.absent(),
                 required int createdAt,
+                Value<int?> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentMemoriesCompanion.insert(
                 id: id,
@@ -11041,7 +14622,10 @@ class $$AgentMemoriesTableTableManager
                 title: title,
                 content: content,
                 category: category,
+                tier: tier,
+                source: source,
                 createdAt: createdAt,
+                updatedAt: updatedAt,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -12478,6 +16062,415 @@ typedef $$AgentKnowledgeFilesTableProcessedTableManager =
       AgentKnowledgeFileRow,
       PrefetchHooks Function()
     >;
+typedef $$AgentExecutionLogsTableCreateCompanionBuilder =
+    AgentExecutionLogsCompanion Function({
+      required String id,
+      required String agentId,
+      required String workspaceId,
+      required String executionType,
+      required String status,
+      required String summary,
+      Value<String?> modelRef,
+      Value<String?> toolRef,
+      Value<String?> peerAgentId,
+      Value<String?> errorDetail,
+      Value<String> eventsJson,
+      required int startedAt,
+      Value<int?> completedAt,
+      Value<int?> durationMs,
+      Value<int> rowid,
+    });
+typedef $$AgentExecutionLogsTableUpdateCompanionBuilder =
+    AgentExecutionLogsCompanion Function({
+      Value<String> id,
+      Value<String> agentId,
+      Value<String> workspaceId,
+      Value<String> executionType,
+      Value<String> status,
+      Value<String> summary,
+      Value<String?> modelRef,
+      Value<String?> toolRef,
+      Value<String?> peerAgentId,
+      Value<String?> errorDetail,
+      Value<String> eventsJson,
+      Value<int> startedAt,
+      Value<int?> completedAt,
+      Value<int?> durationMs,
+      Value<int> rowid,
+    });
+
+class $$AgentExecutionLogsTableFilterComposer
+    extends Composer<_$AppDatabase, $AgentExecutionLogsTable> {
+  $$AgentExecutionLogsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get agentId => $composableBuilder(
+    column: $table.agentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get executionType => $composableBuilder(
+    column: $table.executionType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get summary => $composableBuilder(
+    column: $table.summary,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get modelRef => $composableBuilder(
+    column: $table.modelRef,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get toolRef => $composableBuilder(
+    column: $table.toolRef,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get peerAgentId => $composableBuilder(
+    column: $table.peerAgentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get errorDetail => $composableBuilder(
+    column: $table.errorDetail,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get eventsJson => $composableBuilder(
+    column: $table.eventsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get startedAt => $composableBuilder(
+    column: $table.startedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$AgentExecutionLogsTableOrderingComposer
+    extends Composer<_$AppDatabase, $AgentExecutionLogsTable> {
+  $$AgentExecutionLogsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get agentId => $composableBuilder(
+    column: $table.agentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get executionType => $composableBuilder(
+    column: $table.executionType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get summary => $composableBuilder(
+    column: $table.summary,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get modelRef => $composableBuilder(
+    column: $table.modelRef,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get toolRef => $composableBuilder(
+    column: $table.toolRef,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get peerAgentId => $composableBuilder(
+    column: $table.peerAgentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get errorDetail => $composableBuilder(
+    column: $table.errorDetail,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get eventsJson => $composableBuilder(
+    column: $table.eventsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get startedAt => $composableBuilder(
+    column: $table.startedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$AgentExecutionLogsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $AgentExecutionLogsTable> {
+  $$AgentExecutionLogsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get agentId =>
+      $composableBuilder(column: $table.agentId, builder: (column) => column);
+
+  GeneratedColumn<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get executionType => $composableBuilder(
+    column: $table.executionType,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<String> get summary =>
+      $composableBuilder(column: $table.summary, builder: (column) => column);
+
+  GeneratedColumn<String> get modelRef =>
+      $composableBuilder(column: $table.modelRef, builder: (column) => column);
+
+  GeneratedColumn<String> get toolRef =>
+      $composableBuilder(column: $table.toolRef, builder: (column) => column);
+
+  GeneratedColumn<String> get peerAgentId => $composableBuilder(
+    column: $table.peerAgentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get errorDetail => $composableBuilder(
+    column: $table.errorDetail,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get eventsJson => $composableBuilder(
+    column: $table.eventsJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get startedAt =>
+      $composableBuilder(column: $table.startedAt, builder: (column) => column);
+
+  GeneratedColumn<int> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => column,
+  );
+}
+
+class $$AgentExecutionLogsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $AgentExecutionLogsTable,
+          AgentExecutionLogRow,
+          $$AgentExecutionLogsTableFilterComposer,
+          $$AgentExecutionLogsTableOrderingComposer,
+          $$AgentExecutionLogsTableAnnotationComposer,
+          $$AgentExecutionLogsTableCreateCompanionBuilder,
+          $$AgentExecutionLogsTableUpdateCompanionBuilder,
+          (
+            AgentExecutionLogRow,
+            BaseReferences<
+              _$AppDatabase,
+              $AgentExecutionLogsTable,
+              AgentExecutionLogRow
+            >,
+          ),
+          AgentExecutionLogRow,
+          PrefetchHooks Function()
+        > {
+  $$AgentExecutionLogsTableTableManager(
+    _$AppDatabase db,
+    $AgentExecutionLogsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$AgentExecutionLogsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$AgentExecutionLogsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$AgentExecutionLogsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> agentId = const Value.absent(),
+                Value<String> workspaceId = const Value.absent(),
+                Value<String> executionType = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<String> summary = const Value.absent(),
+                Value<String?> modelRef = const Value.absent(),
+                Value<String?> toolRef = const Value.absent(),
+                Value<String?> peerAgentId = const Value.absent(),
+                Value<String?> errorDetail = const Value.absent(),
+                Value<String> eventsJson = const Value.absent(),
+                Value<int> startedAt = const Value.absent(),
+                Value<int?> completedAt = const Value.absent(),
+                Value<int?> durationMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => AgentExecutionLogsCompanion(
+                id: id,
+                agentId: agentId,
+                workspaceId: workspaceId,
+                executionType: executionType,
+                status: status,
+                summary: summary,
+                modelRef: modelRef,
+                toolRef: toolRef,
+                peerAgentId: peerAgentId,
+                errorDetail: errorDetail,
+                eventsJson: eventsJson,
+                startedAt: startedAt,
+                completedAt: completedAt,
+                durationMs: durationMs,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String agentId,
+                required String workspaceId,
+                required String executionType,
+                required String status,
+                required String summary,
+                Value<String?> modelRef = const Value.absent(),
+                Value<String?> toolRef = const Value.absent(),
+                Value<String?> peerAgentId = const Value.absent(),
+                Value<String?> errorDetail = const Value.absent(),
+                Value<String> eventsJson = const Value.absent(),
+                required int startedAt,
+                Value<int?> completedAt = const Value.absent(),
+                Value<int?> durationMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => AgentExecutionLogsCompanion.insert(
+                id: id,
+                agentId: agentId,
+                workspaceId: workspaceId,
+                executionType: executionType,
+                status: status,
+                summary: summary,
+                modelRef: modelRef,
+                toolRef: toolRef,
+                peerAgentId: peerAgentId,
+                errorDetail: errorDetail,
+                eventsJson: eventsJson,
+                startedAt: startedAt,
+                completedAt: completedAt,
+                durationMs: durationMs,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$AgentExecutionLogsTable, AgentExecutionLogRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $AgentExecutionLogsTable,
+                    AgentExecutionLogRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$AgentExecutionLogsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $AgentExecutionLogsTable,
+      AgentExecutionLogRow,
+      $$AgentExecutionLogsTableFilterComposer,
+      $$AgentExecutionLogsTableOrderingComposer,
+      $$AgentExecutionLogsTableAnnotationComposer,
+      $$AgentExecutionLogsTableCreateCompanionBuilder,
+      $$AgentExecutionLogsTableUpdateCompanionBuilder,
+      (
+        AgentExecutionLogRow,
+        BaseReferences<
+          _$AppDatabase,
+          $AgentExecutionLogsTable,
+          AgentExecutionLogRow
+        >,
+      ),
+      AgentExecutionLogRow,
+      PrefetchHooks Function()
+    >;
 typedef $$StudioPrefsTableCreateCompanionBuilder =
     StudioPrefsCompanion Function({
       required String workspaceId,
@@ -12659,6 +16652,8 @@ typedef $$ProviderConnectionsTableCreateCompanionBuilder =
       required String name,
       required String endpointUrl,
       Value<String> apiKey,
+      Value<String?> requestTemplate,
+      Value<String> templateConfigJson,
       Value<bool> isConnected,
       Value<int?> lastVerifiedAt,
       Value<String?> lastError,
@@ -12672,6 +16667,8 @@ typedef $$ProviderConnectionsTableUpdateCompanionBuilder =
       Value<String> name,
       Value<String> endpointUrl,
       Value<String> apiKey,
+      Value<String?> requestTemplate,
+      Value<String> templateConfigJson,
       Value<bool> isConnected,
       Value<int?> lastVerifiedAt,
       Value<String?> lastError,
@@ -12714,6 +16711,16 @@ class $$ProviderConnectionsTableFilterComposer
 
   ColumnFilters<String> get apiKey => $composableBuilder(
     column: $table.apiKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get requestTemplate => $composableBuilder(
+    column: $table.requestTemplate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get templateConfigJson => $composableBuilder(
+    column: $table.templateConfigJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -12772,6 +16779,16 @@ class $$ProviderConnectionsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get requestTemplate => $composableBuilder(
+    column: $table.requestTemplate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get templateConfigJson => $composableBuilder(
+    column: $table.templateConfigJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get isConnected => $composableBuilder(
     column: $table.isConnected,
     builder: (column) => ColumnOrderings(column),
@@ -12818,6 +16835,16 @@ class $$ProviderConnectionsTableAnnotationComposer
 
   GeneratedColumn<String> get apiKey =>
       $composableBuilder(column: $table.apiKey, builder: (column) => column);
+
+  GeneratedColumn<String> get requestTemplate => $composableBuilder(
+    column: $table.requestTemplate,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get templateConfigJson => $composableBuilder(
+    column: $table.templateConfigJson,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<bool> get isConnected => $composableBuilder(
     column: $table.isConnected,
@@ -12882,6 +16909,8 @@ class $$ProviderConnectionsTableTableManager
                 Value<String> name = const Value.absent(),
                 Value<String> endpointUrl = const Value.absent(),
                 Value<String> apiKey = const Value.absent(),
+                Value<String?> requestTemplate = const Value.absent(),
+                Value<String> templateConfigJson = const Value.absent(),
                 Value<bool> isConnected = const Value.absent(),
                 Value<int?> lastVerifiedAt = const Value.absent(),
                 Value<String?> lastError = const Value.absent(),
@@ -12893,6 +16922,8 @@ class $$ProviderConnectionsTableTableManager
                 name: name,
                 endpointUrl: endpointUrl,
                 apiKey: apiKey,
+                requestTemplate: requestTemplate,
+                templateConfigJson: templateConfigJson,
                 isConnected: isConnected,
                 lastVerifiedAt: lastVerifiedAt,
                 lastError: lastError,
@@ -12906,6 +16937,8 @@ class $$ProviderConnectionsTableTableManager
                 required String name,
                 required String endpointUrl,
                 Value<String> apiKey = const Value.absent(),
+                Value<String?> requestTemplate = const Value.absent(),
+                Value<String> templateConfigJson = const Value.absent(),
                 Value<bool> isConnected = const Value.absent(),
                 Value<int?> lastVerifiedAt = const Value.absent(),
                 Value<String?> lastError = const Value.absent(),
@@ -12917,6 +16950,8 @@ class $$ProviderConnectionsTableTableManager
                 name: name,
                 endpointUrl: endpointUrl,
                 apiKey: apiKey,
+                requestTemplate: requestTemplate,
+                templateConfigJson: templateConfigJson,
                 isConnected: isConnected,
                 lastVerifiedAt: lastVerifiedAt,
                 lastError: lastError,
@@ -12975,7 +17010,15 @@ typedef $$WorkspaceModelsTableCreateCompanionBuilder =
       Value<String> quantization,
       Value<String?> providerConnectionId,
       Value<String> sourceRepo,
+      Value<String> revision,
+      Value<String> architecture,
+      Value<String> parameterCount,
+      Value<String> license,
       Value<String> localPath,
+      Value<String> manifestJson,
+      Value<String> validationStatus,
+      Value<String> validationNotes,
+      Value<bool> metadataVerified,
       Value<int?> sizeBytes,
       Value<String> checksumSha256,
       required int createdAt,
@@ -12994,7 +17037,15 @@ typedef $$WorkspaceModelsTableUpdateCompanionBuilder =
       Value<String> quantization,
       Value<String?> providerConnectionId,
       Value<String> sourceRepo,
+      Value<String> revision,
+      Value<String> architecture,
+      Value<String> parameterCount,
+      Value<String> license,
       Value<String> localPath,
+      Value<String> manifestJson,
+      Value<String> validationStatus,
+      Value<String> validationNotes,
+      Value<bool> metadataVerified,
       Value<int?> sizeBytes,
       Value<String> checksumSha256,
       Value<int> createdAt,
@@ -13065,8 +17116,48 @@ class $$WorkspaceModelsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get architecture => $composableBuilder(
+    column: $table.architecture,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get parameterCount => $composableBuilder(
+    column: $table.parameterCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get license => $composableBuilder(
+    column: $table.license,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get localPath => $composableBuilder(
     column: $table.localPath,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get manifestJson => $composableBuilder(
+    column: $table.manifestJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get validationStatus => $composableBuilder(
+    column: $table.validationStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get validationNotes => $composableBuilder(
+    column: $table.validationNotes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get metadataVerified => $composableBuilder(
+    column: $table.metadataVerified,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -13150,8 +17241,48 @@ class $$WorkspaceModelsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get architecture => $composableBuilder(
+    column: $table.architecture,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get parameterCount => $composableBuilder(
+    column: $table.parameterCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get license => $composableBuilder(
+    column: $table.license,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get localPath => $composableBuilder(
     column: $table.localPath,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get manifestJson => $composableBuilder(
+    column: $table.manifestJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get validationStatus => $composableBuilder(
+    column: $table.validationStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get validationNotes => $composableBuilder(
+    column: $table.validationNotes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get metadataVerified => $composableBuilder(
+    column: $table.metadataVerified,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -13223,8 +17354,44 @@ class $$WorkspaceModelsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get revision =>
+      $composableBuilder(column: $table.revision, builder: (column) => column);
+
+  GeneratedColumn<String> get architecture => $composableBuilder(
+    column: $table.architecture,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get parameterCount => $composableBuilder(
+    column: $table.parameterCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get license =>
+      $composableBuilder(column: $table.license, builder: (column) => column);
+
   GeneratedColumn<String> get localPath =>
       $composableBuilder(column: $table.localPath, builder: (column) => column);
+
+  GeneratedColumn<String> get manifestJson => $composableBuilder(
+    column: $table.manifestJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get validationStatus => $composableBuilder(
+    column: $table.validationStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get validationNotes => $composableBuilder(
+    column: $table.validationNotes,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get metadataVerified => $composableBuilder(
+    column: $table.metadataVerified,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<int> get sizeBytes =>
       $composableBuilder(column: $table.sizeBytes, builder: (column) => column);
@@ -13286,7 +17453,15 @@ class $$WorkspaceModelsTableTableManager
                 Value<String> quantization = const Value.absent(),
                 Value<String?> providerConnectionId = const Value.absent(),
                 Value<String> sourceRepo = const Value.absent(),
+                Value<String> revision = const Value.absent(),
+                Value<String> architecture = const Value.absent(),
+                Value<String> parameterCount = const Value.absent(),
+                Value<String> license = const Value.absent(),
                 Value<String> localPath = const Value.absent(),
+                Value<String> manifestJson = const Value.absent(),
+                Value<String> validationStatus = const Value.absent(),
+                Value<String> validationNotes = const Value.absent(),
+                Value<bool> metadataVerified = const Value.absent(),
                 Value<int?> sizeBytes = const Value.absent(),
                 Value<String> checksumSha256 = const Value.absent(),
                 Value<int> createdAt = const Value.absent(),
@@ -13303,7 +17478,15 @@ class $$WorkspaceModelsTableTableManager
                 quantization: quantization,
                 providerConnectionId: providerConnectionId,
                 sourceRepo: sourceRepo,
+                revision: revision,
+                architecture: architecture,
+                parameterCount: parameterCount,
+                license: license,
                 localPath: localPath,
+                manifestJson: manifestJson,
+                validationStatus: validationStatus,
+                validationNotes: validationNotes,
+                metadataVerified: metadataVerified,
                 sizeBytes: sizeBytes,
                 checksumSha256: checksumSha256,
                 createdAt: createdAt,
@@ -13322,7 +17505,15 @@ class $$WorkspaceModelsTableTableManager
                 Value<String> quantization = const Value.absent(),
                 Value<String?> providerConnectionId = const Value.absent(),
                 Value<String> sourceRepo = const Value.absent(),
+                Value<String> revision = const Value.absent(),
+                Value<String> architecture = const Value.absent(),
+                Value<String> parameterCount = const Value.absent(),
+                Value<String> license = const Value.absent(),
                 Value<String> localPath = const Value.absent(),
+                Value<String> manifestJson = const Value.absent(),
+                Value<String> validationStatus = const Value.absent(),
+                Value<String> validationNotes = const Value.absent(),
+                Value<bool> metadataVerified = const Value.absent(),
                 Value<int?> sizeBytes = const Value.absent(),
                 Value<String> checksumSha256 = const Value.absent(),
                 required int createdAt,
@@ -13339,7 +17530,15 @@ class $$WorkspaceModelsTableTableManager
                 quantization: quantization,
                 providerConnectionId: providerConnectionId,
                 sourceRepo: sourceRepo,
+                revision: revision,
+                architecture: architecture,
+                parameterCount: parameterCount,
+                license: license,
                 localPath: localPath,
+                manifestJson: manifestJson,
+                validationStatus: validationStatus,
+                validationNotes: validationNotes,
+                metadataVerified: metadataVerified,
                 sizeBytes: sizeBytes,
                 checksumSha256: checksumSha256,
                 createdAt: createdAt,
@@ -13938,6 +18137,8 @@ class $AppDatabaseManager {
       $$AgentMcpServersTableTableManager(_db, _db.agentMcpServers);
   $$AgentKnowledgeFilesTableTableManager get agentKnowledgeFiles =>
       $$AgentKnowledgeFilesTableTableManager(_db, _db.agentKnowledgeFiles);
+  $$AgentExecutionLogsTableTableManager get agentExecutionLogs =>
+      $$AgentExecutionLogsTableTableManager(_db, _db.agentExecutionLogs);
   $$StudioPrefsTableTableManager get studioPrefs =>
       $$StudioPrefsTableTableManager(_db, _db.studioPrefs);
   $$ProviderConnectionsTableTableManager get providerConnections =>

@@ -47,6 +47,9 @@ abstract interface class AgentRepository {
   Future<void> saveKnowledgeFile(AgentKnowledgeFile file);
   Future<void> deleteKnowledgeFile(String fileId);
 
+  Future<void> saveExecutionLog(AgentExecutionLog log);
+  Future<List<AgentExecutionLog>> listExecutionLogs(String agentId);
+
   // Workspace studio UI prefs (sidebar dock, expanded, view mode)
   Future<String?> readStudioPref(String workspaceId, String key);
   Future<void> writeStudioPref(String workspaceId, String key, String value);

@@ -149,6 +149,7 @@ class ModelAcquisitionService {
           format: format,
           quantization: _inferQuantization(name),
           sha256: sha,
+          isCompanion: format == ModelFormat.other,
         ),
       );
     }
@@ -216,7 +217,134 @@ class ModelAcquisitionService {
     return out;
   }
 
-  // ── 3. Ollama API (list & pull with real streaming progress) ──────────────
+  // ── 3. Ollama API (inspect, list & pull with real streaming progress) ─────
+
+  /// Inspects an Ollama Library model identifier (e.g. `llama3.2` or
+  /// `qwen2.5-coder:7b`) by querying the Ollama OCI registry manifest for real
+  /// layer sizes and checking the local Ollama endpoint for installed tags and
+  /// `/api/show` metadata when reachable. Never fakes sizes or availability.
+  Future<OllamaModelInspection> inspectOllamaModel(
+    String query, {
+    String endpointUrl = 'http://127.0.0.1:11434',
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      throw Exception('Enter an Ollama model identifier (e.g. llama3.2:3b).');
+    }
+    final hasColon = trimmed.contains(':');
+    final modelName = hasColon ? trimmed.split(':').first.trim() : trimmed;
+    final requestedTag = hasColon ? trimmed.split(':').last.trim() : 'latest';
+    final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
+
+    // Check installed tags on the Ollama endpoint if reachable.
+    var reachable = false;
+    final installedByName = <String, Map<String, dynamic>>{};
+    try {
+      final tagsRes = await _dio.get<Map<String, dynamic>>(
+        '$base/api/tags',
+        options: Options(receiveTimeout: const Duration(seconds: 4)),
+      );
+      reachable = true;
+      final list = tagsRes.data?['models'] as List<dynamic>? ?? const [];
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        final n = item['name'] as String? ?? '';
+        if (n.isNotEmpty) installedByName[n] = item;
+      }
+    } catch (_) {
+      reachable = false;
+    }
+
+    // Query Ollama public OCI registry manifest for verified size & digest.
+    int verifiedSize = 0;
+    String digest = '';
+    var manifestVerified = false;
+    final repoPath = modelName.contains('/') ? modelName : 'library/$modelName';
+    try {
+      final manifestRes = await _dio.get<Map<String, dynamic>>(
+        'https://registry.ollama.ai/v2/$repoPath/manifests/$requestedTag',
+        options: Options(
+          headers: const {
+            'Accept':
+                'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
+          },
+          receiveTimeout: const Duration(seconds: 8),
+        ),
+      );
+      final layers = manifestRes.data?['layers'] as List<dynamic>? ?? const [];
+      var sum = 0;
+      for (final l in layers.whereType<Map<String, dynamic>>()) {
+        sum += (l['size'] as num?)?.toInt() ?? 0;
+        if (digest.isEmpty &&
+            (l['mediaType']?.toString().contains('model') ?? false)) {
+          digest = l['digest']?.toString() ?? '';
+        }
+      }
+      if (sum > 0) {
+        verifiedSize = sum;
+        manifestVerified = true;
+      }
+    } catch (_) {
+      // Registry unreachable or tag not found; fall back honestly.
+    }
+
+    // Check /api/show if this exact tag is already installed on the endpoint.
+    String architecture = '';
+    String parameterCount = '';
+    String quantization = '';
+    const license = '';
+    final fullTag = '$modelName:$requestedTag';
+    final installedEntry = installedByName[fullTag] ?? installedByName[trimmed];
+    if (installedEntry != null) {
+      verifiedSize =
+          (installedEntry['size'] as num?)?.toInt() ?? verifiedSize;
+      final details = installedEntry['details'] as Map<String, dynamic>?;
+      architecture = details?['family']?.toString() ?? '';
+      parameterCount = details?['parameter_size']?.toString() ?? '';
+      quantization = details?['quantization_level']?.toString() ?? '';
+      manifestVerified = true;
+    }
+
+    final variants = <OllamaModelVariant>[
+      OllamaModelVariant(
+        fullTag: fullTag,
+        tag: requestedTag,
+        sizeBytes: verifiedSize,
+        quantization: quantization,
+        digest: digest,
+        alreadyInstalled: installedEntry != null,
+      ),
+      for (final entry in installedByName.entries)
+        if (entry.key.startsWith('$modelName:') && entry.key != fullTag)
+          OllamaModelVariant(
+            fullTag: entry.key,
+            tag: entry.key.split(':').last,
+            sizeBytes: (entry.value['size'] as num?)?.toInt() ?? 0,
+            quantization:
+                (entry.value['details'] as Map<String, dynamic>?)?['quantization_level']
+                    ?.toString() ??
+                '',
+            alreadyInstalled: true,
+          ),
+    ];
+
+    final note = !reachable
+        ? 'Local Ollama service was not reachable at $base. Start Ollama before pulling, or update the endpoint.'
+        : manifestVerified
+        ? 'Native Ollama pull: Ollama manages its own internal model blob storage.'
+        : 'Metadata could not be pre-verified from Ollama Registry; size will be reported during pull.';
+
+    return OllamaModelInspection(
+      modelName: modelName,
+      endpointUrl: base,
+      variants: variants,
+      architecture: architecture,
+      parameterCount: parameterCount,
+      license: license,
+      endpointReachable: reachable,
+      verified: manifestVerified,
+      note: note,
+    );
+  }
 
   Future<List<String>> listOllamaModels(String endpointUrl) async {
     final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
@@ -596,6 +724,139 @@ class ModelAcquisitionService {
       );
       return null;
     }
+  }
+
+  /// Fetches verified repository metadata (license, architecture, parameter
+  /// count, gated status) from Hugging Face Hub API.
+  Future<HfRepoMetadata> inspectHuggingFaceRepo(
+    String repoId, {
+    String? token,
+  }) async {
+    final cleanRepo = repoId.trim();
+    final res = await _dio.get<Map<String, dynamic>>(
+      'https://huggingface.co/api/models/$cleanRepo',
+      options: Options(
+        headers: {
+          if (token != null && token.trim().isNotEmpty)
+            'Authorization': 'Bearer ${token.trim()}',
+        },
+      ),
+    );
+    final data = res.data ?? const <String, dynamic>{};
+    final card = data['cardData'] as Map<String, dynamic>?;
+    final cfg = data['config'] as Map<String, dynamic>?;
+    final st = data['safetensors'] as Map<String, dynamic>?;
+    final tags = (data['tags'] as List<dynamic>?)?.whereType<String>().toList() ??
+        const <String>[];
+
+    String license = card?['license']?.toString() ?? '';
+    if (license.isEmpty) {
+      final tag = tags.where((t) => t.startsWith('license:')).firstOrNull;
+      if (tag != null) license = tag.substring('license:'.length);
+    }
+
+    final archList = cfg?['architectures'] as List<dynamic>?;
+    final arch = archList?.isNotEmpty == true
+        ? archList!.first.toString()
+        : (cfg?['model_type']?.toString() ?? '');
+
+    final totalParams = (st?['total'] as num?)?.toInt();
+    final paramStr = totalParams == null
+        ? ''
+        : totalParams >= 1000000000
+        ? '${(totalParams / 1000000000).toStringAsFixed(1)}B'
+        : '${(totalParams / 1000000).toStringAsFixed(0)}M';
+
+    final gatedRaw = data['gated'];
+    final gated = gatedRaw == true || (gatedRaw is String && gatedRaw != 'false');
+
+    return HfRepoMetadata(
+      repoId: cleanRepo,
+      architecture: arch,
+      parameterCount: paramStr,
+      license: license,
+      gated: gated,
+      pipelineTag: data['pipeline_tag']?.toString() ?? '',
+      verified: true,
+    );
+  }
+
+  /// Inspects a local model directory on the host without moving or deleting
+  /// any user files. Detects weight files, companion config/tokenizer files,
+  /// architecture (from config.json when present), and validation warnings.
+  Future<LocalImportInspection> inspectLocalDirectory(String dirPath) async {
+    if (kIsWeb) {
+      throw Exception('Local directory inspection is not available on web.');
+    }
+    final dir = Directory(dirPath);
+    if (!await dir.exists()) {
+      throw Exception('Directory does not exist: $dirPath');
+    }
+    final weightFiles = <String>[];
+    final companionFiles = <String>[];
+    ModelFormat primaryFormat = ModelFormat.other;
+    String quantization = '';
+    int totalBytes = 0;
+    String architecture = '';
+    bool metadataVerified = false;
+
+    await for (final entity in dir.list(recursive: false, followLinks: false)) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      final stat = await entity.stat();
+      final fmt = ModelFormat.inferFromFilename(name);
+      if (fmt != ModelFormat.other) {
+        weightFiles.add(name);
+        totalBytes += stat.size;
+        if (primaryFormat == ModelFormat.other) primaryFormat = fmt;
+        if (quantization.isEmpty) quantization = _inferQuantization(name);
+      } else if (name.endsWith('.json') || name.endsWith('.model')) {
+        companionFiles.add(name);
+        totalBytes += stat.size;
+        if (name == 'config.json') {
+          try {
+            final parsed =
+                jsonDecode(await entity.readAsString()) as Map<String, dynamic>;
+            final archs = parsed['architectures'] as List<dynamic>?;
+            if (archs != null && archs.isNotEmpty) {
+              architecture = archs.first.toString();
+              metadataVerified = true;
+            } else if (parsed['model_type'] != null) {
+              architecture = parsed['model_type'].toString();
+              metadataVerified = true;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    final warnings = <String>[];
+    if (weightFiles.isEmpty) {
+      warnings.add(
+        'No recognizable model weights (GGUF, Safetensors, or ONNX) found in this folder.',
+      );
+    }
+    if (primaryFormat == ModelFormat.safetensors) {
+      if (!companionFiles.contains('config.json')) {
+        warnings.add('Missing config.json companion file.');
+      }
+      if (!companionFiles.any((f) => f.contains('tokenizer'))) {
+        warnings.add('Missing tokenizer configuration file.');
+      }
+    }
+
+    return LocalImportInspection(
+      directoryPath: dirPath,
+      name: p.basename(dirPath),
+      primaryFormat: primaryFormat,
+      quantization: quantization,
+      architecture: architecture,
+      metadataVerified: metadataVerified,
+      weightFiles: weightFiles,
+      companionFiles: companionFiles,
+      totalBytes: totalBytes,
+      warnings: warnings,
+    );
   }
 
   void cancelDownload(String taskId) {

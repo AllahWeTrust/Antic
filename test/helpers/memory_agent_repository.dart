@@ -16,6 +16,7 @@ class MemoryAgentRepository implements AgentRepository {
   final Map<String, AgentTool> tools = {};
   final Map<String, AgentMcpServer> mcpServers = {};
   final Map<String, AgentKnowledgeFile> files = {};
+  final Map<String, AgentExecutionLog> executionLogs = {};
   final Map<String, String> prefs = {};
 
   @override
@@ -73,6 +74,10 @@ class MemoryAgentRepository implements AgentRepository {
         knowledgeFiles: files.values
             .where((f) => f.agentId == agentId)
             .toList(),
+        executionLogs: executionLogs.values
+            .where((e) => e.agentId == agentId)
+            .toList()
+          ..sort((a, b) => b.startedAt.compareTo(a.startedAt)),
       );
 
   @override
@@ -112,6 +117,13 @@ class MemoryAgentRepository implements AgentRepository {
   Future<void> saveKnowledgeFile(AgentKnowledgeFile f) async => files[f.id] = f;
   @override
   Future<void> deleteKnowledgeFile(String id) async => files.remove(id);
+  @override
+  Future<void> saveExecutionLog(AgentExecutionLog log) async =>
+      executionLogs[log.id] = log;
+  @override
+  Future<List<AgentExecutionLog>> listExecutionLogs(String agentId) async =>
+      executionLogs.values.where((e) => e.agentId == agentId).toList()
+        ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
   @override
   Future<String?> readStudioPref(String wsId, String key) async =>
       prefs['$wsId:$key'];

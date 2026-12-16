@@ -67,7 +67,6 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
   late final TextEditingController _name;
   late final TextEditingController _description;
   late String _iconKey;
-  late AgentType _type;
   String? _parentId;
   late WorkspaceModelEntry _selectedModel;
   bool _readKnowledge = true;
@@ -85,14 +84,13 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
     _name = TextEditingController(text: e?.name ?? '');
     _description = TextEditingController(text: e?.description ?? '');
     _iconKey = e?.iconKey ?? 'intel.spark';
-    _type = e?.type ?? AgentType.specialized;
     _parentId = e != null
         ? e.parentId
         : (widget.initialParentId ?? widget.allAgents.firstOrNull?.id);
     _selectedModel = widget.workspaceModels.isNotEmpty
         ? widget.workspaceModels.first
         : kDefaultWorkspaceModels.first;
-    _canDelegate = _type.isOrchestrator;
+    _canDelegate = _parentId == null;
   }
 
   @override
@@ -118,7 +116,6 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
           name: _name.text,
           description: _description.text,
           iconKey: _iconKey,
-          type: _type,
           parentId: _parentId,
           modelProvider: _selectedModel.source,
           modelName: _selectedModel.name,
@@ -240,27 +237,6 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                           ),
                         ),
                         const SizedBox(height: Gap.md),
-                        DropdownButtonFormField<AgentType>(
-                          key: const ValueKey('agent-editor-type'),
-                          initialValue: _type,
-                          isExpanded: true,
-                          dropdownColor: AnticColors.obsidian,
-                          decoration: const InputDecoration(
-                            labelText: 'Agent type',
-                          ),
-                          items: [
-                            for (final t in AgentType.values)
-                              DropdownMenuItem(value: t, child: Text(t.label)),
-                          ],
-                          onChanged: (v) {
-                            if (v == null) return;
-                            setState(() {
-                              _type = v;
-                              if (v.isOrchestrator) _canDelegate = true;
-                            });
-                          },
-                        ),
-                        const SizedBox(height: Gap.md),
                         DropdownButtonFormField<String?>(
                           key: const ValueKey('agent-editor-parent'),
                           initialValue:
@@ -271,6 +247,8 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                           dropdownColor: AnticColors.obsidian,
                           decoration: const InputDecoration(
                             labelText: 'Parent agent',
+                            helperText:
+                                'Role is derived automatically from hierarchy position.',
                           ),
                           items: [
                             const DropdownMenuItem<String?>(
@@ -285,6 +263,7 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                           ],
                           onChanged: (v) => setState(() {
                             _parentId = v;
+                            if (v == null) _canDelegate = true;
                             _error = null;
                           }),
                         ),

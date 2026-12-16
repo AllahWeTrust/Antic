@@ -1,6 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
 import '../../domain/model/model_types.dart';
@@ -73,6 +79,31 @@ class ModelHubController extends Notifier<ModelHubState> {
 
   final String workspaceId;
   static const _uuid = Uuid();
+  static const int _maxConcurrentDownloads = 2;
+  final Set<String> _activeDownloadIds = {};
+  final List<Future<void> Function()> _downloadQueue = [];
+
+  void _enqueueDownload(String taskId, Future<void> Function() run) {
+    Future<void> wrapped() async {
+      _activeDownloadIds.add(taskId);
+      try {
+        await run();
+      } finally {
+        _activeDownloadIds.remove(taskId);
+        if (_downloadQueue.isNotEmpty &&
+            _activeDownloadIds.length < _maxConcurrentDownloads) {
+          final next = _downloadQueue.removeAt(0);
+          unawaited(next());
+        }
+      }
+    }
+
+    if (_activeDownloadIds.length < _maxConcurrentDownloads) {
+      unawaited(wrapped());
+    } else {
+      _downloadQueue.add(wrapped);
+    }
+  }
 
   ModelRepository get _repo => ref.read(modelRepositoryProvider);
   ModelAcquisitionService get _acq => ref.read(modelAcquisitionServiceProvider);
@@ -112,6 +143,8 @@ class ModelHubController extends Notifier<ModelHubState> {
     required String name,
     required String endpointUrl,
     required String apiKey,
+    ProviderRequestTemplateKind? requestTemplate,
+    String templateConfigJson = '',
   }) async {
     final p = ProviderConnection(
       id: existingId ?? _uuid.v4(),
@@ -122,6 +155,9 @@ class ModelHubController extends Notifier<ModelHubState> {
           ? kind.defaultEndpoint
           : endpointUrl.trim(),
       apiKey: apiKey.trim(),
+      requestTemplate:
+          requestTemplate ?? ProviderRequestTemplateKind.defaultForProvider(kind),
+      templateConfigJson: templateConfigJson,
     );
     await _repo.saveProvider(p);
     await _load();
@@ -188,28 +224,132 @@ class ModelHubController extends Notifier<ModelHubState> {
       );
     }
     for (final f in files) {
+      final existing = state.models
+          .where((m) => m.localPath.isNotEmpty && m.localPath == f.path)
+          .firstOrNull;
       final format = ModelFormat.inferFromFilename(f.name);
+      final warnings = <String>[];
+      if (format == ModelFormat.other) {
+        warnings.add('Unrecognized model file format.');
+      }
       final model = WorkspaceModel(
-        id: _uuid.v4(),
+        id: existing?.id ?? _uuid.v4(),
         workspaceId: workspaceId,
-        name: f.name,
+        name: existing?.name ?? f.name,
         modelIdentifier: f.name,
         variant: f.name,
         category: ModelCategory.localArtifact,
         source: ModelAcquisitionSource.localImport,
         format: format,
         localPath: f.path,
+        manifestJson: jsonEncode([f.name]),
+        validationStatus: warnings.isEmpty ? 'verified' : 'warnings',
+        validationNotes: warnings.isEmpty
+            ? 'Imported local file in-place (original file untouched).'
+            : warnings.join(' '),
         sizeBytes: f.sizeBytes,
-        createdAt: DateTime.now(),
+        createdAt: existing?.createdAt ?? DateTime.now(),
       );
       await _repo.saveModel(model);
     }
     await _load();
   }
 
+  /// Inspects and registers a local model directory without moving or deleting
+  /// user files. Rejects directories containing no recognizable model weights.
+  Future<LocalImportInspection> registerLocalDirectoryImport({
+    required Workspace workspace,
+    required String dirPath,
+  }) async {
+    if (workspace.deployment != DeploymentType.local) {
+      throw Exception(
+        'Local folder import only applies to Local workspaces. For self-hosted workspaces, register models on the workspace server.',
+      );
+    }
+    final info = await _acq.inspectLocalDirectory(dirPath);
+    if (info.weightFiles.isEmpty) {
+      throw Exception(
+        'No recognizable model weights (GGUF, Safetensors, or ONNX) found in "$dirPath".',
+      );
+    }
+    final existing = state.models
+        .where((m) => m.localPath.isNotEmpty && m.localPath == dirPath)
+        .firstOrNull;
+    final manifest = [...info.weightFiles, ...info.companionFiles];
+    final model = WorkspaceModel(
+      id: existing?.id ?? _uuid.v4(),
+      workspaceId: workspaceId,
+      name: existing?.name ?? info.name,
+      modelIdentifier: info.name,
+      variant: '${info.weightFiles.length} weight file(s)',
+      category: ModelCategory.localArtifact,
+      source: ModelAcquisitionSource.localImport,
+      format: info.primaryFormat,
+      quantization: info.quantization,
+      architecture: info.architecture,
+      localPath: dirPath,
+      manifestJson: jsonEncode(manifest),
+      validationStatus: info.warnings.isEmpty ? 'verified' : 'warnings',
+      validationNotes: info.warnings.isEmpty
+          ? 'Folder validated in-place (${info.weightFiles.length} weights, ${info.companionFiles.length} companion files).'
+          : info.warnings.join(' '),
+      metadataVerified: info.metadataVerified,
+      sizeBytes: info.totalBytes,
+      createdAt: existing?.createdAt ?? DateTime.now(),
+    );
+    await _repo.saveModel(model);
+    await _load();
+    return info;
+  }
+
+  Future<void> renameModel(WorkspaceModel model, String newName) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return;
+    await _repo.saveModel(model.copyWith(name: trimmed));
+    await _load();
+  }
+
+  /// Post-registration inference engine assignment (separate from acquisition).
+  Future<void> assignInferenceEngine({
+    required WorkspaceModel model,
+    required String? providerConnectionId,
+  }) async {
+    await _repo.saveModel(
+      model.copyWith(providerConnectionId: () => providerConnectionId),
+    );
+    await _load();
+  }
+
+  /// Unregisters a model from the workspace registry without deleting files.
   Future<void> deleteModel(String modelId) async {
     await _repo.deleteModel(modelId);
     await _load();
+  }
+
+  /// Deletes the model's local files on disk (only when unshared by other
+  /// registered models in this workspace) and unregisters it.
+  Future<String> deleteModelAndFiles(WorkspaceModel model) async {
+    final path = model.localPath.trim();
+    if (path.isNotEmpty && !kIsWeb) {
+      final sharedElsewhere = state.models.any(
+        (m) => m.id != model.id && m.localPath == path,
+      );
+      if (sharedElsewhere) {
+        await _repo.deleteModel(model.id);
+        await _load();
+        return 'Model unregistered. Files were kept because another registered model references "$path".';
+      }
+      final f = File(path);
+      final d = Directory(path);
+      if (await f.exists()) {
+        await f.delete();
+      } else if (await d.exists()) {
+        await d.delete(recursive: true);
+      }
+    }
+    await _repo.deleteModel(model.id);
+    await _load();
+    return 'Model unregistered and local artifact files deleted.';
   }
 
   // ── Model Downloads & Ollama Pulls ────────────────────────────────────────
@@ -239,8 +379,19 @@ class ModelHubController extends Notifier<ModelHubState> {
     required String targetDirectory,
     int totalBytes = 0,
     String expectedSha256 = '',
+    String revision = '',
+    String architecture = '',
+    String parameterCount = '',
+    String license = '',
+    bool metadataVerified = false,
     String? authToken,
   }) async {
+    final uri = Uri.tryParse(downloadUrl.trim());
+    if (uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https') ||
+        uri.host.isEmpty) {
+      throw Exception('Invalid download URL: "$downloadUrl".');
+    }
     final taskId = _uuid.v4();
     final task = ModelDownloadTask(
       id: taskId,
@@ -251,50 +402,69 @@ class ModelHubController extends Notifier<ModelHubState> {
       variant: variant,
       format: format,
       quantization: quantization,
-      downloadUrl: downloadUrl,
+      downloadUrl: downloadUrl.trim(),
       targetDirectory: targetDirectory,
       totalBytes: totalBytes,
       expectedSha256: expectedSha256,
     );
     state = state.copyWith(downloads: [task, ...state.downloads]);
 
-    final savedPath = await _acq.downloadArtifact(
-      workspace: workspace,
-      task: task,
-      authToken: authToken,
-      onUpdate: (fn) => _updateTask(taskId, fn),
-    );
-    if (savedPath != null && ref.mounted) {
-      final finalTask = state.downloads
-          .where((t) => t.id == taskId)
-          .firstOrNull;
-      await _repo.saveModel(
-        WorkspaceModel(
-          id: _uuid.v4(),
-          workspaceId: workspaceId,
-          name: modelName,
-          modelIdentifier: variant.isNotEmpty ? variant : modelName,
-          variant: variant,
-          category: ModelCategory.localArtifact,
-          source: source,
-          format: format,
-          quantization: quantization,
-          sourceRepo: repoId,
-          localPath: savedPath,
-          sizeBytes: finalTask?.downloadedBytes ?? totalBytes,
-          checksumSha256: expectedSha256,
-          createdAt: DateTime.now(),
-        ),
+    _enqueueDownload(taskId, () async {
+      final savedPath = await _acq.downloadArtifact(
+        workspace: workspace,
+        task: task,
+        authToken: authToken,
+        onUpdate: (fn) => _updateTask(taskId, fn),
       );
-      await _load();
-    }
+      if (savedPath != null && ref.mounted) {
+        final finalTask = state.downloads
+            .where((t) => t.id == taskId)
+            .firstOrNull;
+        final existing = state.models
+            .where((m) => m.localPath.isNotEmpty && m.localPath == savedPath)
+            .firstOrNull;
+        final checksumOk = finalTask?.verifiedChecksum ?? false;
+        await _repo.saveModel(
+          WorkspaceModel(
+            id: existing?.id ?? _uuid.v4(),
+            workspaceId: workspaceId,
+            name: existing?.name ?? modelName,
+            modelIdentifier: variant.isNotEmpty ? variant : modelName,
+            variant: variant,
+            category: ModelCategory.localArtifact,
+            source: source,
+            format: format,
+            quantization: quantization,
+            sourceRepo: repoId,
+            revision: revision,
+            architecture: architecture,
+            parameterCount: parameterCount,
+            license: license,
+            localPath: savedPath,
+            manifestJson: jsonEncode([variant.isNotEmpty ? variant : modelName]),
+            validationStatus: checksumOk ? 'verified' : 'registered',
+            validationNotes: checksumOk
+                ? 'SHA-256 checksum verified on disk. Runtime compatibility checked separately.'
+                : 'Artifact downloaded and registered (no remote SHA-256 provided).',
+            metadataVerified: metadataVerified || checksumOk,
+            sizeBytes: finalTask?.downloadedBytes ?? totalBytes,
+            checksumSha256: expectedSha256,
+            createdAt: existing?.createdAt ?? DateTime.now(),
+          ),
+        );
+        await _load();
+      }
+    });
   }
 
   Future<void> startOllamaPull({
     required Workspace workspace,
     required String endpointUrl,
     required String modelIdentifier,
-    String? providerConnectionId,
+    String architecture = '',
+    String parameterCount = '',
+    String quantization = '',
+    int expectedBytes = 0,
   }) async {
     final taskId = _uuid.v4();
     final task = ModelDownloadTask(
@@ -305,8 +475,10 @@ class ModelHubController extends Notifier<ModelHubState> {
       modelName: modelIdentifier,
       variant: modelIdentifier,
       format: ModelFormat.ollamaBlob,
+      quantization: quantization,
       downloadUrl: '$endpointUrl/api/pull',
       targetDirectory: endpointUrl,
+      totalBytes: expectedBytes,
     );
     state = state.copyWith(downloads: [task, ...state.downloads]);
 
@@ -319,19 +491,36 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
     final done = state.downloads.where((t) => t.id == taskId).firstOrNull;
     if (done?.status == DownloadStatus.completed && ref.mounted) {
+      final storageRef = 'ollama://$endpointUrl/$modelIdentifier';
+      final existing = state.models
+          .where((m) => m.localPath == storageRef)
+          .firstOrNull;
       await _repo.saveModel(
         WorkspaceModel(
-          id: _uuid.v4(),
+          id: existing?.id ?? _uuid.v4(),
           workspaceId: workspaceId,
-          name: modelIdentifier,
+          name: existing?.name ?? modelIdentifier,
           modelIdentifier: modelIdentifier,
+          variant: modelIdentifier,
           category: ModelCategory.endpointExposed,
           source: ModelAcquisitionSource.ollamaLibrary,
           format: ModelFormat.ollamaBlob,
-          providerConnectionId: providerConnectionId,
+          quantization: quantization,
+          // Do not auto-select Ollama as inference engine during acquisition;
+          // inference engine binding happens separately in Model Details.
+          providerConnectionId: existing?.providerConnectionId,
           sourceRepo: 'ollama.com/library/$modelIdentifier',
-          sizeBytes: done?.totalBytes,
-          createdAt: DateTime.now(),
+          architecture: architecture,
+          parameterCount: parameterCount,
+          localPath: storageRef,
+          validationStatus: 'verified',
+          validationNotes:
+              'Acquired via native Ollama pull. Storage is managed internally by Ollama.',
+          metadataVerified: true,
+          sizeBytes: (done?.totalBytes ?? 0) > 0
+              ? done!.totalBytes
+              : (expectedBytes > 0 ? expectedBytes : null),
+          createdAt: existing?.createdAt ?? DateTime.now(),
         ),
       );
       await _load();

@@ -7,6 +7,7 @@ import '../../app/routes.dart';
 import '../../application/agent/studio_controller.dart';
 import '../../application/app_prefs_provider.dart';
 import '../../application/workspace/opened_workspace.dart';
+import '../../core/layout/edge_dock_layout.dart';
 import '../../core/layout/responsive_scale.dart';
 import '../../core/theme/antic_colors.dart';
 import '../../core/theme/antic_theme.dart';
@@ -121,9 +122,8 @@ class AgentStudioScreen extends ConsumerWidget {
                         ),
                         onEditAgent: (agent) =>
                             _openEditAgent(context, studio, controller, agent),
-                        onOpenAgent: (agent) => context.push(
-                          AppRoutes.agentWorkspace(workspaceId, agent.id),
-                        ),
+                        onOpenAgent: (agent) =>
+                            controller.openAgentPanel(agent.id),
                       ),
                     ),
                   ],
@@ -417,6 +417,27 @@ class _StudioBodyState extends State<_StudioBody> {
           ),
         );
 
+        final fixedChrome = EdgeDockResolver.fixedCanvasChromeRects(
+          box.biggest,
+        );
+        final isHorizSidebar = studio.sidebarDock.isHorizontal;
+        final sidebarMargin = rs.gap(12);
+        final sidebarW = isHorizSidebar
+            ? (box.maxWidth - sidebarMargin * 2).clamp(44.0, 188.0)
+            : rs.sp(52).clamp(44.0, 56.0);
+        final sidebarH = isHorizSidebar
+            ? rs.sp(48).clamp(42.0, 52.0)
+            : 186.0;
+        final sidebarOccupiedRect = EdgeDockResolver.sidebarRect(
+          side: studio.sidebarDock,
+          bounds: box.biggest,
+          barW: sidebarW,
+          barH: sidebarH,
+          margin: sidebarMargin,
+          occupied: fixedChrome,
+        );
+        final panelOccupiedEdges = <Rect>[...fixedChrome, sidebarOccupiedRect];
+
         Widget buildUnifiedPanel(Size available) => UnifiedAgentPanel(
           workspaceId: workspace.id,
           agent: panelAgent!,
@@ -424,12 +445,14 @@ class _StudioBodyState extends State<_StudioBody> {
           workspaceModels: studio.workspaceModels,
           panelState: panel,
           canvasSize: available,
+          occupiedEdgeRects: panelOccupiedEdges,
           isThinking: studio.thinkingAgentIds.contains(panelAgent.id),
           onTabChanged: controller.setAgentPanelTab,
           onClose: controller.closeAgentPanel,
           onToggleCollapsed: controller.toggleAgentPanelCollapsed,
           onToggleMaximized: controller.toggleAgentPanelMaximized,
           onUpdateGeometry: controller.updateAgentPanelGeometry,
+          wouldCreateCycle: controller.wouldCreateCycle,
           onFocusAgentTab: controller.focusAgentTab,
           onCloseAgentTab: controller.closeAgentTab,
           onOpenModelsHub: () => controller.setSection(StudioSection.models),
@@ -447,17 +470,19 @@ class _StudioBodyState extends State<_StudioBody> {
             prompt: prompt,
             resumeConversationId: resumeConversationId,
           ),
-          onPromptSent: () => controller.pulseAgentThinking(panelAgent.id),
+          onExecutionStatusChanged: (status) =>
+              controller.setAgentExecutionStatus(panelAgent.id, status),
         );
 
-        // Maximized or Floating mode overlays the canvas inside a Stack.
+        // Maximized, Minimized (edge squircle), or Floating mode overlays the canvas cleanly.
         if (!showPanel ||
             panel.maximized ||
+            panel.collapsed ||
             panel.dock == AgentPanelDock.floating) {
           return Stack(
             children: [
               Positioned.fill(child: canvasArea),
-              if (showPanel && _snapPreview != null)
+              if (showPanel && !panel.collapsed && _snapPreview != null)
                 _buildSnapZoneOverlay(_snapPreview!, box.biggest, panel),
               if (showPanel) buildUnifiedPanel(box.biggest),
             ],
@@ -474,7 +499,7 @@ class _StudioBodyState extends State<_StudioBody> {
               : panel.dockWidth.clamp(240.0, maxDockW);
           final dockedPanel = SizedBox(
             width: dockW,
-            child: buildUnifiedPanel(Size(dockW, box.maxHeight)),
+            child: buildUnifiedPanel(box.biggest),
           );
           final splitter = _DockSplitter(
             axis: Axis.vertical,
@@ -505,7 +530,7 @@ class _StudioBodyState extends State<_StudioBody> {
             : panel.dockHeight.clamp(180.0, maxDockH);
         final dockedPanel = SizedBox(
           height: dockH,
-          child: buildUnifiedPanel(Size(box.maxWidth, dockH)),
+          child: buildUnifiedPanel(box.biggest),
         );
         final splitter = _DockSplitter(
           axis: Axis.horizontal,
@@ -682,6 +707,7 @@ class _StudioBodyState extends State<_StudioBody> {
       onNodeMoved: (id, x, y) =>
           controller.updateNodePosition(studio.viewMode, id, x, y),
       onToggleTreeOrientation: controller.toggleTreeOrientation,
+      onResetLayout: () => controller.resetPositionsForMode(studio.viewMode),
       inspectorPopoverBuilder: null,
       onCancelConnection: controller.cancelConnecting,
       onCompleteConnection: (srcId, dstId) async {
@@ -706,8 +732,6 @@ class _StudioBodyState extends State<_StudioBody> {
       },
       onContextualAction: (agent, action) async {
         switch (action) {
-          case ContextualAgentAction.open:
-            onOpenAgent(agent);
           case ContextualAgentAction.chat:
             controller.openAgentPanel(agent.id, tab: AgentPanelTab.chat);
           case ContextualAgentAction.addChild:
@@ -715,14 +739,12 @@ class _StudioBodyState extends State<_StudioBody> {
           case ContextualAgentAction.addSibling:
             onCreateAgent(agent.parentId);
           case ContextualAgentAction.edit:
-            onEditAgent(agent);
+            controller.openAgentPanel(agent.id, tab: AgentPanelTab.configure);
           case ContextualAgentAction.connect:
             await controller.setViewMode(HierarchyViewMode.graph);
             controller.startConnecting(agent.id);
           case ContextualAgentAction.duplicate:
             await controller.duplicateAgent(agent.id);
-          case ContextualAgentAction.configure:
-            controller.openAgentPanel(agent.id, tab: AgentPanelTab.configure);
           case ContextualAgentAction.delete:
             await controller.deleteAgent(agent.id);
         }

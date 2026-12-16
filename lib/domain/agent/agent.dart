@@ -92,6 +92,8 @@ class AgentSoul {
     this.purpose = '',
     this.personality = '',
     this.systemInstructions = '',
+    this.behavioralPrinciples = '',
+    this.constraints = '',
     this.identityNotes = '',
   });
 
@@ -99,18 +101,24 @@ class AgentSoul {
   final String purpose;
   final String personality;
   final String systemInstructions;
+  final String behavioralPrinciples;
+  final String constraints;
   final String identityNotes;
 
   AgentSoul copyWith({
     String? purpose,
     String? personality,
     String? systemInstructions,
+    String? behavioralPrinciples,
+    String? constraints,
     String? identityNotes,
   }) => AgentSoul(
     agentId: agentId,
     purpose: purpose ?? this.purpose,
     personality: personality ?? this.personality,
     systemInstructions: systemInstructions ?? this.systemInstructions,
+    behavioralPrinciples: behavioralPrinciples ?? this.behavioralPrinciples,
+    constraints: constraints ?? this.constraints,
     identityNotes: identityNotes ?? this.identityNotes,
   );
 }
@@ -120,10 +128,25 @@ class AgentBrain {
     required this.agentId,
     this.provider = 'OpenAI',
     this.modelName = 'gpt-4.1',
-    this.fallbackModel = 'claude-3.7-sonnet',
+    this.fallbackModel = '',
+    this.primaryModelId,
+    this.fallbackModelId,
     this.reasoningMode = 'Balanced',
+    this.planningBehavior = 'Direct',
+    this.taskDecomposition = 'Single-step',
+    this.contextManagement = 'Sliding window',
+    this.decisionStrategy = 'Deterministic',
+    this.responseStyle = 'Concise',
+    this.errorHandling = 'Surface error',
+    this.delegationStrategy = 'Manual',
     this.temperature = 0.4,
+    this.topP = 1.0,
     this.maxTokens = 4096,
+    this.toolCallingEnabled = true,
+    this.memoryRetrievalMode = 'Recent + Relevant',
+    this.memoryRetentionPolicy = 'Unlimited',
+    this.scheduleMode = 'Manual',
+    this.scheduleExpression = '',
     this.isLocalModel = false,
     this.apiCredentialRef = '',
   });
@@ -132,9 +155,24 @@ class AgentBrain {
   final String provider;
   final String modelName;
   final String fallbackModel;
+  final String? primaryModelId;
+  final String? fallbackModelId;
   final String reasoningMode;
+  final String planningBehavior;
+  final String taskDecomposition;
+  final String contextManagement;
+  final String decisionStrategy;
+  final String responseStyle;
+  final String errorHandling;
+  final String delegationStrategy;
   final double temperature;
+  final double topP;
   final int maxTokens;
+  final bool toolCallingEnabled;
+  final String memoryRetrievalMode;
+  final String memoryRetentionPolicy;
+  final String scheduleMode;
+  final String scheduleExpression;
   final bool isLocalModel;
   final String apiCredentialRef;
 
@@ -142,9 +180,24 @@ class AgentBrain {
     String? provider,
     String? modelName,
     String? fallbackModel,
+    String? Function()? primaryModelId,
+    String? Function()? fallbackModelId,
     String? reasoningMode,
+    String? planningBehavior,
+    String? taskDecomposition,
+    String? contextManagement,
+    String? decisionStrategy,
+    String? responseStyle,
+    String? errorHandling,
+    String? delegationStrategy,
     double? temperature,
+    double? topP,
     int? maxTokens,
+    bool? toolCallingEnabled,
+    String? memoryRetrievalMode,
+    String? memoryRetentionPolicy,
+    String? scheduleMode,
+    String? scheduleExpression,
     bool? isLocalModel,
     String? apiCredentialRef,
   }) => AgentBrain(
@@ -152,9 +205,28 @@ class AgentBrain {
     provider: provider ?? this.provider,
     modelName: modelName ?? this.modelName,
     fallbackModel: fallbackModel ?? this.fallbackModel,
+    primaryModelId: primaryModelId != null
+        ? primaryModelId()
+        : this.primaryModelId,
+    fallbackModelId: fallbackModelId != null
+        ? fallbackModelId()
+        : this.fallbackModelId,
     reasoningMode: reasoningMode ?? this.reasoningMode,
+    planningBehavior: planningBehavior ?? this.planningBehavior,
+    taskDecomposition: taskDecomposition ?? this.taskDecomposition,
+    contextManagement: contextManagement ?? this.contextManagement,
+    decisionStrategy: decisionStrategy ?? this.decisionStrategy,
+    responseStyle: responseStyle ?? this.responseStyle,
+    errorHandling: errorHandling ?? this.errorHandling,
+    delegationStrategy: delegationStrategy ?? this.delegationStrategy,
     temperature: temperature ?? this.temperature,
+    topP: topP ?? this.topP,
     maxTokens: maxTokens ?? this.maxTokens,
+    toolCallingEnabled: toolCallingEnabled ?? this.toolCallingEnabled,
+    memoryRetrievalMode: memoryRetrievalMode ?? this.memoryRetrievalMode,
+    memoryRetentionPolicy: memoryRetentionPolicy ?? this.memoryRetentionPolicy,
+    scheduleMode: scheduleMode ?? this.scheduleMode,
+    scheduleExpression: scheduleExpression ?? this.scheduleExpression,
     isLocalModel: isLocalModel ?? this.isLocalModel,
     apiCredentialRef: apiCredentialRef ?? this.apiCredentialRef,
   );
@@ -168,6 +240,16 @@ class AgentPermissions {
     this.canDelegate = false,
     this.canCommunicate = true,
     this.allowExternalNetwork = false,
+    this.allowInboundInvocation = true,
+    this.restrictToHierarchy = false,
+    this.writeWorkspaceFiles = false,
+    this.accessSharedKnowledge = true,
+    this.accessMemory = true,
+    this.allowToolWrite = false,
+    this.allowToolDelete = false,
+    this.allowManualExecution = true,
+    this.allowScheduledExecution = false,
+    this.allowEventExecution = false,
   });
 
   final String agentId;
@@ -176,6 +258,16 @@ class AgentPermissions {
   final bool canDelegate;
   final bool canCommunicate;
   final bool allowExternalNetwork;
+  final bool allowInboundInvocation;
+  final bool restrictToHierarchy;
+  final bool writeWorkspaceFiles;
+  final bool accessSharedKnowledge;
+  final bool accessMemory;
+  final bool allowToolWrite;
+  final bool allowToolDelete;
+  final bool allowManualExecution;
+  final bool allowScheduledExecution;
+  final bool allowEventExecution;
 
   AgentPermissions copyWith({
     bool? readKnowledge,
@@ -183,6 +275,16 @@ class AgentPermissions {
     bool? canDelegate,
     bool? canCommunicate,
     bool? allowExternalNetwork,
+    bool? allowInboundInvocation,
+    bool? restrictToHierarchy,
+    bool? writeWorkspaceFiles,
+    bool? accessSharedKnowledge,
+    bool? accessMemory,
+    bool? allowToolWrite,
+    bool? allowToolDelete,
+    bool? allowManualExecution,
+    bool? allowScheduledExecution,
+    bool? allowEventExecution,
   }) => AgentPermissions(
     agentId: agentId,
     readKnowledge: readKnowledge ?? this.readKnowledge,
@@ -190,6 +292,33 @@ class AgentPermissions {
     canDelegate: canDelegate ?? this.canDelegate,
     canCommunicate: canCommunicate ?? this.canCommunicate,
     allowExternalNetwork: allowExternalNetwork ?? this.allowExternalNetwork,
+    allowInboundInvocation:
+        allowInboundInvocation ?? this.allowInboundInvocation,
+    restrictToHierarchy: restrictToHierarchy ?? this.restrictToHierarchy,
+    writeWorkspaceFiles: writeWorkspaceFiles ?? this.writeWorkspaceFiles,
+    accessSharedKnowledge: accessSharedKnowledge ?? this.accessSharedKnowledge,
+    accessMemory: accessMemory ?? this.accessMemory,
+    allowToolWrite: allowToolWrite ?? this.allowToolWrite,
+    allowToolDelete: allowToolDelete ?? this.allowToolDelete,
+    allowManualExecution: allowManualExecution ?? this.allowManualExecution,
+    allowScheduledExecution:
+        allowScheduledExecution ?? this.allowScheduledExecution,
+    allowEventExecution: allowEventExecution ?? this.allowEventExecution,
+  );
+}
+
+enum MemoryTier {
+  working('working', 'Working'),
+  shortTerm('short_term', 'Short-Term'),
+  longTerm('long_term', 'Long-Term');
+
+  const MemoryTier(this.wireName, this.label);
+  final String wireName;
+  final String label;
+
+  static MemoryTier fromWire(String raw) => MemoryTier.values.firstWhere(
+    (t) => t.wireName == raw,
+    orElse: () => MemoryTier.longTerm,
   );
 }
 
@@ -201,6 +330,9 @@ class AgentMemoryItem {
     required this.content,
     required this.category,
     required this.createdAt,
+    this.tier = MemoryTier.longTerm,
+    this.source = 'Explicit',
+    this.updatedAt,
   });
 
   final String id;
@@ -209,6 +341,9 @@ class AgentMemoryItem {
   final String content;
   final String category;
   final DateTime createdAt;
+  final MemoryTier tier;
+  final String source;
+  final DateTime? updatedAt;
 }
 
 class AgentConversation {
@@ -318,6 +453,74 @@ class AgentKnowledgeFile {
   final bool indexed;
 }
 
+enum ExecutionType {
+  humanChat('human_chat', 'Human Chat'),
+  agentDelegation('agent_delegation', 'Delegation'),
+  modelInvocation('model_invocation', 'Model Call'),
+  toolCall('tool_call', 'Tool Call'),
+  mcpCall('mcp_call', 'MCP Call');
+
+  const ExecutionType(this.wireName, this.label);
+  final String wireName;
+  final String label;
+
+  static ExecutionType fromWire(String raw) => ExecutionType.values.firstWhere(
+    (e) => e.wireName == raw,
+    orElse: () => ExecutionType.humanChat,
+  );
+}
+
+enum ExecutionStatus {
+  running('running', 'Running'),
+  completed('completed', 'Completed'),
+  failed('failed', 'Failed'),
+  blocked('blocked', 'Blocked');
+
+  const ExecutionStatus(this.wireName, this.label);
+  final String wireName;
+  final String label;
+
+  static ExecutionStatus fromWire(String raw) =>
+      ExecutionStatus.values.firstWhere(
+        (e) => e.wireName == raw,
+        orElse: () => ExecutionStatus.completed,
+      );
+}
+
+class AgentExecutionLog {
+  const AgentExecutionLog({
+    required this.id,
+    required this.agentId,
+    required this.workspaceId,
+    required this.executionType,
+    required this.status,
+    required this.summary,
+    required this.startedAt,
+    this.completedAt,
+    this.durationMs,
+    this.modelRef,
+    this.toolRef,
+    this.peerAgentId,
+    this.errorDetail,
+    this.eventsJson = '[]',
+  });
+
+  final String id;
+  final String agentId;
+  final String workspaceId;
+  final ExecutionType executionType;
+  final ExecutionStatus status;
+  final String summary;
+  final DateTime startedAt;
+  final DateTime? completedAt;
+  final int? durationMs;
+  final String? modelRef;
+  final String? toolRef;
+  final String? peerAgentId;
+  final String? errorDetail;
+  final String eventsJson;
+}
+
 /// Aggregated lazy-loaded resources belonging to one specific agent.
 class AgentResourcesBundle {
   const AgentResourcesBundle({
@@ -330,6 +533,7 @@ class AgentResourcesBundle {
     required this.tools,
     required this.mcpServers,
     required this.knowledgeFiles,
+    this.executionLogs = const [],
   });
 
   final AgentSoul soul;
@@ -341,4 +545,5 @@ class AgentResourcesBundle {
   final List<AgentTool> tools;
   final List<AgentMcpServer> mcpServers;
   final List<AgentKnowledgeFile> knowledgeFiles;
+  final List<AgentExecutionLog> executionLogs;
 }

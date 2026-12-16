@@ -327,7 +327,7 @@ class CreateAgentInput {
     required this.name,
     this.description,
     required this.iconKey,
-    required this.type,
+    this.type = AgentType.specialized,
     this.parentId,
     this.modelProvider = 'OpenAI',
     this.modelName = 'gpt-4.1',
@@ -371,6 +371,38 @@ class StudioController extends Notifier<StudioState> {
     return StudioState(workspaceId: workspaceId);
   }
 
+  /// Derives every agent's [AgentType] strictly from its position in the
+  /// hierarchy:
+  /// - No parent (`parentId == null`) → [AgentType.rootOrchestrator]
+  /// - Has at least one child → [AgentType.orchestrator]
+  /// - Leaf node → [AgentType.specialized]
+  static List<AgentEntity> deriveHierarchyTypes(List<AgentEntity> agents) {
+    final parentsWithChildren = <String>{
+      for (final a in agents)
+        if (a.parentId != null) a.parentId!,
+    };
+    return [
+      for (final a in agents)
+        a.copyWith(
+          type: a.parentId == null
+              ? AgentType.rootOrchestrator
+              : parentsWithChildren.contains(a.id)
+              ? AgentType.orchestrator
+              : AgentType.specialized,
+        ),
+    ];
+  }
+
+  Future<List<AgentEntity>> _syncHierarchyTypes(List<AgentEntity> raw) async {
+    final derived = deriveHierarchyTypes(raw);
+    for (var i = 0; i < raw.length; i++) {
+      if (raw[i].type != derived[i].type) {
+        await _repo.saveAgent(derived[i]);
+      }
+    }
+    return derived;
+  }
+
   Future<void> _load() async {
     try {
       // Only seed sample agents for demo workspaces. Real user-created
@@ -379,7 +411,8 @@ class StudioController extends Notifier<StudioState> {
       if (ws?.isDemo == true) {
         await SampleAgentSeeder(_repo).seedIfEmpty(workspaceId);
       }
-      final agents = await _repo.listByWorkspace(workspaceId);
+      final rawAgents = await _repo.listByWorkspace(workspaceId);
+      final agents = await _syncHierarchyTypes(rawAgents);
       final rels = await _repo.listRelationships(workspaceId);
       final dockRaw = await _repo.readStudioPref(workspaceId, 'sidebar_dock');
       final expRaw = await _repo.readStudioPref(
@@ -713,8 +746,10 @@ class StudioController extends Notifier<StudioState> {
           ? null
           : input.description?.trim(),
       iconKey: input.iconKey,
-      type: input.type,
-      status: AgentStatus.active,
+      type: input.parentId == null
+          ? AgentType.rootOrchestrator
+          : AgentType.specialized,
+      status: AgentStatus.idle,
       createdAt: now,
       updatedAt: now,
       isSample: false,
@@ -739,7 +774,9 @@ class StudioController extends Notifier<StudioState> {
         canCommunicate: input.canCommunicate,
       ),
     );
-    final agents = await _repo.listByWorkspace(workspaceId);
+    final agents = await _syncHierarchyTypes(
+      await _repo.listByWorkspace(workspaceId),
+    );
     if (ref.mounted) {
       state = state.copyWith(
         agents: agents,
@@ -764,7 +801,9 @@ class StudioController extends Notifier<StudioState> {
       updatedAt: DateTime.now(),
     );
     await _repo.saveAgent(saved);
-    final agents = await _repo.listByWorkspace(workspaceId);
+    final agents = await _syncHierarchyTypes(
+      await _repo.listByWorkspace(workspaceId),
+    );
     if (ref.mounted) {
       state = state.copyWith(agents: agents);
     }
@@ -797,7 +836,9 @@ class StudioController extends Notifier<StudioState> {
 
   Future<void> deleteAgent(String agentId) async {
     await _repo.deleteAgent(agentId);
-    final agents = await _repo.listByWorkspace(workspaceId);
+    final agents = await _syncHierarchyTypes(
+      await _repo.listByWorkspace(workspaceId),
+    );
     final rels = await _repo.listRelationships(workspaceId);
     if (!ref.mounted) return;
     final deletedWasPanel = state.agentPanel.agentId == agentId;
@@ -973,6 +1014,62 @@ class StudioController extends Notifier<StudioState> {
   }) async {
     final now = DateTime.now();
     final fromAgent = state.agents.where((a) => a.id == fromAgentId).firstOrNull;
+    final toAgent = state.agents.where((a) => a.id == toAgentId).firstOrNull;
+
+    // Enforce delegation & inbound invocation permissions at execution time.
+    final fromRes = await _repo.loadResources(fromAgentId);
+    final toRes = await _repo.loadResources(toAgentId);
+    if (!fromRes.permissions.canDelegate ||
+        !fromRes.permissions.canCommunicate) {
+      await _repo.saveExecutionLog(
+        AgentExecutionLog(
+          id: _uuid.v4(),
+          agentId: fromAgentId,
+          workspaceId: workspaceId,
+          executionType: ExecutionType.agentDelegation,
+          status: ExecutionStatus.blocked,
+          summary: 'Delegation to ${toAgent?.name ?? toAgentId} blocked',
+          startedAt: now,
+          completedAt: now,
+          durationMs: 0,
+          peerAgentId: toAgentId,
+          errorDetail:
+              'Delegation or peer communication is disabled in Permissions.',
+          eventsJson: jsonEncode([
+            'Blocked delegation from ${fromAgent?.name ?? fromAgentId} to ${toAgent?.name ?? toAgentId}',
+          ]),
+        ),
+      );
+      ref.invalidate(agentResourcesProvider(fromAgentId));
+      throw const HierarchyValidationException(
+        'Delegation blocked: enable "Delegate tasks" and "Communicate with peer agents" in Permissions.',
+      );
+    }
+    if (!toRes.permissions.allowInboundInvocation) {
+      await _repo.saveExecutionLog(
+        AgentExecutionLog(
+          id: _uuid.v4(),
+          agentId: fromAgentId,
+          workspaceId: workspaceId,
+          executionType: ExecutionType.agentDelegation,
+          status: ExecutionStatus.blocked,
+          summary: 'Target ${toAgent?.name ?? toAgentId} rejected invocation',
+          startedAt: now,
+          completedAt: now,
+          durationMs: 0,
+          peerAgentId: toAgentId,
+          errorDetail: 'Target agent has inbound invocation disabled.',
+          eventsJson: jsonEncode([
+            'Blocked: ${toAgent?.name ?? toAgentId} does not allow inbound invocation',
+          ]),
+        ),
+      );
+      ref.invalidate(agentResourcesProvider(fromAgentId));
+      throw HierarchyValidationException(
+        'Delegation blocked: ${toAgent?.name ?? 'Target agent'} does not allow inbound invocation.',
+      );
+    }
+
     final convId = resumeConversationId ?? _uuid.v4();
     if (resumeConversationId == null) {
       await _repo.saveConversation(
@@ -995,6 +1092,43 @@ class StudioController extends Notifier<StudioState> {
         createdAt: now,
       ),
     );
+    await _repo.saveExecutionLog(
+      AgentExecutionLog(
+        id: _uuid.v4(),
+        agentId: fromAgentId,
+        workspaceId: workspaceId,
+        executionType: ExecutionType.agentDelegation,
+        status: ExecutionStatus.completed,
+        summary: 'Delegated to ${toAgent?.name ?? toAgentId}: $prompt',
+        startedAt: now,
+        completedAt: DateTime.now(),
+        durationMs: DateTime.now().difference(now).inMilliseconds,
+        peerAgentId: toAgentId,
+        eventsJson: jsonEncode([
+          'Delegated task to ${toAgent?.name ?? toAgentId}',
+          'Conversation thread: $convId',
+        ]),
+      ),
+    );
+    await _repo.saveExecutionLog(
+      AgentExecutionLog(
+        id: _uuid.v4(),
+        agentId: toAgentId,
+        workspaceId: workspaceId,
+        executionType: ExecutionType.agentDelegation,
+        status: ExecutionStatus.completed,
+        summary: 'Received task from ${fromAgent?.name ?? fromAgentId}: $prompt',
+        startedAt: now,
+        completedAt: DateTime.now(),
+        durationMs: DateTime.now().difference(now).inMilliseconds,
+        peerAgentId: fromAgentId,
+        eventsJson: jsonEncode([
+          'Received delegated prompt from ${fromAgent?.name ?? fromAgentId}',
+          'Conversation thread: $convId',
+        ]),
+      ),
+    );
+    ref.invalidate(agentResourcesProvider(fromAgentId));
     ref.invalidate(agentResourcesProvider(toAgentId));
 
     // Trigger live delegation edge pulse + thinking rings on canvas.
@@ -1027,6 +1161,33 @@ class StudioController extends Notifier<StudioState> {
     });
     _pulseTimers.add(timer);
     return convId;
+  }
+
+  /// Updates an agent's live execution status (`active` while processing,
+  /// `idle` when finished, `error` if the last run failed) and keeps the
+  /// canvas thinking indicator strictly synchronized with execution.
+  void setAgentExecutionStatus(String agentId, AgentStatus status) {
+    final isRunning = status == AgentStatus.active;
+    final stillFromDelegations = <String>{
+      for (final d in state.activeDelegations) ...[
+        d.sourceAgentId,
+        d.targetAgentId,
+      ],
+    };
+    final nextThinking = {...state.thinkingAgentIds};
+    if (isRunning) {
+      nextThinking.add(agentId);
+    } else {
+      nextThinking.remove(agentId);
+      nextThinking.addAll(stillFromDelegations);
+    }
+    state = state.copyWith(
+      thinkingAgentIds: nextThinking,
+      agents: [
+        for (final a in state.agents)
+          if (a.id == agentId) a.copyWith(status: status) else a,
+      ],
+    );
   }
 
   /// Pulse a single agent as "thinking" briefly when a user sends a prompt.
