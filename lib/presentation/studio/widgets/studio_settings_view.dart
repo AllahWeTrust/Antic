@@ -13,14 +13,22 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
+import '../../../domain/workspace/deployment.dart';
+import '../../../domain/workspace/workspace.dart';
 import '../../../domain/workspace/workspace_manifest.dart';
+import 'managed_runtime_section.dart';
 
 /// Global App Settings screen:
 /// - User Profile (name, default Adam)
 /// - Appearance: Active Theme (Dark / Light) + independent Dark Mode Palette
 ///   and Light Mode Palette editors (presets + per-role color customization).
 class StudioSettingsView extends ConsumerStatefulWidget {
-  const StudioSettingsView({super.key});
+  const StudioSettingsView({super.key, this.workspace});
+
+  /// Active workspace when opened inside Agent Studio. When null (opened from
+  /// the top-level app settings screen), host-level local runtime controls are
+  /// displayed.
+  final Workspace? workspace;
 
   @override
   ConsumerState<StudioSettingsView> createState() => _StudioSettingsViewState();
@@ -191,7 +199,35 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
               ),
               const SizedBox(height: Gap.lg),
 
-              // 5. Settings & Workspace Configuration Export / Import
+              // 5. Inference Runtimes & Diagnostics (advanced infrastructure)
+              AnticPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Inference Runtimes & Diagnostics',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: Gap.xs),
+                    Text(
+                      'ANTIC manages inference runtimes automatically under the hood. Inspect status, hardware compatibility, logs, repair, or uninstall here.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: Gap.md),
+                    ManagedRuntimeSection(
+                      deployment:
+                          widget.workspace?.deployment ?? DeploymentType.local,
+                      remoteHostLabel: widget.workspace?.location ?? '',
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: Gap.lg),
+
+              // 6. Settings & Workspace Configuration Export / Import
               AnticPanel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,

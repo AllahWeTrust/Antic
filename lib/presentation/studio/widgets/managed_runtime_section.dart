@@ -8,15 +8,22 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../domain/runtime/managed_runtime.dart';
+import '../../../domain/workspace/deployment.dart';
 
-/// Clean, infrastructure-only ANTIC Managed Local Inference Runtime panel
-/// embedded inside the **Local** Models Hub card.
+/// Infrastructure-only ANTIC Managed Inference Runtime management panel
+/// placed in Host / Workspace Settings (never inside model acquisition).
 ///
-/// Focuses exclusively on runtime installation status, progress, version,
-/// hardware compatibility, update/repair/uninstall, and developer diagnostics.
-/// Contains zero hardcoded model recommendations or catalogs.
+/// Respects deployment boundaries: manages local host runtimes for Local
+/// workspaces, and clearly scopes Self-Hosted workspaces to their remote server.
 class ManagedRuntimeSection extends ConsumerStatefulWidget {
-  const ManagedRuntimeSection({super.key});
+  const ManagedRuntimeSection({
+    super.key,
+    this.deployment = DeploymentType.local,
+    this.remoteHostLabel = '',
+  });
+
+  final DeploymentType deployment;
+  final String remoteHostLabel;
 
   @override
   ConsumerState<ManagedRuntimeSection> createState() =>
@@ -65,6 +72,39 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
+    if (widget.deployment != DeploymentType.local) {
+      return Container(
+        key: const ValueKey('managed-runtime-panel'),
+        padding: const EdgeInsets.all(Gap.md),
+        decoration: BoxDecoration(
+          color: AnticColors.surfaceInput,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AnticColors.hairline),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.dns_outlined, size: 16, color: AnticColors.emerald),
+                const SizedBox(width: 6),
+                const Text(
+                  'Self-Hosted Server Inference Runtimes',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Inference runtimes for this workspace execute on the workspace host '
+              '${widget.remoteHostLabel.isNotEmpty ? "(${widget.remoteHostLabel})" : "server"}, '
+              'not on this local client machine.',
+              style: TextStyle(fontSize: 11.5, color: AnticColors.textSecondary),
+            ),
+          ],
+        ),
+      );
+    }
     final asyncState = ref.watch(managedRuntimeStateProvider);
     final rt = asyncState.asData?.value ??
         ref.read(managedRuntimeManagerProvider).state;

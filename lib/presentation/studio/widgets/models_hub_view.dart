@@ -17,7 +17,6 @@ import '../../../domain/model/model_types.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import 'inference_engine_config_panel.dart';
-import 'managed_runtime_section.dart';
 import 'model_playground_view.dart';
 import 'universal_connector_view.dart';
 
@@ -116,7 +115,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   String _hfPipelineTag = '';
   String _hfLibrary = '';
   String _hfSort = 'downloads';
-  String _registryModalityFilter = 'all'; // all, text, image, audio, video
   List<RemoteRepoSummary> _hfRepos = const [];
   List<RemoteModelArtifact> _hfFiles = const [];
   final Set<String> _hfSelectedPaths = {};
@@ -541,17 +539,14 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         ];
                       }(),
                     ],
-                    if (widget.activeTab == _ModelsSectionTab.local) ...[
-                      const SizedBox(height: Gap.md),
-                      const ManagedRuntimeSection(),
-                    ],
                   ],
                 ),
               ),
 
-              // 2. Registered Workspace Models
+              // 2. Registered Workspace Models (all modalities in one scrollable list)
               const SizedBox(height: Gap.lg),
               AnticPanel(
+                key: const ValueKey('workspace-model-registry-card'),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -571,37 +566,10 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         ),
                       ],
                     ),
-                    if (widget.hub.models.isNotEmpty) ...[
-                      const SizedBox(height: Gap.sm),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final (key, label) in const [
-                            ('all', 'All'),
-                            ('text', 'Text'),
-                            ('image', 'Image'),
-                            ('audio', 'Audio'),
-                            ('video', 'Video'),
-                          ])
-                            ChoiceChip(
-                              key: ValueKey('registry-filter-$key'),
-                              label: Text(
-                                label,
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                              selected: _registryModalityFilter == key,
-                              onSelected: (_) => setState(
-                                () => _registryModalityFilter = key,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
                     const SizedBox(height: Gap.md),
                     if (widget.hub.models.isEmpty)
                       Text(
-                        'No models registered in this workspace yet. Download a local model above or connect a provider under Providers.',
+                        'No models registered in this workspace yet. Download a local model above or connect a provider under Cloud.',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: AnticColors.textMuted,
@@ -610,32 +578,8 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     else
                       Builder(
                         builder: (context) {
-                          final filteredModels = widget.hub.models.where((m) {
-                            if (_registryModalityFilter == 'all') return true;
-                            final cap = ModelCapabilityClassifier.classify(
-                              repoOrIdentifier: m.sourceRepo.isNotEmpty
-                                  ? m.sourceRepo
-                                  : m.modelIdentifier,
-                              architecture: m.architecture,
-                            );
-                            return switch (_registryModalityFilter) {
-                              'image' => cap.outputs.contains(
-                                  ModelOutputModality.image,
-                                ),
-                              'video' => cap.outputs.contains(
-                                  ModelOutputModality.video,
-                                ),
-                              'audio' => cap.outputs.contains(
-                                    ModelOutputModality.audio,
-                                  ) ||
-                                  cap.inputs.contains(ModelInputModality.audio),
-                              _ => cap.outputs.contains(
-                                  ModelOutputModality.text,
-                                ),
-                            };
-                          }).toList(growable: false);
                           final groups = CanonicalModelResolver
-                              .groupByCanonicalIdentity(filteredModels);
+                              .groupByCanonicalIdentity(widget.hub.models);
                           return ConstrainedBox(
                             constraints: const BoxConstraints(maxHeight: 400),
                             child: ListView.builder(
@@ -1168,6 +1112,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                               architecture: _hfMeta?.architecture ?? '',
                               parameterCount: _hfMeta?.parameterCount ?? '',
                               license: _hfMeta?.license ?? '',
+                              pipelineTag: _hfMeta?.pipelineTag ?? '',
+                              pipelineClassName:
+                                  _hfMeta?.pipelineClassName ?? '',
                               metadataVerified: _hfMeta?.verified ?? false,
                               authToken: _hfTokenCtrl.text.trim(),
                             );
@@ -1242,6 +1189,8 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                           architecture: _hfMeta?.architecture ?? '',
                           parameterCount: _hfMeta?.parameterCount ?? '',
                           license: _hfMeta?.license ?? '',
+                          pipelineTag: _hfMeta?.pipelineTag ?? '',
+                          pipelineClassName: _hfMeta?.pipelineClassName ?? '',
                           metadataVerified: _hfMeta?.verified ?? false,
                           authToken: _hfTokenCtrl.text.trim(),
                         ),

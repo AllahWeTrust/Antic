@@ -742,8 +742,13 @@ class PlaygroundToolExecutor {
     final exe = Platform.isWindows ? 'powershell.exe' : '/bin/sh';
     final List<String> args;
     if (Platform.isWindows) {
+      // Normalize bash-style `&&` chaining to `;` for Windows PowerShell 5.1
+      // so smaller local models don't hit ParserError on `cd X && dir`.
+      final normalizedCmd = command.replaceAll(RegExp(r'\s+&&\s+'), '; ');
       final fullScript =
-          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$command';
+          "\$ProgressPreference = 'SilentlyContinue'\n"
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n'
+          '$normalizedCmd';
       final units = fullScript.codeUnits;
       final bytes = <int>[];
       for (final u in units) {
@@ -755,6 +760,8 @@ class PlaygroundToolExecutor {
         '-NonInteractive',
         '-InputFormat',
         'None',
+        '-OutputFormat',
+        'Text',
         '-WindowStyle',
         'Hidden',
         '-EncodedCommand',
@@ -1053,6 +1060,49 @@ class PlaygroundAgenticRunner {
           );
         }
       }
+    }
+
+    // If the model exhausted maxIterations calling tools without producing a
+    // final text answer, run one final no-tools turn so it summarizes results
+    // for the user instead of falling back to "Completed N tool operation(s)."
+    if (finalText.trim().isEmpty &&
+        timeline.isNotEmpty &&
+        cancelToken?.isCancelled != true) {
+      try {
+        final summaryMessages = [
+          ...workingMessages,
+          AnticInteractionMessage.human(
+            'Provide a concise final response to the user summarizing the tool results above.',
+          ),
+        ];
+        final summaryReq = AnticInteractionRequest(
+          modelIdentifier: baseRequest.modelIdentifier,
+          systemInstructions: sysInstructions,
+          messages: summaryMessages,
+          tools: const [],
+          reasoning: baseRequest.reasoning,
+          temperature: baseRequest.temperature,
+          topP: baseRequest.topP,
+          maxTokens: baseRequest.maxTokens,
+          stream: baseRequest.stream,
+        );
+        final summaryBuf = StringBuffer();
+        final summaryRes = await gateway.executeInteraction(
+          provider: provider,
+          request: summaryReq,
+          cancelToken: cancelToken,
+          onStreamEvent: (ev) {
+            if (ev.type == AnticStreamEventType.textDelta && ev.text.isNotEmpty) {
+              summaryBuf.write(ev.text);
+              final split = _splitLiveThink(summaryBuf.toString());
+              onTextDelta(split.body);
+            }
+          },
+        );
+        finalText = summaryRes.text.isNotEmpty
+            ? summaryRes.text
+            : summaryBuf.toString().trim();
+      } catch (_) {}
     }
 
     return PlaygroundAgenticRunResult(

@@ -121,19 +121,65 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
       ],
     );
 
+    final selectBtn =
+        (!_selectionMode &&
+            state.items.isNotEmpty &&
+            widget.onBulkDelete != null)
+        ? TextButton.icon(
+            key: const ValueKey('workspace-bulk-select-btn'),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AnticRadii.pill),
+                side: BorderSide(color: AnticColors.hairline),
+              ),
+            ),
+            onPressed: () => setState(() {
+              _selectionMode = true;
+              _selectedIds.clear();
+            }),
+            icon: Icon(
+              Icons.checklist_rounded,
+              size: 14,
+              color: AnticColors.textSecondary,
+            ),
+            label: Text(
+              'Select',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: AnticColors.textSecondary,
+              ),
+            ),
+          )
+        : null;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (widget.compact) ...[
           search,
           const SizedBox(height: Gap.sm),
-          filters,
+          Row(
+            children: [
+              Expanded(child: filters),
+              if (selectBtn != null) ...[
+                const SizedBox(width: Gap.sm),
+                selectBtn,
+              ],
+            ],
+          ),
         ] else
           Row(
             children: [
               Expanded(child: search),
-              const SizedBox(width: Gap.lg),
+              const SizedBox(width: Gap.md),
               filters,
+              if (selectBtn != null) ...[
+                const SizedBox(width: Gap.sm),
+                selectBtn,
+              ],
             ],
           ),
         SizedBox(height: widget.compact ? Gap.md : Gap.lg),
@@ -173,41 +219,7 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
                   },
           )
         else
-          Row(
-            children: [
-              Expanded(
-                child: _Footer(state: state, onRetry: controller.loadMore),
-              ),
-              if (state.items.isNotEmpty && widget.onBulkDelete != null)
-                TextButton.icon(
-                  key: const ValueKey('workspace-bulk-select-btn'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    minimumSize: const Size(0, 28),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () => setState(() {
-                    _selectionMode = true;
-                    _selectedIds.clear();
-                  }),
-                  icon: Icon(
-                    Icons.checklist_rounded,
-                    size: 14,
-                    color: AnticColors.textSecondary,
-                  ),
-                  label: Text(
-                    'Select',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: AnticColors.textSecondary,
-                    ),
-                  ),
-                ),
-            ],
-          ),
+          _Footer(state: state, onRetry: controller.loadMore),
       ],
     );
   }

@@ -941,6 +941,8 @@ class ModelHubController extends Notifier<ModelHubState> {
     String architecture = '',
     String parameterCount = '',
     String license = '',
+    String pipelineTag = '',
+    String pipelineClassName = '',
     bool metadataVerified = false,
     String? authToken,
   }) async {
@@ -1054,6 +1056,8 @@ class ModelHubController extends Notifier<ModelHubState> {
         final modelId = existing?.id ?? _uuid.v4();
         final capProfile = ModelCapabilityClassifier.classify(
           repoOrIdentifier: repoId.isNotEmpty ? repoId : modelName,
+          pipelineTag: pipelineTag,
+          pipelineClassName: pipelineClassName,
           architecture: architecture,
           filePaths: [variant.isNotEmpty ? variant : modelName],
         );
@@ -1249,8 +1253,11 @@ class ModelHubController extends Notifier<ModelHubState> {
     final cleanRepo = repoId.trim();
     if (cleanRepo.isEmpty || files.isEmpty) return null;
 
+    final resolvedTargetDir = targetDirectory.trim().isNotEmpty
+        ? targetDirectory.trim()
+        : await _acq.defaultModelsDirectory(workspace);
     final safeDirName = cleanRepo.replaceAll(RegExp(r'[^a-zA-Z0-9._\-]'), '__');
-    final repoDir = p.join(targetDirectory, safeDirName);
+    final repoDir = p.join(resolvedTargetDir, safeDirName);
     final displayName = cleanRepo.contains('/') ? cleanRepo.split('/').last : cleanRepo;
     final totalBytes = files.fold<int>(0, (acc, f) => acc + f.sizeBytes);
 
@@ -2070,6 +2077,7 @@ class ModelHubController extends Notifier<ModelHubState> {
             : 'Host OS: Linux (Shell: /bin/sh).';
         final agenticFormatPrompt =
             'You are running inside ANTIC Agentic Mode with REAL local tool execution (terminal, workspace filesystem, conversation recall). '
+            'Even if earlier turns in this conversation were answered in Raw Mode without tools, tools ARE NOW ACTIVE for this turn—use them immediately when asked. '
             'Never claim you are a cloud-only model without terminal or file access. '
             '$osContext '
             'Workspace root: $rootPath. '

@@ -747,6 +747,14 @@ class ManagedRuntimeManager {
     _appendLog('Starting ANTIC Diffusers worker on ${_state.endpointUrl}…');
 
     try {
+      // Refresh the worker script from the bundled template so existing
+      // installations receive worker fixes without reinstalling PyTorch.
+      if (_state.workerScriptPath.isNotEmpty) {
+        final scriptFile = File(_state.workerScriptPath);
+        if (await scriptFile.parent.exists()) {
+          await scriptFile.writeAsString(kAnticDiffusersWorkerScript);
+        }
+      }
       final proc = await _env.spawnWorker(
         pythonExecutable: _state.pythonExecutable,
         workerScriptPath: _state.workerScriptPath,

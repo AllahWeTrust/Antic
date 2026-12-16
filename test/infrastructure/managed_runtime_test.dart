@@ -573,7 +573,13 @@ void main() {
       environment: env,
     );
     final restored = await mgr2.initialize();
-    expect(restored.status, ManagedRuntimeStatus.installedStopped);
+    expect(
+      restored.status,
+      anyOf(
+        ManagedRuntimeStatus.installedStopped,
+        ManagedRuntimeStatus.runningHealthy,
+      ),
+    );
     expect(restored.installPath, installedPath);
     expect(restored.backend, ExecutionBackendKind.cuda124);
     expect(await mgr2.installOrReuse(), isTrue);

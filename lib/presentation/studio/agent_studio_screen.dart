@@ -610,7 +610,7 @@ class _StudioBodyState extends State<_StudioBody> {
       );
     }
     if (studio.activeSection == StudioSection.settings) {
-      return const StudioSettingsView();
+      return StudioSettingsView(workspace: workspace);
     }
     if (studio.isLoading) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));

@@ -169,8 +169,12 @@ def _run_generation_job(job_id: str, req: dict):
 
 class AnticWorkerHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        sys.stdout.write("[antic-worker] " + (format % args) + "\n")
-        sys.stdout.flush()
+        try:
+            if sys.stdout is not None:
+                sys.stdout.write("[antic-worker] " + (format % args) + "\n")
+                sys.stdout.flush()
+        except Exception:
+            pass
 
     def _send_json(self, code: int, payload: dict):
         raw = json.dumps(payload).encode("utf-8")
@@ -294,8 +298,12 @@ def main():
     parser.add_argument("--port", type=int, default=18420)
     args = parser.parse_args()
     SERVER_REF = ThreadingHTTPServer((args.host, args.port), AnticWorkerHandler)
-    sys.stdout.write(f"[antic-worker] Listening on http://{args.host}:{args.port}\n")
-    sys.stdout.flush()
+    try:
+        if sys.stdout is not None:
+            sys.stdout.write(f"[antic-worker] Listening on http://{args.host}:{args.port}\n")
+            sys.stdout.flush()
+    except Exception:
+        pass
     try:
         SERVER_REF.serve_forever()
     finally:

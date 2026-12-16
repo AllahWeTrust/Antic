@@ -8,6 +8,7 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/workspace.dart';
+import 'managed_runtime_section.dart';
 import 'voice_speech_settings_view.dart';
 
 /// Workspace-level management dashboard:
@@ -105,6 +106,11 @@ class WorkspaceSectionView extends ConsumerWidget {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: Gap.lg),
+              ManagedRuntimeSection(
+                deployment: workspace.deployment,
+                remoteHostLabel: workspace.location,
               ),
               const SizedBox(height: Gap.lg),
               VoiceSpeechSettingsView(workspaceId: workspace.id),
