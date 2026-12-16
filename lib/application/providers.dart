@@ -1,10 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/agent/agent_repository.dart';
+import '../domain/media/media_generation.dart';
 import '../domain/model/model_entities.dart';
 import '../domain/model/model_repository.dart';
 import '../domain/platform/native_file_picker.dart';
 import '../domain/platform/tts_service.dart';
+import '../domain/runtime/managed_runtime.dart';
 import '../domain/speech/speech_entities.dart';
 import '../domain/speech/speech_repository.dart';
 import '../domain/workspace/local_workspace_storage.dart';
@@ -12,13 +14,18 @@ import '../domain/workspace/remote_workspace_gateway.dart';
 import '../domain/workspace/ssh_workspace_provisioner.dart';
 import '../domain/workspace/workspace_repository.dart';
 import '../infrastructure/agent/mcp_client_service.dart';
+import '../infrastructure/media/comfyui_adapter.dart';
+import '../infrastructure/media/managed_diffusers_adapter.dart';
 import '../infrastructure/model/model_acquisition_service.dart';
 import '../infrastructure/model/model_provider_gateway.dart';
 import '../infrastructure/network/http_client.dart';
 import '../infrastructure/platform/file_selector_adapter.dart';
 import '../infrastructure/platform/platform_tts_service.dart';
+import '../infrastructure/playground/conversation_retrieval_service.dart';
+import '../infrastructure/runtime/managed_runtime_manager.dart';
 import '../infrastructure/speech/audio_io_services.dart';
 import '../infrastructure/speech/speech_gateway.dart';
+import 'app_prefs_provider.dart';
 import 'workspace/workspace_service.dart';
 
 /// Ports bound by the composition root (`lib/app/bootstrap.dart`).
@@ -67,6 +74,49 @@ final mcpClientServiceProvider = Provider<McpClientService>(
   (_) => McpClientService(createHttpClient()),
 );
 
+final comfyUiMediaAdapterProvider = Provider<ComfyUiMediaAdapter>(
+  (_) => ComfyUiMediaAdapter(createHttpClient()),
+);
+
+/// Shared installation-level ANTIC Managed Local Inference Runtime Manager
+/// (PyTorch + Hugging Face Diffusers). Shared across all workspaces on this host.
+final managedRuntimeManagerProvider = Provider<ManagedRuntimeManager>((ref) {
+  final manager = ManagedRuntimeManager(
+    dio: createHttpClient(),
+    prefsStore: ref.read(appPrefsStoreProvider),
+  );
+  ref.onDispose(() {
+    manager.dispose();
+  });
+  return manager;
+});
+
+final managedRuntimeStateProvider = StreamProvider<ManagedRuntimeState>((ref) {
+  final mgr = ref.watch(managedRuntimeManagerProvider);
+  Future.microtask(() {
+    if (mgr.state.hardwareProfile == null) {
+      mgr.initialize();
+    }
+  });
+  return () async* {
+    yield mgr.state;
+    yield* mgr.stream;
+  }();
+});
+
+final managedDiffusersMediaAdapterProvider =
+    Provider<ManagedDiffusersMediaAdapter>(
+      (ref) => ManagedDiffusersMediaAdapter(
+        createHttpClient(),
+        ref.watch(managedRuntimeManagerProvider),
+      ),
+    );
+
+final conversationRetrievalServiceProvider =
+    Provider<ConversationRetrievalService>(
+      (ref) => ConversationRetrievalService(ref.watch(modelRepositoryProvider)),
+    );
+
 /// Reusable platform TTS service decoupled from LLM text-generation providers.
 final ttsServiceProvider = Provider<TtsService>((ref) {
   final svc = PlatformTtsService();
@@ -102,6 +152,7 @@ class _InMemoryModelRepository implements ModelRepository {
   final Map<String, WorkspaceModel> _models = {};
   final Map<String, ModelPlaygroundConversation> _convs = {};
   final Map<String, List<ModelPlaygroundMessage>> _msgs = {};
+  final Map<String, GeneratedMediaItem> _media = {};
 
   @override
   Future<List<ProviderConnection>> listProviders(String workspaceId) async =>
@@ -131,6 +182,49 @@ class _InMemoryModelRepository implements ModelRepository {
   Future<void> deleteModel(String modelId) async => _models.remove(modelId);
 
   @override
+  Future<WorkspaceModel?> findReusableModelOnHost({
+    required List<String> hostWorkspaceIds,
+    String checksumSha256 = '',
+    String sourceRepo = '',
+    String variant = '',
+    String modelIdentifier = '',
+  }) async {
+    final allowed = hostWorkspaceIds.toSet();
+    final sha = checksumSha256.trim().toLowerCase();
+    final repo = sourceRepo.trim().toLowerCase();
+    final v = variant.trim().toLowerCase();
+    final mid = modelIdentifier.trim().toLowerCase();
+    for (final m in _models.values) {
+      if (!allowed.contains(m.workspaceId) || m.localPath.trim().isEmpty) {
+        continue;
+      }
+      if (sha.isNotEmpty && m.checksumSha256.trim().toLowerCase() == sha) {
+        return m;
+      }
+      if (repo.isNotEmpty &&
+          m.sourceRepo.trim().toLowerCase() == repo &&
+          ((v.isNotEmpty && m.variant.trim().toLowerCase() == v) ||
+              (mid.isNotEmpty &&
+                  m.modelIdentifier.trim().toLowerCase() == mid))) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<int> countReferencesToLocalPath(
+    String localPath, {
+    String? excludeModelId,
+  }) async {
+    final target = localPath.trim();
+    if (target.isEmpty) return 0;
+    return _models.values
+        .where((m) => m.id != excludeModelId && m.localPath.trim() == target)
+        .length;
+  }
+
+  @override
   Future<List<ModelPlaygroundConversation>> listPlaygroundConversations(
     String workspaceId,
   ) async => _convs.values
@@ -157,6 +251,21 @@ class _InMemoryModelRepository implements ModelRepository {
   Future<void> addPlaygroundMessage(ModelPlaygroundMessage message) async {
     (_msgs[message.conversationId] ??= []).add(message);
   }
+
+  @override
+  Future<List<GeneratedMediaItem>> listGeneratedMedia(
+    String workspaceId,
+  ) async => _media.values
+      .where((m) => m.workspaceId == workspaceId)
+      .toList(growable: false);
+
+  @override
+  Future<void> saveGeneratedMedia(GeneratedMediaItem item) async =>
+      _media[item.id] = item;
+
+  @override
+  Future<void> deleteGeneratedMedia(String mediaId) async =>
+      _media.remove(mediaId);
 }
 
 class _InMemorySpeechRepository implements SpeechRepository {

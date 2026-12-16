@@ -82,14 +82,34 @@ enum MediaGenerationTask {
       );
 }
 
+/// Dedicated local/self-hosted media generation backends.
+enum MediaGenerationBackendKind {
+  anticManagedDiffusers(
+    'antic_managed_diffusers',
+    'ANTIC Managed Runtime (PyTorch + Diffusers)',
+  ),
+  comfyUi('comfyui', 'ComfyUI (Optional External Server)');
+
+  const MediaGenerationBackendKind(this.wireName, this.label);
+  final String wireName;
+  final String label;
+
+  static MediaGenerationBackendKind fromWire(String? v) =>
+      MediaGenerationBackendKind.values.firstWhere(
+        (e) => e.wireName == v,
+        orElse: () => MediaGenerationBackendKind.anticManagedDiffusers,
+      );
+}
+
 /// Unified media generation request executed via a dedicated media backend
-/// adapter (e.g. ComfyUI workflow API).
+/// adapter (ANTIC Managed Diffusers Runtime or optional ComfyUI workflow API).
 class MediaGenerationRequest {
   const MediaGenerationRequest({
     required this.task,
     required this.endpointUrl,
     required this.checkpointName,
     required this.prompt,
+    this.backend = MediaGenerationBackendKind.anticManagedDiffusers,
     this.negativePrompt = '',
     this.inputImagePath,
     this.width = 512,
@@ -97,12 +117,16 @@ class MediaGenerationRequest {
     this.steps = 20,
     this.cfgScale = 7.0,
     this.seed,
+    this.batchSize = 1,
     this.denoiseStrength = 0.75,
     this.durationSeconds = 2,
     this.fps = 8,
+    this.supportsNegativePrompt = true,
+    this.cpuOffload = false,
   });
 
   final MediaGenerationTask task;
+  final MediaGenerationBackendKind backend;
   final String endpointUrl;
   final String checkpointName;
   final String prompt;
@@ -113,9 +137,12 @@ class MediaGenerationRequest {
   final int steps;
   final double cfgScale;
   final int? seed;
+  final int batchSize;
   final double denoiseStrength;
   final int durationSeconds;
   final int fps;
+  final bool supportsNegativePrompt;
+  final bool cpuOffload;
 
   int get frameCount => (durationSeconds * fps).clamp(8, 128);
 }

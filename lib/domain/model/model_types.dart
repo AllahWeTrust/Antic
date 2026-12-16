@@ -115,6 +115,13 @@ enum ProviderKind {
     requiresApiKey: false,
     isHostedApi: false,
   ),
+  anticManagedRuntime(
+    'antic_managed_runtime',
+    'ANTIC Managed Runtime',
+    'http://127.0.0.1:18420',
+    requiresApiKey: false,
+    isHostedApi: false,
+  ),
   openaiCompatible(
     'openai_compatible',
     'OpenAI-Compatible',

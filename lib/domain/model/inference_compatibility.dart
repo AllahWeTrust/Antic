@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../media/media_generation.dart';
+import '../runtime/model_compatibility_registry.dart';
 import 'model_entities.dart';
 import 'model_types.dart';
 
@@ -142,11 +144,60 @@ class InferenceCompatibilityAnalyzer {
         );
 
       case ModelFormat.safetensors:
+        final caps = ModelModalityCapability.decodeSet(model.capabilitiesJson);
+        final matchedSpec = ModelCompatibilityRegistry.findByRepoOrId(
+          model.sourceRepo.isNotEmpty ? model.sourceRepo : model.modelIdentifier,
+        );
+        final isDiffusersMedia =
+            matchedSpec != null ||
+            caps.contains(ModelModalityCapability.imageGeneration) ||
+            caps.contains(ModelModalityCapability.imageEditing);
+        if (isDiffusersMedia) {
+          return InferenceCompatibilityReport(
+            platformLabel: platform,
+            recommendedKind: ProviderKind.anticManagedRuntime,
+            recommendationReason:
+                'Diffusers Safetensors ($archLabel) runs directly inside ANTIC\'s '
+                'first-party managed PyTorch + Diffusers runtime on $platform '
+                '(no external Python or ComfyUI required).',
+            autoPreselectedBySource: false,
+            options: const [
+              InferenceEngineOption(
+                kind: ProviderKind.anticManagedRuntime,
+                compatible: true,
+                recommended: true,
+                reason:
+                    'Recommended — ANTIC-managed isolated PyTorch + Diffusers runtime with automatic hardware detection.',
+              ),
+              InferenceEngineOption(
+                kind: ProviderKind.comfyUi,
+                compatible: true,
+                recommended: false,
+                reason:
+                    'Optional external ComfyUI workflow server if you already run ComfyUI.',
+              ),
+              InferenceEngineOption(
+                kind: ProviderKind.customEndpoint,
+                compatible: true,
+                recommended: false,
+                reason:
+                    'Connect a custom HTTP inference endpoint serving these weights.',
+              ),
+              InferenceEngineOption(
+                kind: ProviderKind.ollama,
+                compatible: false,
+                recommended: false,
+                reason:
+                    'Ollama is for text/multimodal LLMs and does not execute Diffusers image/video pipelines.',
+              ),
+            ],
+          );
+        }
         return InferenceCompatibilityReport(
           platformLabel: platform,
           recommendedKind: ProviderKind.openaiCompatible,
           recommendationReason:
-              'Safetensors ($archLabel) weights require a Transformers/vLLM/TGI-class OpenAI-compatible inference server on $platform. Ollama does not execute raw Safetensors files without conversion.',
+              'Safetensors ($archLabel) weights require a Transformers/vLLM/TGI-class OpenAI-compatible inference server (or ANTIC Managed Runtime for Diffusers pipelines) on $platform. Ollama does not execute raw Safetensors files without conversion.',
           autoPreselectedBySource: false,
           options: const [
             InferenceEngineOption(
@@ -154,7 +205,14 @@ class InferenceCompatibilityAnalyzer {
               compatible: true,
               recommended: true,
               reason:
-                  'Recommended for Safetensors — connects to vLLM, Text Generation Inference (TGI), or Transformers serve.',
+                  'Recommended for LLM Safetensors — connects to vLLM, Text Generation Inference (TGI), or Transformers serve.',
+            ),
+            InferenceEngineOption(
+              kind: ProviderKind.anticManagedRuntime,
+              compatible: true,
+              recommended: false,
+              reason:
+                  'ANTIC Managed PyTorch + Diffusers runtime (for Diffusers image models with model_index.json).',
             ),
             InferenceEngineOption(
               kind: ProviderKind.customEndpoint,

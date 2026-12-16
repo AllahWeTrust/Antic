@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../playground/playground_tools.dart';
+import 'canonical_model.dart';
 import 'interaction_contract.dart';
 import 'model_types.dart';
 
@@ -500,6 +501,28 @@ class RemoteModelArtifact {
   }
 }
 
+/// Live Hugging Face Hub search filter parameters mapped directly to official
+/// `https://huggingface.co/api/models` query parameters.
+class HfSearchFilter {
+  const HfSearchFilter({
+    this.query = '',
+    this.author = '',
+    this.pipelineTag = '',
+    this.library = '',
+    this.extraTags = const [],
+    this.sort = 'downloads',
+    this.limit = 20,
+  });
+
+  final String query;
+  final String author;
+  final String pipelineTag;
+  final String library;
+  final List<String> extraTags;
+  final String sort; // downloads, likes, lastModified, trendingScore
+  final int limit;
+}
+
 class RemoteRepoSummary {
   const RemoteRepoSummary({
     required this.repoId,
@@ -507,6 +530,12 @@ class RemoteRepoSummary {
     this.downloads = 0,
     this.likes = 0,
     this.pipelineTag = '',
+    this.libraryName = '',
+    this.tags = const [],
+    this.license = '',
+    this.gated = false,
+    this.lastModified,
+    this.parameterCount = '',
   });
 
   final String repoId;
@@ -514,25 +543,55 @@ class RemoteRepoSummary {
   final int downloads;
   final int likes;
   final String pipelineTag;
+  final String libraryName;
+  final List<String> tags;
+  final String license;
+  final bool gated;
+  final DateTime? lastModified;
+  final String parameterCount;
 }
 
 class HfRepoMetadata {
   const HfRepoMetadata({
     required this.repoId,
+    this.author = '',
+    this.commitSha = '',
     this.architecture = '',
+    this.pipelineClassName = '',
+    this.libraryName = '',
     this.parameterCount = '',
     this.license = '',
     this.gated = false,
     this.pipelineTag = '',
+    this.tags = const [],
+    this.precision = '',
+    this.description = '',
+    this.modelCardExcerpt = '',
+    this.hasTokenizerConfig = false,
+    this.hasGenerationConfig = false,
+    this.hasModelIndex = false,
+    this.capabilityProfile,
     this.verified = false,
   });
 
   final String repoId;
+  final String author;
+  final String commitSha;
   final String architecture;
+  final String pipelineClassName;
+  final String libraryName;
   final String parameterCount;
   final String license;
   final bool gated;
   final String pipelineTag;
+  final List<String> tags;
+  final String precision;
+  final String description;
+  final String modelCardExcerpt;
+  final bool hasTokenizerConfig;
+  final bool hasGenerationConfig;
+  final bool hasModelIndex;
+  final ModelCapabilityProfile? capabilityProfile;
   final bool verified;
 }
 

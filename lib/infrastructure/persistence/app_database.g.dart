@@ -11045,6 +11045,18 @@ class $WorkspaceModelsTable extends WorkspaceModels
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _capabilitiesJsonMeta = const VerificationMeta(
+    'capabilitiesJson',
+  );
+  @override
+  late final GeneratedColumn<String> capabilitiesJson = GeneratedColumn<String>(
+    'capabilities_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
   static const VerificationMeta _metadataVerifiedMeta = const VerificationMeta(
     'metadataVerified',
   );
@@ -11117,6 +11129,7 @@ class $WorkspaceModelsTable extends WorkspaceModels
     validationNotes,
     inferenceStatus,
     inferenceNotes,
+    capabilitiesJson,
     metadataVerified,
     sizeBytes,
     checksumSha256,
@@ -11304,6 +11317,15 @@ class $WorkspaceModelsTable extends WorkspaceModels
         ),
       );
     }
+    if (data.containsKey('capabilities_json')) {
+      context.handle(
+        _capabilitiesJsonMeta,
+        capabilitiesJson.isAcceptableOrUnknown(
+          data['capabilities_json']!,
+          _capabilitiesJsonMeta,
+        ),
+      );
+    }
     if (data.containsKey('metadata_verified')) {
       context.handle(
         _metadataVerifiedMeta,
@@ -11429,6 +11451,10 @@ class $WorkspaceModelsTable extends WorkspaceModels
         DriftSqlType.string,
         data['${effectivePrefix}inference_notes'],
       )!,
+      capabilitiesJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}capabilities_json'],
+      )!,
       metadataVerified: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}metadata_verified'],
@@ -11477,6 +11503,7 @@ class WorkspaceModelRow extends DataClass
   final String validationNotes;
   final String inferenceStatus;
   final String inferenceNotes;
+  final String capabilitiesJson;
   final bool metadataVerified;
   final int? sizeBytes;
   final String checksumSha256;
@@ -11503,6 +11530,7 @@ class WorkspaceModelRow extends DataClass
     required this.validationNotes,
     required this.inferenceStatus,
     required this.inferenceNotes,
+    required this.capabilitiesJson,
     required this.metadataVerified,
     this.sizeBytes,
     required this.checksumSha256,
@@ -11534,6 +11562,7 @@ class WorkspaceModelRow extends DataClass
     map['validation_notes'] = Variable<String>(validationNotes);
     map['inference_status'] = Variable<String>(inferenceStatus);
     map['inference_notes'] = Variable<String>(inferenceNotes);
+    map['capabilities_json'] = Variable<String>(capabilitiesJson);
     map['metadata_verified'] = Variable<bool>(metadataVerified);
     if (!nullToAbsent || sizeBytes != null) {
       map['size_bytes'] = Variable<int>(sizeBytes);
@@ -11568,6 +11597,7 @@ class WorkspaceModelRow extends DataClass
       validationNotes: Value(validationNotes),
       inferenceStatus: Value(inferenceStatus),
       inferenceNotes: Value(inferenceNotes),
+      capabilitiesJson: Value(capabilitiesJson),
       metadataVerified: Value(metadataVerified),
       sizeBytes: sizeBytes == null && nullToAbsent
           ? const Value.absent()
@@ -11606,6 +11636,7 @@ class WorkspaceModelRow extends DataClass
       validationNotes: serializer.fromJson<String>(json['validationNotes']),
       inferenceStatus: serializer.fromJson<String>(json['inferenceStatus']),
       inferenceNotes: serializer.fromJson<String>(json['inferenceNotes']),
+      capabilitiesJson: serializer.fromJson<String>(json['capabilitiesJson']),
       metadataVerified: serializer.fromJson<bool>(json['metadataVerified']),
       sizeBytes: serializer.fromJson<int?>(json['sizeBytes']),
       checksumSha256: serializer.fromJson<String>(json['checksumSha256']),
@@ -11637,6 +11668,7 @@ class WorkspaceModelRow extends DataClass
       'validationNotes': serializer.toJson<String>(validationNotes),
       'inferenceStatus': serializer.toJson<String>(inferenceStatus),
       'inferenceNotes': serializer.toJson<String>(inferenceNotes),
+      'capabilitiesJson': serializer.toJson<String>(capabilitiesJson),
       'metadataVerified': serializer.toJson<bool>(metadataVerified),
       'sizeBytes': serializer.toJson<int?>(sizeBytes),
       'checksumSha256': serializer.toJson<String>(checksumSha256),
@@ -11666,6 +11698,7 @@ class WorkspaceModelRow extends DataClass
     String? validationNotes,
     String? inferenceStatus,
     String? inferenceNotes,
+    String? capabilitiesJson,
     bool? metadataVerified,
     Value<int?> sizeBytes = const Value.absent(),
     String? checksumSha256,
@@ -11694,6 +11727,7 @@ class WorkspaceModelRow extends DataClass
     validationNotes: validationNotes ?? this.validationNotes,
     inferenceStatus: inferenceStatus ?? this.inferenceStatus,
     inferenceNotes: inferenceNotes ?? this.inferenceNotes,
+    capabilitiesJson: capabilitiesJson ?? this.capabilitiesJson,
     metadataVerified: metadataVerified ?? this.metadataVerified,
     sizeBytes: sizeBytes.present ? sizeBytes.value : this.sizeBytes,
     checksumSha256: checksumSha256 ?? this.checksumSha256,
@@ -11746,6 +11780,9 @@ class WorkspaceModelRow extends DataClass
       inferenceNotes: data.inferenceNotes.present
           ? data.inferenceNotes.value
           : this.inferenceNotes,
+      capabilitiesJson: data.capabilitiesJson.present
+          ? data.capabilitiesJson.value
+          : this.capabilitiesJson,
       metadataVerified: data.metadataVerified.present
           ? data.metadataVerified.value
           : this.metadataVerified,
@@ -11781,6 +11818,7 @@ class WorkspaceModelRow extends DataClass
           ..write('validationNotes: $validationNotes, ')
           ..write('inferenceStatus: $inferenceStatus, ')
           ..write('inferenceNotes: $inferenceNotes, ')
+          ..write('capabilitiesJson: $capabilitiesJson, ')
           ..write('metadataVerified: $metadataVerified, ')
           ..write('sizeBytes: $sizeBytes, ')
           ..write('checksumSha256: $checksumSha256, ')
@@ -11812,6 +11850,7 @@ class WorkspaceModelRow extends DataClass
     validationNotes,
     inferenceStatus,
     inferenceNotes,
+    capabilitiesJson,
     metadataVerified,
     sizeBytes,
     checksumSha256,
@@ -11842,6 +11881,7 @@ class WorkspaceModelRow extends DataClass
           other.validationNotes == this.validationNotes &&
           other.inferenceStatus == this.inferenceStatus &&
           other.inferenceNotes == this.inferenceNotes &&
+          other.capabilitiesJson == this.capabilitiesJson &&
           other.metadataVerified == this.metadataVerified &&
           other.sizeBytes == this.sizeBytes &&
           other.checksumSha256 == this.checksumSha256 &&
@@ -11870,6 +11910,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
   final Value<String> validationNotes;
   final Value<String> inferenceStatus;
   final Value<String> inferenceNotes;
+  final Value<String> capabilitiesJson;
   final Value<bool> metadataVerified;
   final Value<int?> sizeBytes;
   final Value<String> checksumSha256;
@@ -11897,6 +11938,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     this.validationNotes = const Value.absent(),
     this.inferenceStatus = const Value.absent(),
     this.inferenceNotes = const Value.absent(),
+    this.capabilitiesJson = const Value.absent(),
     this.metadataVerified = const Value.absent(),
     this.sizeBytes = const Value.absent(),
     this.checksumSha256 = const Value.absent(),
@@ -11925,6 +11967,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     this.validationNotes = const Value.absent(),
     this.inferenceStatus = const Value.absent(),
     this.inferenceNotes = const Value.absent(),
+    this.capabilitiesJson = const Value.absent(),
     this.metadataVerified = const Value.absent(),
     this.sizeBytes = const Value.absent(),
     this.checksumSha256 = const Value.absent(),
@@ -11960,6 +12003,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     Expression<String>? validationNotes,
     Expression<String>? inferenceStatus,
     Expression<String>? inferenceNotes,
+    Expression<String>? capabilitiesJson,
     Expression<bool>? metadataVerified,
     Expression<int>? sizeBytes,
     Expression<String>? checksumSha256,
@@ -11989,6 +12033,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
       if (validationNotes != null) 'validation_notes': validationNotes,
       if (inferenceStatus != null) 'inference_status': inferenceStatus,
       if (inferenceNotes != null) 'inference_notes': inferenceNotes,
+      if (capabilitiesJson != null) 'capabilities_json': capabilitiesJson,
       if (metadataVerified != null) 'metadata_verified': metadataVerified,
       if (sizeBytes != null) 'size_bytes': sizeBytes,
       if (checksumSha256 != null) 'checksum_sha256': checksumSha256,
@@ -12019,6 +12064,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     Value<String>? validationNotes,
     Value<String>? inferenceStatus,
     Value<String>? inferenceNotes,
+    Value<String>? capabilitiesJson,
     Value<bool>? metadataVerified,
     Value<int?>? sizeBytes,
     Value<String>? checksumSha256,
@@ -12047,6 +12093,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
       validationNotes: validationNotes ?? this.validationNotes,
       inferenceStatus: inferenceStatus ?? this.inferenceStatus,
       inferenceNotes: inferenceNotes ?? this.inferenceNotes,
+      capabilitiesJson: capabilitiesJson ?? this.capabilitiesJson,
       metadataVerified: metadataVerified ?? this.metadataVerified,
       sizeBytes: sizeBytes ?? this.sizeBytes,
       checksumSha256: checksumSha256 ?? this.checksumSha256,
@@ -12123,6 +12170,9 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     if (inferenceNotes.present) {
       map['inference_notes'] = Variable<String>(inferenceNotes.value);
     }
+    if (capabilitiesJson.present) {
+      map['capabilities_json'] = Variable<String>(capabilitiesJson.value);
+    }
     if (metadataVerified.present) {
       map['metadata_verified'] = Variable<bool>(metadataVerified.value);
     }
@@ -12165,6 +12215,7 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
           ..write('validationNotes: $validationNotes, ')
           ..write('inferenceStatus: $inferenceStatus, ')
           ..write('inferenceNotes: $inferenceNotes, ')
+          ..write('capabilitiesJson: $capabilitiesJson, ')
           ..write('metadataVerified: $metadataVerified, ')
           ..write('sizeBytes: $sizeBytes, ')
           ..write('checksumSha256: $checksumSha256, ')
@@ -12279,6 +12330,16 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('raw_model'),
+  );
   static const VerificationMeta _updatedAtMeta = const VerificationMeta(
     'updatedAt',
   );
@@ -12301,6 +12362,7 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
     topP,
     maxTokens,
     reasoningEffort,
+    mode,
     updatedAt,
   ];
   @override
@@ -12386,6 +12448,12 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
         ),
       );
     }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    }
     if (data.containsKey('updated_at')) {
       context.handle(
         _updatedAtMeta,
@@ -12439,6 +12507,10 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
         DriftSqlType.string,
         data['${effectivePrefix}reasoning_effort'],
       )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
+      )!,
       updatedAt: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}updated_at'],
@@ -12463,6 +12535,7 @@ class ModelPlaygroundConvRow extends DataClass
   final double topP;
   final int maxTokens;
   final String reasoningEffort;
+  final String mode;
   final int updatedAt;
   const ModelPlaygroundConvRow({
     required this.id,
@@ -12474,6 +12547,7 @@ class ModelPlaygroundConvRow extends DataClass
     required this.topP,
     required this.maxTokens,
     required this.reasoningEffort,
+    required this.mode,
     required this.updatedAt,
   });
   @override
@@ -12488,6 +12562,7 @@ class ModelPlaygroundConvRow extends DataClass
     map['top_p'] = Variable<double>(topP);
     map['max_tokens'] = Variable<int>(maxTokens);
     map['reasoning_effort'] = Variable<String>(reasoningEffort);
+    map['mode'] = Variable<String>(mode);
     map['updated_at'] = Variable<int>(updatedAt);
     return map;
   }
@@ -12503,6 +12578,7 @@ class ModelPlaygroundConvRow extends DataClass
       topP: Value(topP),
       maxTokens: Value(maxTokens),
       reasoningEffort: Value(reasoningEffort),
+      mode: Value(mode),
       updatedAt: Value(updatedAt),
     );
   }
@@ -12522,6 +12598,7 @@ class ModelPlaygroundConvRow extends DataClass
       topP: serializer.fromJson<double>(json['topP']),
       maxTokens: serializer.fromJson<int>(json['maxTokens']),
       reasoningEffort: serializer.fromJson<String>(json['reasoningEffort']),
+      mode: serializer.fromJson<String>(json['mode']),
       updatedAt: serializer.fromJson<int>(json['updatedAt']),
     );
   }
@@ -12538,6 +12615,7 @@ class ModelPlaygroundConvRow extends DataClass
       'topP': serializer.toJson<double>(topP),
       'maxTokens': serializer.toJson<int>(maxTokens),
       'reasoningEffort': serializer.toJson<String>(reasoningEffort),
+      'mode': serializer.toJson<String>(mode),
       'updatedAt': serializer.toJson<int>(updatedAt),
     };
   }
@@ -12552,6 +12630,7 @@ class ModelPlaygroundConvRow extends DataClass
     double? topP,
     int? maxTokens,
     String? reasoningEffort,
+    String? mode,
     int? updatedAt,
   }) => ModelPlaygroundConvRow(
     id: id ?? this.id,
@@ -12563,6 +12642,7 @@ class ModelPlaygroundConvRow extends DataClass
     topP: topP ?? this.topP,
     maxTokens: maxTokens ?? this.maxTokens,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+    mode: mode ?? this.mode,
     updatedAt: updatedAt ?? this.updatedAt,
   );
   ModelPlaygroundConvRow copyWithCompanion(
@@ -12586,6 +12666,7 @@ class ModelPlaygroundConvRow extends DataClass
       reasoningEffort: data.reasoningEffort.present
           ? data.reasoningEffort.value
           : this.reasoningEffort,
+      mode: data.mode.present ? data.mode.value : this.mode,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
   }
@@ -12602,6 +12683,7 @@ class ModelPlaygroundConvRow extends DataClass
           ..write('topP: $topP, ')
           ..write('maxTokens: $maxTokens, ')
           ..write('reasoningEffort: $reasoningEffort, ')
+          ..write('mode: $mode, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
         .toString();
@@ -12618,6 +12700,7 @@ class ModelPlaygroundConvRow extends DataClass
     topP,
     maxTokens,
     reasoningEffort,
+    mode,
     updatedAt,
   );
   @override
@@ -12633,6 +12716,7 @@ class ModelPlaygroundConvRow extends DataClass
           other.topP == this.topP &&
           other.maxTokens == this.maxTokens &&
           other.reasoningEffort == this.reasoningEffort &&
+          other.mode == this.mode &&
           other.updatedAt == this.updatedAt);
 }
 
@@ -12647,6 +12731,7 @@ class ModelPlaygroundConversationsCompanion
   final Value<double> topP;
   final Value<int> maxTokens;
   final Value<String> reasoningEffort;
+  final Value<String> mode;
   final Value<int> updatedAt;
   final Value<int> rowid;
   const ModelPlaygroundConversationsCompanion({
@@ -12659,6 +12744,7 @@ class ModelPlaygroundConversationsCompanion
     this.topP = const Value.absent(),
     this.maxTokens = const Value.absent(),
     this.reasoningEffort = const Value.absent(),
+    this.mode = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -12672,6 +12758,7 @@ class ModelPlaygroundConversationsCompanion
     this.topP = const Value.absent(),
     this.maxTokens = const Value.absent(),
     this.reasoningEffort = const Value.absent(),
+    this.mode = const Value.absent(),
     required int updatedAt,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
@@ -12689,6 +12776,7 @@ class ModelPlaygroundConversationsCompanion
     Expression<double>? topP,
     Expression<int>? maxTokens,
     Expression<String>? reasoningEffort,
+    Expression<String>? mode,
     Expression<int>? updatedAt,
     Expression<int>? rowid,
   }) {
@@ -12702,6 +12790,7 @@ class ModelPlaygroundConversationsCompanion
       if (topP != null) 'top_p': topP,
       if (maxTokens != null) 'max_tokens': maxTokens,
       if (reasoningEffort != null) 'reasoning_effort': reasoningEffort,
+      if (mode != null) 'mode': mode,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -12717,6 +12806,7 @@ class ModelPlaygroundConversationsCompanion
     Value<double>? topP,
     Value<int>? maxTokens,
     Value<String>? reasoningEffort,
+    Value<String>? mode,
     Value<int>? updatedAt,
     Value<int>? rowid,
   }) {
@@ -12730,6 +12820,7 @@ class ModelPlaygroundConversationsCompanion
       topP: topP ?? this.topP,
       maxTokens: maxTokens ?? this.maxTokens,
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+      mode: mode ?? this.mode,
       updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
     );
@@ -12765,6 +12856,9 @@ class ModelPlaygroundConversationsCompanion
     if (reasoningEffort.present) {
       map['reasoning_effort'] = Variable<String>(reasoningEffort.value);
     }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
+    }
     if (updatedAt.present) {
       map['updated_at'] = Variable<int>(updatedAt.value);
     }
@@ -12786,6 +12880,7 @@ class ModelPlaygroundConversationsCompanion
           ..write('topP: $topP, ')
           ..write('maxTokens: $maxTokens, ')
           ..write('reasoningEffort: $reasoningEffort, ')
+          ..write('mode: $mode, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -12875,6 +12970,18 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _toolEventsJsonMeta = const VerificationMeta(
+    'toolEventsJson',
+  );
+  @override
+  late final GeneratedColumn<String> toolEventsJson = GeneratedColumn<String>(
+    'tool_events_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -12895,6 +13002,7 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
     modelRef,
     attachmentsJson,
     reasoningText,
+    toolEventsJson,
     createdAt,
   ];
   @override
@@ -12965,6 +13073,15 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
         ),
       );
     }
+    if (data.containsKey('tool_events_json')) {
+      context.handle(
+        _toolEventsJsonMeta,
+        toolEventsJson.isAcceptableOrUnknown(
+          data['tool_events_json']!,
+          _toolEventsJsonMeta,
+        ),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -13010,6 +13127,10 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
         DriftSqlType.string,
         data['${effectivePrefix}reasoning_text'],
       )!,
+      toolEventsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tool_events_json'],
+      )!,
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}created_at'],
@@ -13032,6 +13153,7 @@ class ModelPlaygroundMsgRow extends DataClass
   final String modelRef;
   final String attachmentsJson;
   final String reasoningText;
+  final String toolEventsJson;
   final int createdAt;
   const ModelPlaygroundMsgRow({
     required this.id,
@@ -13041,6 +13163,7 @@ class ModelPlaygroundMsgRow extends DataClass
     required this.modelRef,
     required this.attachmentsJson,
     required this.reasoningText,
+    required this.toolEventsJson,
     required this.createdAt,
   });
   @override
@@ -13053,6 +13176,7 @@ class ModelPlaygroundMsgRow extends DataClass
     map['model_ref'] = Variable<String>(modelRef);
     map['attachments_json'] = Variable<String>(attachmentsJson);
     map['reasoning_text'] = Variable<String>(reasoningText);
+    map['tool_events_json'] = Variable<String>(toolEventsJson);
     map['created_at'] = Variable<int>(createdAt);
     return map;
   }
@@ -13066,6 +13190,7 @@ class ModelPlaygroundMsgRow extends DataClass
       modelRef: Value(modelRef),
       attachmentsJson: Value(attachmentsJson),
       reasoningText: Value(reasoningText),
+      toolEventsJson: Value(toolEventsJson),
       createdAt: Value(createdAt),
     );
   }
@@ -13083,6 +13208,7 @@ class ModelPlaygroundMsgRow extends DataClass
       modelRef: serializer.fromJson<String>(json['modelRef']),
       attachmentsJson: serializer.fromJson<String>(json['attachmentsJson']),
       reasoningText: serializer.fromJson<String>(json['reasoningText']),
+      toolEventsJson: serializer.fromJson<String>(json['toolEventsJson']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
     );
   }
@@ -13097,6 +13223,7 @@ class ModelPlaygroundMsgRow extends DataClass
       'modelRef': serializer.toJson<String>(modelRef),
       'attachmentsJson': serializer.toJson<String>(attachmentsJson),
       'reasoningText': serializer.toJson<String>(reasoningText),
+      'toolEventsJson': serializer.toJson<String>(toolEventsJson),
       'createdAt': serializer.toJson<int>(createdAt),
     };
   }
@@ -13109,6 +13236,7 @@ class ModelPlaygroundMsgRow extends DataClass
     String? modelRef,
     String? attachmentsJson,
     String? reasoningText,
+    String? toolEventsJson,
     int? createdAt,
   }) => ModelPlaygroundMsgRow(
     id: id ?? this.id,
@@ -13118,6 +13246,7 @@ class ModelPlaygroundMsgRow extends DataClass
     modelRef: modelRef ?? this.modelRef,
     attachmentsJson: attachmentsJson ?? this.attachmentsJson,
     reasoningText: reasoningText ?? this.reasoningText,
+    toolEventsJson: toolEventsJson ?? this.toolEventsJson,
     createdAt: createdAt ?? this.createdAt,
   );
   ModelPlaygroundMsgRow copyWithCompanion(
@@ -13137,6 +13266,9 @@ class ModelPlaygroundMsgRow extends DataClass
       reasoningText: data.reasoningText.present
           ? data.reasoningText.value
           : this.reasoningText,
+      toolEventsJson: data.toolEventsJson.present
+          ? data.toolEventsJson.value
+          : this.toolEventsJson,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -13151,6 +13283,7 @@ class ModelPlaygroundMsgRow extends DataClass
           ..write('modelRef: $modelRef, ')
           ..write('attachmentsJson: $attachmentsJson, ')
           ..write('reasoningText: $reasoningText, ')
+          ..write('toolEventsJson: $toolEventsJson, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -13165,6 +13298,7 @@ class ModelPlaygroundMsgRow extends DataClass
     modelRef,
     attachmentsJson,
     reasoningText,
+    toolEventsJson,
     createdAt,
   );
   @override
@@ -13178,6 +13312,7 @@ class ModelPlaygroundMsgRow extends DataClass
           other.modelRef == this.modelRef &&
           other.attachmentsJson == this.attachmentsJson &&
           other.reasoningText == this.reasoningText &&
+          other.toolEventsJson == this.toolEventsJson &&
           other.createdAt == this.createdAt);
 }
 
@@ -13190,6 +13325,7 @@ class ModelPlaygroundMessagesCompanion
   final Value<String> modelRef;
   final Value<String> attachmentsJson;
   final Value<String> reasoningText;
+  final Value<String> toolEventsJson;
   final Value<int> createdAt;
   final Value<int> rowid;
   const ModelPlaygroundMessagesCompanion({
@@ -13200,6 +13336,7 @@ class ModelPlaygroundMessagesCompanion
     this.modelRef = const Value.absent(),
     this.attachmentsJson = const Value.absent(),
     this.reasoningText = const Value.absent(),
+    this.toolEventsJson = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -13211,6 +13348,7 @@ class ModelPlaygroundMessagesCompanion
     this.modelRef = const Value.absent(),
     this.attachmentsJson = const Value.absent(),
     this.reasoningText = const Value.absent(),
+    this.toolEventsJson = const Value.absent(),
     required int createdAt,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
@@ -13226,6 +13364,7 @@ class ModelPlaygroundMessagesCompanion
     Expression<String>? modelRef,
     Expression<String>? attachmentsJson,
     Expression<String>? reasoningText,
+    Expression<String>? toolEventsJson,
     Expression<int>? createdAt,
     Expression<int>? rowid,
   }) {
@@ -13237,6 +13376,7 @@ class ModelPlaygroundMessagesCompanion
       if (modelRef != null) 'model_ref': modelRef,
       if (attachmentsJson != null) 'attachments_json': attachmentsJson,
       if (reasoningText != null) 'reasoning_text': reasoningText,
+      if (toolEventsJson != null) 'tool_events_json': toolEventsJson,
       if (createdAt != null) 'created_at': createdAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -13250,6 +13390,7 @@ class ModelPlaygroundMessagesCompanion
     Value<String>? modelRef,
     Value<String>? attachmentsJson,
     Value<String>? reasoningText,
+    Value<String>? toolEventsJson,
     Value<int>? createdAt,
     Value<int>? rowid,
   }) {
@@ -13261,6 +13402,7 @@ class ModelPlaygroundMessagesCompanion
       modelRef: modelRef ?? this.modelRef,
       attachmentsJson: attachmentsJson ?? this.attachmentsJson,
       reasoningText: reasoningText ?? this.reasoningText,
+      toolEventsJson: toolEventsJson ?? this.toolEventsJson,
       createdAt: createdAt ?? this.createdAt,
       rowid: rowid ?? this.rowid,
     );
@@ -13290,6 +13432,9 @@ class ModelPlaygroundMessagesCompanion
     if (reasoningText.present) {
       map['reasoning_text'] = Variable<String>(reasoningText.value);
     }
+    if (toolEventsJson.present) {
+      map['tool_events_json'] = Variable<String>(toolEventsJson.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<int>(createdAt.value);
     }
@@ -13309,6 +13454,7 @@ class ModelPlaygroundMessagesCompanion
           ..write('modelRef: $modelRef, ')
           ..write('attachmentsJson: $attachmentsJson, ')
           ..write('reasoningText: $reasoningText, ')
+          ..write('toolEventsJson: $toolEventsJson, ')
           ..write('createdAt: $createdAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -14832,6 +14978,855 @@ class WorkspaceSpeechSettingsTableCompanion
   }
 }
 
+class $GeneratedMediaItemsTable extends GeneratedMediaItems
+    with TableInfo<$GeneratedMediaItemsTable, GeneratedMediaRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $GeneratedMediaItemsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workspaceIdMeta = const VerificationMeta(
+    'workspaceId',
+  );
+  @override
+  late final GeneratedColumn<String> workspaceId = GeneratedColumn<String>(
+    'workspace_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modelIdMeta = const VerificationMeta(
+    'modelId',
+  );
+  @override
+  late final GeneratedColumn<String> modelId = GeneratedColumn<String>(
+    'model_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _runtimeEndpointMeta = const VerificationMeta(
+    'runtimeEndpoint',
+  );
+  @override
+  late final GeneratedColumn<String> runtimeEndpoint = GeneratedColumn<String>(
+    'runtime_endpoint',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _taskMeta = const VerificationMeta('task');
+  @override
+  late final GeneratedColumn<String> task = GeneratedColumn<String>(
+    'task',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _promptMeta = const VerificationMeta('prompt');
+  @override
+  late final GeneratedColumn<String> prompt = GeneratedColumn<String>(
+    'prompt',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _negativePromptMeta = const VerificationMeta(
+    'negativePrompt',
+  );
+  @override
+  late final GeneratedColumn<String> negativePrompt = GeneratedColumn<String>(
+    'negative_prompt',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _filePathMeta = const VerificationMeta(
+    'filePath',
+  );
+  @override
+  late final GeneratedColumn<String> filePath = GeneratedColumn<String>(
+    'file_path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _mimeTypeMeta = const VerificationMeta(
+    'mimeType',
+  );
+  @override
+  late final GeneratedColumn<String> mimeType = GeneratedColumn<String>(
+    'mime_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _widthMeta = const VerificationMeta('width');
+  @override
+  late final GeneratedColumn<int> width = GeneratedColumn<int>(
+    'width',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(512),
+  );
+  static const VerificationMeta _heightMeta = const VerificationMeta('height');
+  @override
+  late final GeneratedColumn<int> height = GeneratedColumn<int>(
+    'height',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(512),
+  );
+  static const VerificationMeta _durationSecondsMeta = const VerificationMeta(
+    'durationSeconds',
+  );
+  @override
+  late final GeneratedColumn<int> durationSeconds = GeneratedColumn<int>(
+    'duration_seconds',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _fpsMeta = const VerificationMeta('fps');
+  @override
+  late final GeneratedColumn<int> fps = GeneratedColumn<int>(
+    'fps',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _paramsJsonMeta = const VerificationMeta(
+    'paramsJson',
+  );
+  @override
+  late final GeneratedColumn<String> paramsJson = GeneratedColumn<String>(
+    'params_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<int> createdAt = GeneratedColumn<int>(
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    workspaceId,
+    modelId,
+    runtimeEndpoint,
+    task,
+    prompt,
+    negativePrompt,
+    filePath,
+    mimeType,
+    width,
+    height,
+    durationSeconds,
+    fps,
+    paramsJson,
+    createdAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'generated_media_items';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<GeneratedMediaRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('workspace_id')) {
+      context.handle(
+        _workspaceIdMeta,
+        workspaceId.isAcceptableOrUnknown(
+          data['workspace_id']!,
+          _workspaceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_workspaceIdMeta);
+    }
+    if (data.containsKey('model_id')) {
+      context.handle(
+        _modelIdMeta,
+        modelId.isAcceptableOrUnknown(data['model_id']!, _modelIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modelIdMeta);
+    }
+    if (data.containsKey('runtime_endpoint')) {
+      context.handle(
+        _runtimeEndpointMeta,
+        runtimeEndpoint.isAcceptableOrUnknown(
+          data['runtime_endpoint']!,
+          _runtimeEndpointMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_runtimeEndpointMeta);
+    }
+    if (data.containsKey('task')) {
+      context.handle(
+        _taskMeta,
+        task.isAcceptableOrUnknown(data['task']!, _taskMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_taskMeta);
+    }
+    if (data.containsKey('prompt')) {
+      context.handle(
+        _promptMeta,
+        prompt.isAcceptableOrUnknown(data['prompt']!, _promptMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_promptMeta);
+    }
+    if (data.containsKey('negative_prompt')) {
+      context.handle(
+        _negativePromptMeta,
+        negativePrompt.isAcceptableOrUnknown(
+          data['negative_prompt']!,
+          _negativePromptMeta,
+        ),
+      );
+    }
+    if (data.containsKey('file_path')) {
+      context.handle(
+        _filePathMeta,
+        filePath.isAcceptableOrUnknown(data['file_path']!, _filePathMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_filePathMeta);
+    }
+    if (data.containsKey('mime_type')) {
+      context.handle(
+        _mimeTypeMeta,
+        mimeType.isAcceptableOrUnknown(data['mime_type']!, _mimeTypeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_mimeTypeMeta);
+    }
+    if (data.containsKey('width')) {
+      context.handle(
+        _widthMeta,
+        width.isAcceptableOrUnknown(data['width']!, _widthMeta),
+      );
+    }
+    if (data.containsKey('height')) {
+      context.handle(
+        _heightMeta,
+        height.isAcceptableOrUnknown(data['height']!, _heightMeta),
+      );
+    }
+    if (data.containsKey('duration_seconds')) {
+      context.handle(
+        _durationSecondsMeta,
+        durationSeconds.isAcceptableOrUnknown(
+          data['duration_seconds']!,
+          _durationSecondsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('fps')) {
+      context.handle(
+        _fpsMeta,
+        fps.isAcceptableOrUnknown(data['fps']!, _fpsMeta),
+      );
+    }
+    if (data.containsKey('params_json')) {
+      context.handle(
+        _paramsJsonMeta,
+        paramsJson.isAcceptableOrUnknown(data['params_json']!, _paramsJsonMeta),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_createdAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  GeneratedMediaRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return GeneratedMediaRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      workspaceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}workspace_id'],
+      )!,
+      modelId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model_id'],
+      )!,
+      runtimeEndpoint: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}runtime_endpoint'],
+      )!,
+      task: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}task'],
+      )!,
+      prompt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}prompt'],
+      )!,
+      negativePrompt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}negative_prompt'],
+      )!,
+      filePath: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}file_path'],
+      )!,
+      mimeType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mime_type'],
+      )!,
+      width: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}width'],
+      )!,
+      height: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}height'],
+      )!,
+      durationSeconds: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}duration_seconds'],
+      )!,
+      fps: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}fps'],
+      )!,
+      paramsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}params_json'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}created_at'],
+      )!,
+    );
+  }
+
+  @override
+  $GeneratedMediaItemsTable createAlias(String alias) {
+    return $GeneratedMediaItemsTable(attachedDatabase, alias);
+  }
+}
+
+class GeneratedMediaRow extends DataClass
+    implements Insertable<GeneratedMediaRow> {
+  final String id;
+  final String workspaceId;
+  final String modelId;
+  final String runtimeEndpoint;
+  final String task;
+  final String prompt;
+  final String negativePrompt;
+  final String filePath;
+  final String mimeType;
+  final int width;
+  final int height;
+  final int durationSeconds;
+  final int fps;
+  final String paramsJson;
+  final int createdAt;
+  const GeneratedMediaRow({
+    required this.id,
+    required this.workspaceId,
+    required this.modelId,
+    required this.runtimeEndpoint,
+    required this.task,
+    required this.prompt,
+    required this.negativePrompt,
+    required this.filePath,
+    required this.mimeType,
+    required this.width,
+    required this.height,
+    required this.durationSeconds,
+    required this.fps,
+    required this.paramsJson,
+    required this.createdAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['workspace_id'] = Variable<String>(workspaceId);
+    map['model_id'] = Variable<String>(modelId);
+    map['runtime_endpoint'] = Variable<String>(runtimeEndpoint);
+    map['task'] = Variable<String>(task);
+    map['prompt'] = Variable<String>(prompt);
+    map['negative_prompt'] = Variable<String>(negativePrompt);
+    map['file_path'] = Variable<String>(filePath);
+    map['mime_type'] = Variable<String>(mimeType);
+    map['width'] = Variable<int>(width);
+    map['height'] = Variable<int>(height);
+    map['duration_seconds'] = Variable<int>(durationSeconds);
+    map['fps'] = Variable<int>(fps);
+    map['params_json'] = Variable<String>(paramsJson);
+    map['created_at'] = Variable<int>(createdAt);
+    return map;
+  }
+
+  GeneratedMediaItemsCompanion toCompanion(bool nullToAbsent) {
+    return GeneratedMediaItemsCompanion(
+      id: Value(id),
+      workspaceId: Value(workspaceId),
+      modelId: Value(modelId),
+      runtimeEndpoint: Value(runtimeEndpoint),
+      task: Value(task),
+      prompt: Value(prompt),
+      negativePrompt: Value(negativePrompt),
+      filePath: Value(filePath),
+      mimeType: Value(mimeType),
+      width: Value(width),
+      height: Value(height),
+      durationSeconds: Value(durationSeconds),
+      fps: Value(fps),
+      paramsJson: Value(paramsJson),
+      createdAt: Value(createdAt),
+    );
+  }
+
+  factory GeneratedMediaRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return GeneratedMediaRow(
+      id: serializer.fromJson<String>(json['id']),
+      workspaceId: serializer.fromJson<String>(json['workspaceId']),
+      modelId: serializer.fromJson<String>(json['modelId']),
+      runtimeEndpoint: serializer.fromJson<String>(json['runtimeEndpoint']),
+      task: serializer.fromJson<String>(json['task']),
+      prompt: serializer.fromJson<String>(json['prompt']),
+      negativePrompt: serializer.fromJson<String>(json['negativePrompt']),
+      filePath: serializer.fromJson<String>(json['filePath']),
+      mimeType: serializer.fromJson<String>(json['mimeType']),
+      width: serializer.fromJson<int>(json['width']),
+      height: serializer.fromJson<int>(json['height']),
+      durationSeconds: serializer.fromJson<int>(json['durationSeconds']),
+      fps: serializer.fromJson<int>(json['fps']),
+      paramsJson: serializer.fromJson<String>(json['paramsJson']),
+      createdAt: serializer.fromJson<int>(json['createdAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'workspaceId': serializer.toJson<String>(workspaceId),
+      'modelId': serializer.toJson<String>(modelId),
+      'runtimeEndpoint': serializer.toJson<String>(runtimeEndpoint),
+      'task': serializer.toJson<String>(task),
+      'prompt': serializer.toJson<String>(prompt),
+      'negativePrompt': serializer.toJson<String>(negativePrompt),
+      'filePath': serializer.toJson<String>(filePath),
+      'mimeType': serializer.toJson<String>(mimeType),
+      'width': serializer.toJson<int>(width),
+      'height': serializer.toJson<int>(height),
+      'durationSeconds': serializer.toJson<int>(durationSeconds),
+      'fps': serializer.toJson<int>(fps),
+      'paramsJson': serializer.toJson<String>(paramsJson),
+      'createdAt': serializer.toJson<int>(createdAt),
+    };
+  }
+
+  GeneratedMediaRow copyWith({
+    String? id,
+    String? workspaceId,
+    String? modelId,
+    String? runtimeEndpoint,
+    String? task,
+    String? prompt,
+    String? negativePrompt,
+    String? filePath,
+    String? mimeType,
+    int? width,
+    int? height,
+    int? durationSeconds,
+    int? fps,
+    String? paramsJson,
+    int? createdAt,
+  }) => GeneratedMediaRow(
+    id: id ?? this.id,
+    workspaceId: workspaceId ?? this.workspaceId,
+    modelId: modelId ?? this.modelId,
+    runtimeEndpoint: runtimeEndpoint ?? this.runtimeEndpoint,
+    task: task ?? this.task,
+    prompt: prompt ?? this.prompt,
+    negativePrompt: negativePrompt ?? this.negativePrompt,
+    filePath: filePath ?? this.filePath,
+    mimeType: mimeType ?? this.mimeType,
+    width: width ?? this.width,
+    height: height ?? this.height,
+    durationSeconds: durationSeconds ?? this.durationSeconds,
+    fps: fps ?? this.fps,
+    paramsJson: paramsJson ?? this.paramsJson,
+    createdAt: createdAt ?? this.createdAt,
+  );
+  GeneratedMediaRow copyWithCompanion(GeneratedMediaItemsCompanion data) {
+    return GeneratedMediaRow(
+      id: data.id.present ? data.id.value : this.id,
+      workspaceId: data.workspaceId.present
+          ? data.workspaceId.value
+          : this.workspaceId,
+      modelId: data.modelId.present ? data.modelId.value : this.modelId,
+      runtimeEndpoint: data.runtimeEndpoint.present
+          ? data.runtimeEndpoint.value
+          : this.runtimeEndpoint,
+      task: data.task.present ? data.task.value : this.task,
+      prompt: data.prompt.present ? data.prompt.value : this.prompt,
+      negativePrompt: data.negativePrompt.present
+          ? data.negativePrompt.value
+          : this.negativePrompt,
+      filePath: data.filePath.present ? data.filePath.value : this.filePath,
+      mimeType: data.mimeType.present ? data.mimeType.value : this.mimeType,
+      width: data.width.present ? data.width.value : this.width,
+      height: data.height.present ? data.height.value : this.height,
+      durationSeconds: data.durationSeconds.present
+          ? data.durationSeconds.value
+          : this.durationSeconds,
+      fps: data.fps.present ? data.fps.value : this.fps,
+      paramsJson: data.paramsJson.present
+          ? data.paramsJson.value
+          : this.paramsJson,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('GeneratedMediaRow(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('modelId: $modelId, ')
+          ..write('runtimeEndpoint: $runtimeEndpoint, ')
+          ..write('task: $task, ')
+          ..write('prompt: $prompt, ')
+          ..write('negativePrompt: $negativePrompt, ')
+          ..write('filePath: $filePath, ')
+          ..write('mimeType: $mimeType, ')
+          ..write('width: $width, ')
+          ..write('height: $height, ')
+          ..write('durationSeconds: $durationSeconds, ')
+          ..write('fps: $fps, ')
+          ..write('paramsJson: $paramsJson, ')
+          ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    workspaceId,
+    modelId,
+    runtimeEndpoint,
+    task,
+    prompt,
+    negativePrompt,
+    filePath,
+    mimeType,
+    width,
+    height,
+    durationSeconds,
+    fps,
+    paramsJson,
+    createdAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is GeneratedMediaRow &&
+          other.id == this.id &&
+          other.workspaceId == this.workspaceId &&
+          other.modelId == this.modelId &&
+          other.runtimeEndpoint == this.runtimeEndpoint &&
+          other.task == this.task &&
+          other.prompt == this.prompt &&
+          other.negativePrompt == this.negativePrompt &&
+          other.filePath == this.filePath &&
+          other.mimeType == this.mimeType &&
+          other.width == this.width &&
+          other.height == this.height &&
+          other.durationSeconds == this.durationSeconds &&
+          other.fps == this.fps &&
+          other.paramsJson == this.paramsJson &&
+          other.createdAt == this.createdAt);
+}
+
+class GeneratedMediaItemsCompanion extends UpdateCompanion<GeneratedMediaRow> {
+  final Value<String> id;
+  final Value<String> workspaceId;
+  final Value<String> modelId;
+  final Value<String> runtimeEndpoint;
+  final Value<String> task;
+  final Value<String> prompt;
+  final Value<String> negativePrompt;
+  final Value<String> filePath;
+  final Value<String> mimeType;
+  final Value<int> width;
+  final Value<int> height;
+  final Value<int> durationSeconds;
+  final Value<int> fps;
+  final Value<String> paramsJson;
+  final Value<int> createdAt;
+  final Value<int> rowid;
+  const GeneratedMediaItemsCompanion({
+    this.id = const Value.absent(),
+    this.workspaceId = const Value.absent(),
+    this.modelId = const Value.absent(),
+    this.runtimeEndpoint = const Value.absent(),
+    this.task = const Value.absent(),
+    this.prompt = const Value.absent(),
+    this.negativePrompt = const Value.absent(),
+    this.filePath = const Value.absent(),
+    this.mimeType = const Value.absent(),
+    this.width = const Value.absent(),
+    this.height = const Value.absent(),
+    this.durationSeconds = const Value.absent(),
+    this.fps = const Value.absent(),
+    this.paramsJson = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  GeneratedMediaItemsCompanion.insert({
+    required String id,
+    required String workspaceId,
+    required String modelId,
+    required String runtimeEndpoint,
+    required String task,
+    required String prompt,
+    this.negativePrompt = const Value.absent(),
+    required String filePath,
+    required String mimeType,
+    this.width = const Value.absent(),
+    this.height = const Value.absent(),
+    this.durationSeconds = const Value.absent(),
+    this.fps = const Value.absent(),
+    this.paramsJson = const Value.absent(),
+    required int createdAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       workspaceId = Value(workspaceId),
+       modelId = Value(modelId),
+       runtimeEndpoint = Value(runtimeEndpoint),
+       task = Value(task),
+       prompt = Value(prompt),
+       filePath = Value(filePath),
+       mimeType = Value(mimeType),
+       createdAt = Value(createdAt);
+  static Insertable<GeneratedMediaRow> custom({
+    Expression<String>? id,
+    Expression<String>? workspaceId,
+    Expression<String>? modelId,
+    Expression<String>? runtimeEndpoint,
+    Expression<String>? task,
+    Expression<String>? prompt,
+    Expression<String>? negativePrompt,
+    Expression<String>? filePath,
+    Expression<String>? mimeType,
+    Expression<int>? width,
+    Expression<int>? height,
+    Expression<int>? durationSeconds,
+    Expression<int>? fps,
+    Expression<String>? paramsJson,
+    Expression<int>? createdAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (workspaceId != null) 'workspace_id': workspaceId,
+      if (modelId != null) 'model_id': modelId,
+      if (runtimeEndpoint != null) 'runtime_endpoint': runtimeEndpoint,
+      if (task != null) 'task': task,
+      if (prompt != null) 'prompt': prompt,
+      if (negativePrompt != null) 'negative_prompt': negativePrompt,
+      if (filePath != null) 'file_path': filePath,
+      if (mimeType != null) 'mime_type': mimeType,
+      if (width != null) 'width': width,
+      if (height != null) 'height': height,
+      if (durationSeconds != null) 'duration_seconds': durationSeconds,
+      if (fps != null) 'fps': fps,
+      if (paramsJson != null) 'params_json': paramsJson,
+      if (createdAt != null) 'created_at': createdAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  GeneratedMediaItemsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? workspaceId,
+    Value<String>? modelId,
+    Value<String>? runtimeEndpoint,
+    Value<String>? task,
+    Value<String>? prompt,
+    Value<String>? negativePrompt,
+    Value<String>? filePath,
+    Value<String>? mimeType,
+    Value<int>? width,
+    Value<int>? height,
+    Value<int>? durationSeconds,
+    Value<int>? fps,
+    Value<String>? paramsJson,
+    Value<int>? createdAt,
+    Value<int>? rowid,
+  }) {
+    return GeneratedMediaItemsCompanion(
+      id: id ?? this.id,
+      workspaceId: workspaceId ?? this.workspaceId,
+      modelId: modelId ?? this.modelId,
+      runtimeEndpoint: runtimeEndpoint ?? this.runtimeEndpoint,
+      task: task ?? this.task,
+      prompt: prompt ?? this.prompt,
+      negativePrompt: negativePrompt ?? this.negativePrompt,
+      filePath: filePath ?? this.filePath,
+      mimeType: mimeType ?? this.mimeType,
+      width: width ?? this.width,
+      height: height ?? this.height,
+      durationSeconds: durationSeconds ?? this.durationSeconds,
+      fps: fps ?? this.fps,
+      paramsJson: paramsJson ?? this.paramsJson,
+      createdAt: createdAt ?? this.createdAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (workspaceId.present) {
+      map['workspace_id'] = Variable<String>(workspaceId.value);
+    }
+    if (modelId.present) {
+      map['model_id'] = Variable<String>(modelId.value);
+    }
+    if (runtimeEndpoint.present) {
+      map['runtime_endpoint'] = Variable<String>(runtimeEndpoint.value);
+    }
+    if (task.present) {
+      map['task'] = Variable<String>(task.value);
+    }
+    if (prompt.present) {
+      map['prompt'] = Variable<String>(prompt.value);
+    }
+    if (negativePrompt.present) {
+      map['negative_prompt'] = Variable<String>(negativePrompt.value);
+    }
+    if (filePath.present) {
+      map['file_path'] = Variable<String>(filePath.value);
+    }
+    if (mimeType.present) {
+      map['mime_type'] = Variable<String>(mimeType.value);
+    }
+    if (width.present) {
+      map['width'] = Variable<int>(width.value);
+    }
+    if (height.present) {
+      map['height'] = Variable<int>(height.value);
+    }
+    if (durationSeconds.present) {
+      map['duration_seconds'] = Variable<int>(durationSeconds.value);
+    }
+    if (fps.present) {
+      map['fps'] = Variable<int>(fps.value);
+    }
+    if (paramsJson.present) {
+      map['params_json'] = Variable<String>(paramsJson.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<int>(createdAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('GeneratedMediaItemsCompanion(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('modelId: $modelId, ')
+          ..write('runtimeEndpoint: $runtimeEndpoint, ')
+          ..write('task: $task, ')
+          ..write('prompt: $prompt, ')
+          ..write('negativePrompt: $negativePrompt, ')
+          ..write('filePath: $filePath, ')
+          ..write('mimeType: $mimeType, ')
+          ..write('width: $width, ')
+          ..write('height: $height, ')
+          ..write('durationSeconds: $durationSeconds, ')
+          ..write('fps: $fps, ')
+          ..write('paramsJson: $paramsJson, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -14871,6 +15866,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $SpeechProviderConnectionsTable(this);
   late final $WorkspaceSpeechSettingsTableTable workspaceSpeechSettingsTable =
       $WorkspaceSpeechSettingsTableTable(this);
+  late final $GeneratedMediaItemsTable generatedMediaItems =
+      $GeneratedMediaItemsTable(this);
   late final Index idxWorkspacesRecency = Index(
     'idx_workspaces_recency',
     'CREATE INDEX idx_workspaces_recency ON workspaces (last_used_at, id)',
@@ -14935,6 +15932,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'idx_speech_conn_ws',
     'CREATE INDEX idx_speech_conn_ws ON speech_provider_connections (workspace_id)',
   );
+  late final Index idxMediaWs = Index(
+    'idx_media_ws',
+    'CREATE INDEX idx_media_ws ON generated_media_items (workspace_id, created_at)',
+  );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -14962,6 +15963,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     modelPlaygroundMessages,
     speechProviderConnections,
     workspaceSpeechSettingsTable,
+    generatedMediaItems,
     idxWorkspacesRecency,
     idxAgentsWorkspace,
     idxRelWorkspace,
@@ -14978,6 +15980,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     idxPgConvWs,
     idxPgMsgConv,
     idxSpeechConnWs,
+    idxMediaWs,
   ];
 }
 
@@ -20459,6 +21462,7 @@ typedef $$WorkspaceModelsTableCreateCompanionBuilder =
       Value<String> validationNotes,
       Value<String> inferenceStatus,
       Value<String> inferenceNotes,
+      Value<String> capabilitiesJson,
       Value<bool> metadataVerified,
       Value<int?> sizeBytes,
       Value<String> checksumSha256,
@@ -20488,6 +21492,7 @@ typedef $$WorkspaceModelsTableUpdateCompanionBuilder =
       Value<String> validationNotes,
       Value<String> inferenceStatus,
       Value<String> inferenceNotes,
+      Value<String> capabilitiesJson,
       Value<bool> metadataVerified,
       Value<int?> sizeBytes,
       Value<String> checksumSha256,
@@ -20606,6 +21611,11 @@ class $$WorkspaceModelsTableFilterComposer
 
   ColumnFilters<String> get inferenceNotes => $composableBuilder(
     column: $table.inferenceNotes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get capabilitiesJson => $composableBuilder(
+    column: $table.capabilitiesJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -20744,6 +21754,11 @@ class $$WorkspaceModelsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get capabilitiesJson => $composableBuilder(
+    column: $table.capabilitiesJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get metadataVerified => $composableBuilder(
     column: $table.metadataVerified,
     builder: (column) => ColumnOrderings(column),
@@ -20861,6 +21876,11 @@ class $$WorkspaceModelsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get capabilitiesJson => $composableBuilder(
+    column: $table.capabilitiesJson,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<bool> get metadataVerified => $composableBuilder(
     column: $table.metadataVerified,
     builder: (column) => column,
@@ -20936,6 +21956,7 @@ class $$WorkspaceModelsTableTableManager
                 Value<String> validationNotes = const Value.absent(),
                 Value<String> inferenceStatus = const Value.absent(),
                 Value<String> inferenceNotes = const Value.absent(),
+                Value<String> capabilitiesJson = const Value.absent(),
                 Value<bool> metadataVerified = const Value.absent(),
                 Value<int?> sizeBytes = const Value.absent(),
                 Value<String> checksumSha256 = const Value.absent(),
@@ -20963,6 +21984,7 @@ class $$WorkspaceModelsTableTableManager
                 validationNotes: validationNotes,
                 inferenceStatus: inferenceStatus,
                 inferenceNotes: inferenceNotes,
+                capabilitiesJson: capabilitiesJson,
                 metadataVerified: metadataVerified,
                 sizeBytes: sizeBytes,
                 checksumSha256: checksumSha256,
@@ -20992,6 +22014,7 @@ class $$WorkspaceModelsTableTableManager
                 Value<String> validationNotes = const Value.absent(),
                 Value<String> inferenceStatus = const Value.absent(),
                 Value<String> inferenceNotes = const Value.absent(),
+                Value<String> capabilitiesJson = const Value.absent(),
                 Value<bool> metadataVerified = const Value.absent(),
                 Value<int?> sizeBytes = const Value.absent(),
                 Value<String> checksumSha256 = const Value.absent(),
@@ -21019,6 +22042,7 @@ class $$WorkspaceModelsTableTableManager
                 validationNotes: validationNotes,
                 inferenceStatus: inferenceStatus,
                 inferenceNotes: inferenceNotes,
+                capabilitiesJson: capabilitiesJson,
                 metadataVerified: metadataVerified,
                 sizeBytes: sizeBytes,
                 checksumSha256: checksumSha256,
@@ -21070,6 +22094,7 @@ typedef $$ModelPlaygroundConversationsTableCreateCompanionBuilder =
       Value<double> topP,
       Value<int> maxTokens,
       Value<String> reasoningEffort,
+      Value<String> mode,
       required int updatedAt,
       Value<int> rowid,
     });
@@ -21084,6 +22109,7 @@ typedef $$ModelPlaygroundConversationsTableUpdateCompanionBuilder =
       Value<double> topP,
       Value<int> maxTokens,
       Value<String> reasoningEffort,
+      Value<String> mode,
       Value<int> updatedAt,
       Value<int> rowid,
     });
@@ -21139,6 +22165,11 @@ class $$ModelPlaygroundConversationsTableFilterComposer
 
   ColumnFilters<String> get reasoningEffort => $composableBuilder(
     column: $table.reasoningEffort,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -21202,6 +22233,11 @@ class $$ModelPlaygroundConversationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get updatedAt => $composableBuilder(
     column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
@@ -21251,6 +22287,9 @@ class $$ModelPlaygroundConversationsTableAnnotationComposer
     column: $table.reasoningEffort,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
 
   GeneratedColumn<int> get updatedAt =>
       $composableBuilder(column: $table.updatedAt, builder: (column) => column);
@@ -21311,6 +22350,7 @@ class $$ModelPlaygroundConversationsTableTableManager
                 Value<double> topP = const Value.absent(),
                 Value<int> maxTokens = const Value.absent(),
                 Value<String> reasoningEffort = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<int> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundConversationsCompanion(
@@ -21323,6 +22363,7 @@ class $$ModelPlaygroundConversationsTableTableManager
                 topP: topP,
                 maxTokens: maxTokens,
                 reasoningEffort: reasoningEffort,
+                mode: mode,
                 updatedAt: updatedAt,
                 rowid: rowid,
               ),
@@ -21337,6 +22378,7 @@ class $$ModelPlaygroundConversationsTableTableManager
                 Value<double> topP = const Value.absent(),
                 Value<int> maxTokens = const Value.absent(),
                 Value<String> reasoningEffort = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 required int updatedAt,
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundConversationsCompanion.insert(
@@ -21349,6 +22391,7 @@ class $$ModelPlaygroundConversationsTableTableManager
                 topP: topP,
                 maxTokens: maxTokens,
                 reasoningEffort: reasoningEffort,
+                mode: mode,
                 updatedAt: updatedAt,
                 rowid: rowid,
               ),
@@ -21402,6 +22445,7 @@ typedef $$ModelPlaygroundMessagesTableCreateCompanionBuilder =
       Value<String> modelRef,
       Value<String> attachmentsJson,
       Value<String> reasoningText,
+      Value<String> toolEventsJson,
       required int createdAt,
       Value<int> rowid,
     });
@@ -21414,6 +22458,7 @@ typedef $$ModelPlaygroundMessagesTableUpdateCompanionBuilder =
       Value<String> modelRef,
       Value<String> attachmentsJson,
       Value<String> reasoningText,
+      Value<String> toolEventsJson,
       Value<int> createdAt,
       Value<int> rowid,
     });
@@ -21459,6 +22504,11 @@ class $$ModelPlaygroundMessagesTableFilterComposer
 
   ColumnFilters<String> get reasoningText => $composableBuilder(
     column: $table.reasoningText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get toolEventsJson => $composableBuilder(
+    column: $table.toolEventsJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -21512,6 +22562,11 @@ class $$ModelPlaygroundMessagesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get toolEventsJson => $composableBuilder(
+    column: $table.toolEventsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get createdAt => $composableBuilder(
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
@@ -21551,6 +22606,11 @@ class $$ModelPlaygroundMessagesTableAnnotationComposer
 
   GeneratedColumn<String> get reasoningText => $composableBuilder(
     column: $table.reasoningText,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get toolEventsJson => $composableBuilder(
+    column: $table.toolEventsJson,
     builder: (column) => column,
   );
 
@@ -21611,6 +22671,7 @@ class $$ModelPlaygroundMessagesTableTableManager
                 Value<String> modelRef = const Value.absent(),
                 Value<String> attachmentsJson = const Value.absent(),
                 Value<String> reasoningText = const Value.absent(),
+                Value<String> toolEventsJson = const Value.absent(),
                 Value<int> createdAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundMessagesCompanion(
@@ -21621,6 +22682,7 @@ class $$ModelPlaygroundMessagesTableTableManager
                 modelRef: modelRef,
                 attachmentsJson: attachmentsJson,
                 reasoningText: reasoningText,
+                toolEventsJson: toolEventsJson,
                 createdAt: createdAt,
                 rowid: rowid,
               ),
@@ -21633,6 +22695,7 @@ class $$ModelPlaygroundMessagesTableTableManager
                 Value<String> modelRef = const Value.absent(),
                 Value<String> attachmentsJson = const Value.absent(),
                 Value<String> reasoningText = const Value.absent(),
+                Value<String> toolEventsJson = const Value.absent(),
                 required int createdAt,
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundMessagesCompanion.insert(
@@ -21643,6 +22706,7 @@ class $$ModelPlaygroundMessagesTableTableManager
                 modelRef: modelRef,
                 attachmentsJson: attachmentsJson,
                 reasoningText: reasoningText,
+                toolEventsJson: toolEventsJson,
                 createdAt: createdAt,
                 rowid: rowid,
               ),
@@ -22445,6 +23509,433 @@ typedef $$WorkspaceSpeechSettingsTableTableProcessedTableManager =
       WorkspaceSpeechSettingsRow,
       PrefetchHooks Function()
     >;
+typedef $$GeneratedMediaItemsTableCreateCompanionBuilder =
+    GeneratedMediaItemsCompanion Function({
+      required String id,
+      required String workspaceId,
+      required String modelId,
+      required String runtimeEndpoint,
+      required String task,
+      required String prompt,
+      Value<String> negativePrompt,
+      required String filePath,
+      required String mimeType,
+      Value<int> width,
+      Value<int> height,
+      Value<int> durationSeconds,
+      Value<int> fps,
+      Value<String> paramsJson,
+      required int createdAt,
+      Value<int> rowid,
+    });
+typedef $$GeneratedMediaItemsTableUpdateCompanionBuilder =
+    GeneratedMediaItemsCompanion Function({
+      Value<String> id,
+      Value<String> workspaceId,
+      Value<String> modelId,
+      Value<String> runtimeEndpoint,
+      Value<String> task,
+      Value<String> prompt,
+      Value<String> negativePrompt,
+      Value<String> filePath,
+      Value<String> mimeType,
+      Value<int> width,
+      Value<int> height,
+      Value<int> durationSeconds,
+      Value<int> fps,
+      Value<String> paramsJson,
+      Value<int> createdAt,
+      Value<int> rowid,
+    });
+
+class $$GeneratedMediaItemsTableFilterComposer
+    extends Composer<_$AppDatabase, $GeneratedMediaItemsTable> {
+  $$GeneratedMediaItemsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get modelId => $composableBuilder(
+    column: $table.modelId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get runtimeEndpoint => $composableBuilder(
+    column: $table.runtimeEndpoint,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get task => $composableBuilder(
+    column: $table.task,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get prompt => $composableBuilder(
+    column: $table.prompt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get negativePrompt => $composableBuilder(
+    column: $table.negativePrompt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get filePath => $composableBuilder(
+    column: $table.filePath,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mimeType => $composableBuilder(
+    column: $table.mimeType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get width => $composableBuilder(
+    column: $table.width,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get height => $composableBuilder(
+    column: $table.height,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get durationSeconds => $composableBuilder(
+    column: $table.durationSeconds,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get fps => $composableBuilder(
+    column: $table.fps,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get paramsJson => $composableBuilder(
+    column: $table.paramsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$GeneratedMediaItemsTableOrderingComposer
+    extends Composer<_$AppDatabase, $GeneratedMediaItemsTable> {
+  $$GeneratedMediaItemsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get modelId => $composableBuilder(
+    column: $table.modelId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get runtimeEndpoint => $composableBuilder(
+    column: $table.runtimeEndpoint,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get task => $composableBuilder(
+    column: $table.task,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get prompt => $composableBuilder(
+    column: $table.prompt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get negativePrompt => $composableBuilder(
+    column: $table.negativePrompt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get filePath => $composableBuilder(
+    column: $table.filePath,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mimeType => $composableBuilder(
+    column: $table.mimeType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get width => $composableBuilder(
+    column: $table.width,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get height => $composableBuilder(
+    column: $table.height,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get durationSeconds => $composableBuilder(
+    column: $table.durationSeconds,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get fps => $composableBuilder(
+    column: $table.fps,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get paramsJson => $composableBuilder(
+    column: $table.paramsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$GeneratedMediaItemsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $GeneratedMediaItemsTable> {
+  $$GeneratedMediaItemsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get modelId =>
+      $composableBuilder(column: $table.modelId, builder: (column) => column);
+
+  GeneratedColumn<String> get runtimeEndpoint => $composableBuilder(
+    column: $table.runtimeEndpoint,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get task =>
+      $composableBuilder(column: $table.task, builder: (column) => column);
+
+  GeneratedColumn<String> get prompt =>
+      $composableBuilder(column: $table.prompt, builder: (column) => column);
+
+  GeneratedColumn<String> get negativePrompt => $composableBuilder(
+    column: $table.negativePrompt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get filePath =>
+      $composableBuilder(column: $table.filePath, builder: (column) => column);
+
+  GeneratedColumn<String> get mimeType =>
+      $composableBuilder(column: $table.mimeType, builder: (column) => column);
+
+  GeneratedColumn<int> get width =>
+      $composableBuilder(column: $table.width, builder: (column) => column);
+
+  GeneratedColumn<int> get height =>
+      $composableBuilder(column: $table.height, builder: (column) => column);
+
+  GeneratedColumn<int> get durationSeconds => $composableBuilder(
+    column: $table.durationSeconds,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get fps =>
+      $composableBuilder(column: $table.fps, builder: (column) => column);
+
+  GeneratedColumn<String> get paramsJson => $composableBuilder(
+    column: $table.paramsJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+}
+
+class $$GeneratedMediaItemsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $GeneratedMediaItemsTable,
+          GeneratedMediaRow,
+          $$GeneratedMediaItemsTableFilterComposer,
+          $$GeneratedMediaItemsTableOrderingComposer,
+          $$GeneratedMediaItemsTableAnnotationComposer,
+          $$GeneratedMediaItemsTableCreateCompanionBuilder,
+          $$GeneratedMediaItemsTableUpdateCompanionBuilder,
+          (
+            GeneratedMediaRow,
+            BaseReferences<
+              _$AppDatabase,
+              $GeneratedMediaItemsTable,
+              GeneratedMediaRow
+            >,
+          ),
+          GeneratedMediaRow,
+          PrefetchHooks Function()
+        > {
+  $$GeneratedMediaItemsTableTableManager(
+    _$AppDatabase db,
+    $GeneratedMediaItemsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$GeneratedMediaItemsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$GeneratedMediaItemsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$GeneratedMediaItemsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> workspaceId = const Value.absent(),
+                Value<String> modelId = const Value.absent(),
+                Value<String> runtimeEndpoint = const Value.absent(),
+                Value<String> task = const Value.absent(),
+                Value<String> prompt = const Value.absent(),
+                Value<String> negativePrompt = const Value.absent(),
+                Value<String> filePath = const Value.absent(),
+                Value<String> mimeType = const Value.absent(),
+                Value<int> width = const Value.absent(),
+                Value<int> height = const Value.absent(),
+                Value<int> durationSeconds = const Value.absent(),
+                Value<int> fps = const Value.absent(),
+                Value<String> paramsJson = const Value.absent(),
+                Value<int> createdAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => GeneratedMediaItemsCompanion(
+                id: id,
+                workspaceId: workspaceId,
+                modelId: modelId,
+                runtimeEndpoint: runtimeEndpoint,
+                task: task,
+                prompt: prompt,
+                negativePrompt: negativePrompt,
+                filePath: filePath,
+                mimeType: mimeType,
+                width: width,
+                height: height,
+                durationSeconds: durationSeconds,
+                fps: fps,
+                paramsJson: paramsJson,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String workspaceId,
+                required String modelId,
+                required String runtimeEndpoint,
+                required String task,
+                required String prompt,
+                Value<String> negativePrompt = const Value.absent(),
+                required String filePath,
+                required String mimeType,
+                Value<int> width = const Value.absent(),
+                Value<int> height = const Value.absent(),
+                Value<int> durationSeconds = const Value.absent(),
+                Value<int> fps = const Value.absent(),
+                Value<String> paramsJson = const Value.absent(),
+                required int createdAt,
+                Value<int> rowid = const Value.absent(),
+              }) => GeneratedMediaItemsCompanion.insert(
+                id: id,
+                workspaceId: workspaceId,
+                modelId: modelId,
+                runtimeEndpoint: runtimeEndpoint,
+                task: task,
+                prompt: prompt,
+                negativePrompt: negativePrompt,
+                filePath: filePath,
+                mimeType: mimeType,
+                width: width,
+                height: height,
+                durationSeconds: durationSeconds,
+                fps: fps,
+                paramsJson: paramsJson,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$GeneratedMediaItemsTable, GeneratedMediaRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $GeneratedMediaItemsTable,
+                    GeneratedMediaRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$GeneratedMediaItemsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $GeneratedMediaItemsTable,
+      GeneratedMediaRow,
+      $$GeneratedMediaItemsTableFilterComposer,
+      $$GeneratedMediaItemsTableOrderingComposer,
+      $$GeneratedMediaItemsTableAnnotationComposer,
+      $$GeneratedMediaItemsTableCreateCompanionBuilder,
+      $$GeneratedMediaItemsTableUpdateCompanionBuilder,
+      (
+        GeneratedMediaRow,
+        BaseReferences<
+          _$AppDatabase,
+          $GeneratedMediaItemsTable,
+          GeneratedMediaRow
+        >,
+      ),
+      GeneratedMediaRow,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -22507,4 +23998,6 @@ class $AppDatabaseManager {
         _db,
         _db.workspaceSpeechSettingsTable,
       );
+  $$GeneratedMediaItemsTableTableManager get generatedMediaItems =>
+      $$GeneratedMediaItemsTableTableManager(_db, _db.generatedMediaItems);
 }

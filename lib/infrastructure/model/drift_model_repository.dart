@@ -96,6 +96,53 @@ class DriftModelRepository implements ModelRepository {
       (_db.delete(_db.workspaceModels)..where((t) => t.id.equals(modelId))).go();
 
   @override
+  Future<WorkspaceModel?> findReusableModelOnHost({
+    required List<String> hostWorkspaceIds,
+    String checksumSha256 = '',
+    String sourceRepo = '',
+    String variant = '',
+    String modelIdentifier = '',
+  }) async {
+    if (hostWorkspaceIds.isEmpty) return null;
+    final rows =
+        await (_db.select(_db.workspaceModels)
+              ..where((t) => t.workspaceId.isIn(hostWorkspaceIds)))
+            .get();
+    final sha = checksumSha256.trim().toLowerCase();
+    final repo = sourceRepo.trim().toLowerCase();
+    final v = variant.trim().toLowerCase();
+    final mid = modelIdentifier.trim().toLowerCase();
+
+    for (final r in rows) {
+      if (r.localPath.trim().isEmpty) continue;
+      if (sha.isNotEmpty && r.checksumSha256.trim().toLowerCase() == sha) {
+        return _mapModel(r);
+      }
+      if (repo.isNotEmpty &&
+          r.sourceRepo.trim().toLowerCase() == repo &&
+          ((v.isNotEmpty && r.variant.trim().toLowerCase() == v) ||
+              (mid.isNotEmpty &&
+                  r.modelIdentifier.trim().toLowerCase() == mid))) {
+        return _mapModel(r);
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<int> countReferencesToLocalPath(
+    String localPath, {
+    String? excludeModelId,
+  }) async {
+    final target = localPath.trim();
+    if (target.isEmpty) return 0;
+    final query = _db.select(_db.workspaceModels)
+      ..where((t) => t.localPath.equals(target));
+    final rows = await query.get();
+    return rows.where((r) => r.id != excludeModelId).length;
+  }
+
+  @override
   Future<List<ModelPlaygroundConversation>> listPlaygroundConversations(
     String workspaceId,
   ) async {

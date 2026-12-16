@@ -7,19 +7,26 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../domain/media/media_generation.dart';
 import '../../domain/model/inference_compatibility.dart';
 import '../../domain/model/interaction_contract.dart';
+import '../../domain/model/model_blob_store.dart';
 import '../../domain/model/model_capabilities.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/model/universal_connector.dart';
 import '../../domain/platform/native_file_picker.dart';
+import '../../domain/playground/playground_tools.dart';
+import '../../domain/runtime/managed_runtime.dart';
+import '../../domain/runtime/model_compatibility_registry.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
+import '../../infrastructure/media/comfyui_adapter.dart';
 import '../../infrastructure/model/attachment_processor.dart';
 import '../../infrastructure/model/model_acquisition_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
+import '../../infrastructure/playground/playground_tool_executor.dart';
 import '../providers.dart';
 
 class ModelHubState {
@@ -31,10 +38,19 @@ class ModelHubState {
     this.playgroundConversations = const [],
     this.activePlaygroundConvId,
     this.activePlaygroundMessages = const [],
-    this.streamingPlaygroundText = '',
-    this.isSendingPlayground = false,
+    this.sendingPlaygroundConvIds = const {},
+    this.unreadPlaygroundConvIds = const {},
+    this.streamingTextByConv = const {},
+    this.streamingReasoningByConv = const {},
+    this.liveToolTimelineByConv = const {},
     this.playgroundError,
     this.pendingInferenceConfigModelId,
+    this.toolPolicy = const PlaygroundToolPermissionPolicy(),
+    this.pendingApproval,
+    this.generatedMedia = const [],
+    this.mediaProgress,
+    this.isGeneratingMedia = false,
+    this.mediaError,
     this.isLoading = true,
   });
 
@@ -45,11 +61,37 @@ class ModelHubState {
   final List<ModelPlaygroundConversation> playgroundConversations;
   final String? activePlaygroundConvId;
   final List<ModelPlaygroundMessage> activePlaygroundMessages;
-  final String streamingPlaygroundText;
-  final bool isSendingPlayground;
+  final Set<String> sendingPlaygroundConvIds;
+  final Set<String> unreadPlaygroundConvIds;
+  final Map<String, String> streamingTextByConv;
+  final Map<String, String> streamingReasoningByConv;
+  final Map<String, List<PlaygroundToolExecutionRecord>> liveToolTimelineByConv;
   final String? playgroundError;
   final String? pendingInferenceConfigModelId;
+  final PlaygroundToolPermissionPolicy toolPolicy;
+  final ToolApprovalRequest? pendingApproval;
+  final List<GeneratedMediaItem> generatedMedia;
+  final MediaGenerationProgress? mediaProgress;
+  final bool isGeneratingMedia;
+  final String? mediaError;
   final bool isLoading;
+
+  bool get isSendingPlayground =>
+      activePlaygroundConvId != null &&
+      sendingPlaygroundConvIds.contains(activePlaygroundConvId);
+
+  String get streamingPlaygroundText => activePlaygroundConvId == null
+      ? ''
+      : (streamingTextByConv[activePlaygroundConvId] ?? '');
+
+  String get streamingPlaygroundReasoning => activePlaygroundConvId == null
+      ? ''
+      : (streamingReasoningByConv[activePlaygroundConvId] ?? '');
+
+  List<PlaygroundToolExecutionRecord> get liveToolTimeline =>
+      activePlaygroundConvId == null
+          ? const []
+          : (liveToolTimelineByConv[activePlaygroundConvId] ?? const []);
 
   ModelHubState copyWith({
     List<ProviderConnection>? providers,
@@ -58,10 +100,19 @@ class ModelHubState {
     List<ModelPlaygroundConversation>? playgroundConversations,
     String? Function()? activePlaygroundConvId,
     List<ModelPlaygroundMessage>? activePlaygroundMessages,
-    String? streamingPlaygroundText,
-    bool? isSendingPlayground,
+    Set<String>? sendingPlaygroundConvIds,
+    Set<String>? unreadPlaygroundConvIds,
+    Map<String, String>? streamingTextByConv,
+    Map<String, String>? streamingReasoningByConv,
+    Map<String, List<PlaygroundToolExecutionRecord>>? liveToolTimelineByConv,
     String? Function()? playgroundError,
     String? Function()? pendingInferenceConfigModelId,
+    PlaygroundToolPermissionPolicy? toolPolicy,
+    ToolApprovalRequest? Function()? pendingApproval,
+    List<GeneratedMediaItem>? generatedMedia,
+    MediaGenerationProgress? Function()? mediaProgress,
+    bool? isGeneratingMedia,
+    String? Function()? mediaError,
     bool? isLoading,
   }) => ModelHubState(
     workspaceId: workspaceId,
@@ -75,15 +126,29 @@ class ModelHubState {
         : this.activePlaygroundConvId,
     activePlaygroundMessages:
         activePlaygroundMessages ?? this.activePlaygroundMessages,
-    streamingPlaygroundText:
-        streamingPlaygroundText ?? this.streamingPlaygroundText,
-    isSendingPlayground: isSendingPlayground ?? this.isSendingPlayground,
+    sendingPlaygroundConvIds:
+        sendingPlaygroundConvIds ?? this.sendingPlaygroundConvIds,
+    unreadPlaygroundConvIds:
+        unreadPlaygroundConvIds ?? this.unreadPlaygroundConvIds,
+    streamingTextByConv: streamingTextByConv ?? this.streamingTextByConv,
+    streamingReasoningByConv:
+        streamingReasoningByConv ?? this.streamingReasoningByConv,
+    liveToolTimelineByConv:
+        liveToolTimelineByConv ?? this.liveToolTimelineByConv,
     playgroundError: playgroundError != null
         ? playgroundError()
         : this.playgroundError,
     pendingInferenceConfigModelId: pendingInferenceConfigModelId != null
         ? pendingInferenceConfigModelId()
         : this.pendingInferenceConfigModelId,
+    toolPolicy: toolPolicy ?? this.toolPolicy,
+    pendingApproval: pendingApproval != null
+        ? pendingApproval()
+        : this.pendingApproval,
+    generatedMedia: generatedMedia ?? this.generatedMedia,
+    mediaProgress: mediaProgress != null ? mediaProgress() : this.mediaProgress,
+    isGeneratingMedia: isGeneratingMedia ?? this.isGeneratingMedia,
+    mediaError: mediaError != null ? mediaError() : this.mediaError,
     isLoading: isLoading ?? this.isLoading,
   );
 }
@@ -98,7 +163,8 @@ class ModelHubController extends Notifier<ModelHubState> {
   static const int _maxConcurrentDownloads = 2;
   final Set<String> _activeDownloadIds = {};
   final List<Future<void> Function()> _downloadQueue = [];
-  CancelToken? _playgroundCancel;
+  final Map<String, CancelToken> _playgroundCancels = {};
+  CancelToken? _mediaCancel;
   final Map<String, CancelToken> _activeInferenceTests = {};
 
   void _enqueueDownload(String taskId, Future<void> Function() run) {
@@ -201,6 +267,14 @@ class ModelHubController extends Notifier<ModelHubState> {
     }
 
     final convs = await _repo.listPlaygroundConversations(workspaceId);
+    final media = await _repo.listGeneratedMedia(workspaceId);
+    PlaygroundToolPermissionPolicy policy = state.toolPolicy;
+    try {
+      final rawPolicy = await ref
+          .read(agentRepositoryProvider)
+          .readStudioPref(workspaceId, 'playground_tool_policy');
+      policy = PlaygroundToolPermissionPolicy.decode(rawPolicy);
+    } catch (_) {}
     if (!ref.mounted) return;
     final activeId = state.activePlaygroundConvId ?? convs.firstOrNull?.id;
     final msgs = activeId == null
@@ -213,6 +287,8 @@ class ModelHubController extends Notifier<ModelHubState> {
       playgroundConversations: convs,
       activePlaygroundConvId: () => activeId,
       activePlaygroundMessages: msgs,
+      generatedMedia: media,
+      toolPolicy: policy,
       isLoading: false,
     );
   }
@@ -746,30 +822,64 @@ class ModelHubController extends Notifier<ModelHubState> {
     await _load();
   }
 
-  /// Deletes the model's local files on disk (only when unshared by other
-  /// registered models in this workspace) and unregisters it.
+  Future<List<String>> _sameHostWorkspaceIds(Workspace current) async {
+    final ids = <String>{current.id};
+    try {
+      final wsRepo = ref.read(workspaceRepositoryProvider);
+      String? cursor;
+      for (var page = 0; page < 10; page++) {
+        final res = await wsRepo.fetchPage(cursor: cursor, limit: 100);
+        for (final ws in res.items) {
+          if (WorkspaceHostId.shareSameHost(ws, current)) {
+            ids.add(ws.id);
+          }
+        }
+        if (res.nextCursor == null) break;
+        cursor = res.nextCursor;
+      }
+    } catch (_) {}
+    return ids.toList(growable: false);
+  }
+
+  /// Deletes the model's local files (or Ollama blob) ONLY when no other
+  /// registered model across ANY workspace still references it (ref-count == 0).
   Future<String> deleteModelAndFiles(WorkspaceModel model) async {
     final path = model.localPath.trim();
-    if (path.isNotEmpty && !kIsWeb) {
-      final sharedElsewhere = state.models.any(
-        (m) => m.id != model.id && m.localPath == path,
+    if (path.isNotEmpty) {
+      final otherRefs = await _repo.countReferencesToLocalPath(
+        path,
+        excludeModelId: model.id,
       );
-      if (sharedElsewhere) {
+      if (otherRefs > 0) {
         await _repo.deleteModel(model.id);
         await _load();
-        return 'Model unregistered. Files were kept because another registered model references "$path".';
+        return 'Model unregistered. Artifact kept on disk because $otherRefs other workspace(s) still reference it.';
       }
-      final f = File(path);
-      final d = Directory(path);
-      if (await f.exists()) {
-        await f.delete();
-      } else if (await d.exists()) {
-        await d.delete(recursive: true);
+      if (path.startsWith('ollama://')) {
+        final ep = _extractOllamaEndpoint(path);
+        try {
+          await Dio().delete<dynamic>(
+            '$ep/api/delete',
+            data: {'name': model.modelIdentifier},
+          );
+        } catch (_) {}
+        await _repo.deleteModel(model.id);
+        await _load();
+        return 'Model unregistered and removed from Ollama storage.';
+      }
+      if (!kIsWeb) {
+        final f = File(path);
+        final d = Directory(path);
+        if (await f.exists()) {
+          await f.delete();
+        } else if (await d.exists()) {
+          await d.delete(recursive: true);
+        }
       }
     }
     await _repo.deleteModel(model.id);
     await _load();
-    return 'Model unregistered and local artifact files deleted.';
+    return 'Model unregistered and artifact files deleted (0 remaining references).';
   }
 
   // ── Model Downloads & Ollama Pulls ────────────────────────────────────────
@@ -812,6 +922,75 @@ class ModelHubController extends Notifier<ModelHubState> {
         uri.host.isEmpty) {
       throw Exception('Invalid download URL: "$downloadUrl".');
     }
+
+    // Content-addressed / source deduplication on the same storage host:
+    // If another workspace on the same host already owns this verified artifact,
+    // reuse its blob path without re-downloading.
+    final sameHostIds = await _sameHostWorkspaceIds(workspace);
+    final reusable = await _repo.findReusableModelOnHost(
+      hostWorkspaceIds: sameHostIds,
+      checksumSha256: expectedSha256,
+      sourceRepo: repoId,
+      variant: variant,
+      modelIdentifier: variant.isNotEmpty ? variant : modelName,
+    );
+    if (reusable != null && reusable.localPath.isNotEmpty) {
+      final existsLocally = workspace.deployment != DeploymentType.local ||
+          kIsWeb ||
+          File(reusable.localPath).existsSync() ||
+          Directory(reusable.localPath).existsSync();
+      if (existsLocally) {
+        final alreadyHere = state.models
+            .where((m) => m.localPath == reusable.localPath)
+            .firstOrNull;
+        final modelId = alreadyHere?.id ?? _uuid.v4();
+        final hostId = WorkspaceHostId.forWorkspace(workspace);
+        await _repo.saveModel(
+          WorkspaceModel(
+            id: modelId,
+            workspaceId: workspaceId,
+            name: alreadyHere?.name ?? modelName,
+            modelIdentifier: variant.isNotEmpty ? variant : modelName,
+            variant: variant,
+            category: ModelCategory.localArtifact,
+            source: source,
+            format: format,
+            quantization: quantization.isNotEmpty
+                ? quantization
+                : reusable.quantization,
+            sourceRepo: repoId,
+            revision: revision.isNotEmpty ? revision : reusable.revision,
+            architecture: architecture.isNotEmpty
+                ? architecture
+                : reusable.architecture,
+            parameterCount: parameterCount.isNotEmpty
+                ? parameterCount
+                : reusable.parameterCount,
+            license: license.isNotEmpty ? license : reusable.license,
+            localPath: reusable.localPath,
+            manifestJson: reusable.manifestJson,
+            validationStatus: reusable.validationStatus,
+            validationNotes:
+                'Deduplicated from existing artifact on host "$hostId" (0 bytes re-downloaded).',
+            inferenceStatus: InferenceConfigStatus.configurationRequired,
+            inferenceNotes:
+                'Artifact linked from host cache. Configure a compatible local inference engine and run Test Inference.',
+            metadataVerified: metadataVerified || reusable.metadataVerified,
+            sizeBytes: reusable.sizeBytes ?? (totalBytes > 0 ? totalBytes : null),
+            checksumSha256: expectedSha256.isNotEmpty
+                ? expectedSha256
+                : reusable.checksumSha256,
+            createdAt: alreadyHere?.createdAt ?? DateTime.now(),
+          ),
+        );
+        if (ref.mounted) {
+          state = state.copyWith(pendingInferenceConfigModelId: () => modelId);
+        }
+        await _load();
+        return;
+      }
+    }
+
     final taskId = _uuid.v4();
     final task = ModelDownloadTask(
       id: taskId,
@@ -1025,6 +1204,14 @@ class ModelHubController extends Notifier<ModelHubState> {
 
   void cancelDownload(String taskId) => _acq.cancelDownload(taskId);
 
+  void dismissFailedDownloads() {
+    state = state.copyWith(
+      downloads: state.downloads
+          .where((t) => t.status != DownloadStatus.failed)
+          .toList(growable: false),
+    );
+  }
+
   Future<void> retryDownload(Workspace workspace, ModelDownloadTask task) {
     if (task.source == ModelAcquisitionSource.ollamaLibrary) {
       return startOllamaPull(
@@ -1053,11 +1240,37 @@ class ModelHubController extends Notifier<ModelHubState> {
   Future<void> selectPlaygroundConversation(String convId) async {
     final msgs = await _repo.listPlaygroundMessages(convId);
     if (!ref.mounted) return;
+    final nextUnread = {...state.unreadPlaygroundConvIds}..remove(convId);
     state = state.copyWith(
       activePlaygroundConvId: () => convId,
       activePlaygroundMessages: msgs,
+      unreadPlaygroundConvIds: nextUnread,
       playgroundError: () => null,
     );
+  }
+
+  Future<void> updateToolPolicy(PlaygroundToolPermissionPolicy policy) async {
+    state = state.copyWith(toolPolicy: policy);
+    try {
+      await ref
+          .read(agentRepositoryProvider)
+          .writeStudioPref(
+            workspaceId,
+            'playground_tool_policy',
+            policy.encode(),
+          );
+    } catch (_) {}
+  }
+
+  Future<void> setConversationMode(String convId, PlaygroundMode mode) async {
+    final current = state.playgroundConversations
+        .where((c) => c.id == convId)
+        .firstOrNull;
+    if (current == null || current.mode == mode) return;
+    await _repo.savePlaygroundConversation(
+      current.copyWith(mode: mode, updatedAt: DateTime.now()),
+    );
+    await _load();
   }
 
   Future<String> createPlaygroundConversation({
@@ -1068,6 +1281,7 @@ class ModelHubController extends Notifier<ModelHubState> {
     double topP = 0.95,
     int maxTokens = 2048,
     String reasoningEffort = '',
+    PlaygroundMode mode = PlaygroundMode.rawModel,
   }) async {
     final id = _uuid.v4();
     await _repo.savePlaygroundConversation(
@@ -1081,6 +1295,7 @@ class ModelHubController extends Notifier<ModelHubState> {
         topP: topP,
         maxTokens: maxTokens,
         reasoningEffort: reasoningEffort,
+        mode: mode,
         updatedAt: DateTime.now(),
       ),
     );
@@ -1124,25 +1339,24 @@ class ModelHubController extends Notifier<ModelHubState> {
   ) async {
     final trimmed = newTitle.trim();
     if (trimmed.isEmpty) return;
-    final current = state.playgroundConversations
+    var current = state.playgroundConversations
         .where((c) => c.id == convId)
         .firstOrNull;
+    if (current == null) {
+      final all = await _repo.listPlaygroundConversations(workspaceId);
+      current = all.where((c) => c.id == convId).firstOrNull;
+    }
     if (current == null) return;
-    await _repo.savePlaygroundConversation(
-      current.copyWith(title: trimmed, updatedAt: DateTime.now()),
-    );
+    final updated = current.copyWith(title: trimmed, updatedAt: DateTime.now());
+    await _repo.savePlaygroundConversation(updated);
+    if (ref.mounted) {
+      final nextList = [
+        for (final c in state.playgroundConversations)
+          if (c.id == convId) updated else c,
+      ];
+      state = state.copyWith(playgroundConversations: nextList);
+    }
     await _load();
-  }
-
-  static String _deriveChatTitle(
-    String text,
-    List<PlaygroundAttachment> attachments,
-  ) {
-    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    final seed = clean.isNotEmpty
-        ? clean
-        : (attachments.isNotEmpty ? attachments.first.name : 'New Chat');
-    return seed.length > 36 ? '${seed.substring(0, 36)}…' : seed;
   }
 
   static bool _isDefaultChatTitle(String title) {
@@ -1164,15 +1378,59 @@ class ModelHubController extends Notifier<ModelHubState> {
     await _load();
   }
 
-  void cancelPlaygroundStream() {
-    _playgroundCancel?.cancel('Stopped by user');
-    _playgroundCancel = null;
-    if (ref.mounted) {
-      state = state.copyWith(
-        isSendingPlayground: false,
-        streamingPlaygroundText: '',
-      );
+  void _setConvStreamState(
+    String convId, {
+    String? text,
+    String? reasoning,
+    List<PlaygroundToolExecutionRecord>? tools,
+  }) {
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      streamingTextByConv: text != null
+          ? {...state.streamingTextByConv, convId: text}
+          : null,
+      streamingReasoningByConv: reasoning != null
+          ? {...state.streamingReasoningByConv, convId: reasoning}
+          : null,
+      liveToolTimelineByConv: tools != null
+          ? {...state.liveToolTimelineByConv, convId: tools}
+          : null,
+    );
+  }
+
+  void _clearConvStreamState(
+    String convId, {
+    bool markUnreadIfNotActive = false,
+    List<ModelPlaygroundMessage>? refreshedMessages,
+    String? Function()? playgroundError,
+  }) {
+    if (!ref.mounted) return;
+    final nextSending = {...state.sendingPlaygroundConvIds}..remove(convId);
+    final nextText = {...state.streamingTextByConv}..remove(convId);
+    final nextReason = {...state.streamingReasoningByConv}..remove(convId);
+    final nextTools = {...state.liveToolTimelineByConv}..remove(convId);
+    final isViewing = state.activePlaygroundConvId == convId;
+    final nextUnread = {...state.unreadPlaygroundConvIds};
+    if (markUnreadIfNotActive && !isViewing) {
+      nextUnread.add(convId);
     }
+    state = state.copyWith(
+      activePlaygroundMessages: isViewing ? refreshedMessages : null,
+      sendingPlaygroundConvIds: nextSending,
+      unreadPlaygroundConvIds: nextUnread,
+      streamingTextByConv: nextText,
+      streamingReasoningByConv: nextReason,
+      liveToolTimelineByConv: nextTools,
+      pendingApproval: () => null,
+      playgroundError: playgroundError,
+    );
+  }
+
+  void cancelPlaygroundStream([String? convId]) {
+    final target = convId ?? state.activePlaygroundConvId;
+    if (target == null) return;
+    _playgroundCancels.remove(target)?.cancel('Stopped by user');
+    _clearConvStreamState(target);
   }
 
   Future<void> sendPlaygroundPrompt({
@@ -1184,6 +1442,8 @@ class ModelHubController extends Notifier<ModelHubState> {
     int maxTokens = 2048,
     String reasoningEffort = '',
     List<PlaygroundAttachment> attachments = const [],
+    PlaygroundMode mode = PlaygroundMode.rawModel,
+    String? workspaceRootPath,
   }) async {
     final text = prompt.trim();
     if (text.isEmpty && attachments.isEmpty) return;
@@ -1192,44 +1452,24 @@ class ModelHubController extends Notifier<ModelHubState> {
     if (convId == null) {
       convId = await createPlaygroundConversation(
         modelId: model.id,
-        title: _deriveChatTitle(text, attachments),
+        title: 'New Chat',
+        systemPrompt: systemPrompt,
+        temperature: temperature,
+        topP: topP,
+        maxTokens: maxTokens,
+        reasoningEffort: reasoningEffort,
+        mode: mode,
+      );
+    } else {
+      await updatePlaygroundConversationSettings(
+        convId: convId,
+        modelId: model.id,
         systemPrompt: systemPrompt,
         temperature: temperature,
         topP: topP,
         maxTokens: maxTokens,
         reasoningEffort: reasoningEffort,
       );
-    } else {
-      final existingConv = state.playgroundConversations
-          .where((c) => c.id == convId)
-          .firstOrNull;
-      final existingMsgs = await _repo.listPlaygroundMessages(convId);
-      if (existingConv != null &&
-          (existingMsgs.isEmpty || _isDefaultChatTitle(existingConv.title))) {
-        await _repo.savePlaygroundConversation(
-          existingConv.copyWith(
-            title: _deriveChatTitle(text, attachments),
-            modelId: model.id,
-            systemPrompt: systemPrompt,
-            temperature: temperature,
-            topP: topP,
-            maxTokens: maxTokens,
-            reasoningEffort: reasoningEffort,
-            updatedAt: DateTime.now(),
-          ),
-        );
-        await _load();
-      } else {
-        await updatePlaygroundConversationSettings(
-          convId: convId,
-          modelId: model.id,
-          systemPrompt: systemPrompt,
-          temperature: temperature,
-          topP: topP,
-          maxTokens: maxTokens,
-          reasoningEffort: reasoningEffort,
-        );
-      }
     }
 
     final userMsg = ModelPlaygroundMessage(
@@ -1255,11 +1495,10 @@ class ModelHubController extends Notifier<ModelHubState> {
         ),
       );
       final afterErr = await _repo.listPlaygroundMessages(convId!);
-      if (!ref.mounted) return;
-      state = state.copyWith(
-        activePlaygroundMessages: afterErr,
-        isSendingPlayground: false,
-        streamingPlaygroundText: '',
+      _clearConvStreamState(
+        convId!,
+        markUnreadIfNotActive: true,
+        refreshedMessages: afterErr,
         playgroundError: () => errMsg,
       );
     }
@@ -1297,14 +1536,18 @@ class ModelHubController extends Notifier<ModelHubState> {
     }
 
     final updatedHistory = await _repo.listPlaygroundMessages(convId);
-    _playgroundCancel?.cancel();
+    _playgroundCancels[convId]?.cancel('Superseded');
     final cancelToken = CancelToken();
-    _playgroundCancel = cancelToken;
+    _playgroundCancels[convId] = cancelToken;
 
     state = state.copyWith(
-      activePlaygroundMessages: updatedHistory,
-      isSendingPlayground: true,
-      streamingPlaygroundText: '',
+      activePlaygroundMessages:
+          state.activePlaygroundConvId == convId ? updatedHistory : null,
+      sendingPlaygroundConvIds: {...state.sendingPlaygroundConvIds, convId},
+      unreadPlaygroundConvIds: {...state.unreadPlaygroundConvIds}..remove(convId),
+      streamingTextByConv: {...state.streamingTextByConv, convId: ''},
+      streamingReasoningByConv: {...state.streamingReasoningByConv, convId: ''},
+      liveToolTimelineByConv: {...state.liveToolTimelineByConv, convId: const []},
       playgroundError: () => null,
     );
 
@@ -1354,50 +1597,158 @@ class ModelHubController extends Notifier<ModelHubState> {
         }
       }
 
-      final streamBuf = StringBuffer();
-      final reasoningBuf = StringBuffer();
-      final response = await _gateway.executeInteraction(
-        provider: provider,
-        cancelToken: cancelToken,
-        request: AnticInteractionRequest(
-          modelIdentifier: model.modelIdentifier,
-          systemInstructions: systemPrompt,
-          temperature: temperature,
-          topP: caps.supportsTopP ? topP : null,
-          maxTokens: maxTokens,
-          reasoning: reasoningCfg,
-          stream: true,
-          messages: outgoingMessages,
-        ),
-        onStreamEvent: (ev) {
-          if (ev.type == AnticStreamEventType.textDelta && ev.text.isNotEmpty) {
-            streamBuf.write(ev.text);
-            if (ref.mounted) {
-              state = state.copyWith(
-                streamingPlaygroundText: streamBuf.toString(),
-              );
+      String finalText = '';
+      String finalReasoning = '';
+      List<PlaygroundToolExecutionRecord> executedTools = const [];
+
+      if (mode == PlaygroundMode.agentic) {
+        _setConvStreamState(convId, tools: const []);
+        final rootPath = (workspaceRootPath != null &&
+                workspaceRootPath.trim().isNotEmpty)
+            ? workspaceRootPath.trim()
+            : Directory.current.path;
+        final executor = PlaygroundToolExecutor(
+          workspaceId: workspaceId,
+          workspaceRootPath: rootPath,
+          retrievalService: ref.read(conversationRetrievalServiceProvider),
+          onSetConversationTitle: (newTitle) =>
+              renamePlaygroundConversation(convId!, newTitle),
+        );
+        final runner = PlaygroundAgenticRunner(
+          gateway: _gateway,
+          executor: executor,
+        );
+        final osContext = Platform.isWindows
+            ? 'Host OS: Windows (Shell: PowerShell 5.1 — use PowerShell cmdlets like Get-ChildItem, \$env:USERPROFILE\\Desktop; NEVER use Linux bash flags like ls -l or /home/user).'
+            : Platform.isMacOS
+            ? 'Host OS: macOS (Shell: /bin/sh).'
+            : 'Host OS: Linux (Shell: /bin/sh).';
+        final agenticFormatPrompt =
+            'You are running inside ANTIC Agentic Mode with REAL local tool execution (terminal, workspace filesystem, conversation recall). '
+            'Never claim you are a cloud-only model without terminal or file access. '
+            '$osContext '
+            'Workspace root: $rootPath. '
+            'When the user asks about previous conversations or past messages, ALWAYS call search_conversations or search_messages (never run_command). '
+            'When the user asks to inspect files outside the workspace (such as Desktop) or run commands, use run_command with valid native shell syntax. '
+            'Always briefly show your step-by-step thinking inside <think>...</think> tags before your final answer. '
+            'Format responses in rich Markdown (headings, bullet lists, tables, fenced code blocks with language tags, '
+            'and > [!NOTE] / > [!WARNING] callouts). When presenting structured summaries or metrics, you may also emit '
+            '```antic-card\n{"title":"...","body":"...","items":[{"label":"...","value":"..."}]}\n``` or '
+            '```antic-chart\n{"title":"...","data":[{"label":"...","value":10}]}\n``` blocks.';
+        final composedAgenticSys = systemPrompt.trim().isEmpty
+            ? agenticFormatPrompt
+            : '${systemPrompt.trim()}\n\n$agenticFormatPrompt';
+        try {
+          final runResult = await runner.run(
+            provider: provider,
+            baseRequest: AnticInteractionRequest(
+              modelIdentifier: model.modelIdentifier,
+              systemInstructions: composedAgenticSys,
+              temperature: temperature,
+              topP: caps.supportsTopP ? topP : null,
+              maxTokens: maxTokens,
+              reasoning: reasoningCfg,
+              stream: true,
+              messages: outgoingMessages,
+            ),
+            supportsNativeTools: caps.supportsNativeTools,
+            policy: state.toolPolicy,
+            cancelToken: cancelToken,
+            onTimelineUpdate: (records) {
+              _setConvStreamState(convId!, tools: records);
+            },
+            onReasoningDelta: (reasoning) {
+              _setConvStreamState(convId!, reasoning: reasoning);
+            },
+            onTextDelta: (delta) {
+              _setConvStreamState(convId!, text: delta);
+            },
+            onApprovalRequired: (approvalReq) async {
+              if (!ref.mounted) return false;
+              state = state.copyWith(pendingApproval: () => approvalReq);
+              try {
+                return await approvalReq.decision;
+              } finally {
+                if (ref.mounted) {
+                  state = state.copyWith(pendingApproval: () => null);
+                }
+              }
+            },
+          );
+          final split = _extractThinkTags(runResult.finalText);
+          finalText = split.body;
+          finalReasoning = [
+            if (runResult.reasoningText.isNotEmpty) runResult.reasoningText,
+            if (split.thinking.isNotEmpty) split.thinking,
+          ].join('\n\n').trim();
+          executedTools = runResult.toolRecords;
+        } finally {
+          executor.disposeAllProcesses();
+        }
+      } else {
+        final streamBuf = StringBuffer();
+        final reasoningBuf = StringBuffer();
+        final response = await _gateway.executeInteraction(
+          provider: provider,
+          cancelToken: cancelToken,
+          request: AnticInteractionRequest(
+            modelIdentifier: model.modelIdentifier,
+            systemInstructions: systemPrompt,
+            temperature: temperature,
+            topP: caps.supportsTopP ? topP : null,
+            maxTokens: maxTokens,
+            reasoning: reasoningCfg,
+            stream: true,
+            messages: outgoingMessages,
+          ),
+          onStreamEvent: (ev) {
+            if (ev.type == AnticStreamEventType.textDelta &&
+                ev.text.isNotEmpty) {
+              streamBuf.write(ev.text);
+              if (ref.mounted) {
+                final liveSplit = _extractThinkTags(streamBuf.toString());
+                final combinedThink = [
+                  if (reasoningBuf.isNotEmpty) reasoningBuf.toString(),
+                  if (liveSplit.thinking.isNotEmpty) liveSplit.thinking,
+                ].join('\n').trim();
+                _setConvStreamState(
+                  convId!,
+                  text: liveSplit.body,
+                  reasoning: combinedThink,
+                );
+              }
+            } else if (ev.type == AnticStreamEventType.reasoningDelta &&
+                ev.text.isNotEmpty) {
+              reasoningBuf.write(ev.text);
+              _setConvStreamState(convId!, reasoning: reasoningBuf.toString());
             }
-          } else if (ev.type == AnticStreamEventType.reasoningDelta &&
-              ev.text.isNotEmpty) {
-            reasoningBuf.write(ev.text);
-          }
-        },
-      );
-      final finalText = response.text.isNotEmpty
-          ? response.text
-          : streamBuf.toString().trim();
-      final finalReasoning = response.reasoningText.isNotEmpty
-          ? response.reasoningText
-          : reasoningBuf.toString().trim();
-      if (finalText.isNotEmpty) {
+          },
+        );
+        final rawText = response.text.isNotEmpty
+            ? response.text
+            : streamBuf.toString().trim();
+        final split = _extractThinkTags(rawText);
+        finalText = split.body;
+        final rawReason = response.reasoningText.isNotEmpty
+            ? response.reasoningText
+            : reasoningBuf.toString().trim();
+        finalReasoning = [
+          if (rawReason.isNotEmpty) rawReason,
+          if (split.thinking.isNotEmpty) split.thinking,
+        ].join('\n\n').trim();
+      }
+      if (finalText.isNotEmpty || executedTools.isNotEmpty) {
         await _repo.addPlaygroundMessage(
           ModelPlaygroundMessage(
             id: _uuid.v4(),
             conversationId: convId,
             role: 'assistant',
-            content: finalText,
+            content: finalText.isNotEmpty
+                ? finalText
+                : 'Completed ${executedTools.length} tool operation(s).',
             modelRef: model.name,
             reasoningText: finalReasoning,
+            toolEvents: executedTools,
             createdAt: DateTime.now(),
           ),
         );
@@ -1415,26 +1766,405 @@ class ModelHubController extends Notifier<ModelHubState> {
         await _load();
       }
       final after = await _repo.listPlaygroundMessages(convId);
-      if (!ref.mounted) return;
-      state = state.copyWith(
-        activePlaygroundMessages: after,
-        isSendingPlayground: false,
-        streamingPlaygroundText: '',
+      _clearConvStreamState(
+        convId,
+        markUnreadIfNotActive: true,
+        refreshedMessages: after,
       );
+
+      // Ask the active model itself to name (or refine) the conversation title
+      // on the first exchange and whenever the conversation evolves.
+      final convNow = state.playgroundConversations
+          .where((c) => c.id == convId)
+          .firstOrNull;
+      final assistantCount = after.where((m) => m.role == 'assistant').length;
+      final lowerPrompt = prompt.toLowerCase();
+      final userAskedForTitle =
+          lowerPrompt.contains('title') || lowerPrompt.contains('rename');
+      final shouldGenerateTitle = convNow != null &&
+          (_isDefaultChatTitle(convNow.title) ||
+              userAskedForTitle ||
+              (assistantCount > 0 && assistantCount % 3 == 0));
+      if (shouldGenerateTitle && finalText.isNotEmpty) {
+        unawaited(
+          _generateTitleWithModel(
+            convId: convId,
+            provider: provider,
+            model: model,
+            recentMessages: after,
+          ),
+        );
+      }
     } catch (e) {
       if (!ref.mounted) return;
       final isCancelled = cancelToken.isCancelled;
       if (isCancelled) {
-        state = state.copyWith(
-          isSendingPlayground: false,
-          streamingPlaygroundText: '',
-          playgroundError: () => null,
-        );
+        _clearConvStreamState(convId, playgroundError: () => null);
       } else {
         await recordErrorReply(e.toString().replaceFirst('Exception: ', ''));
       }
     } finally {
-      if (_playgroundCancel == cancelToken) _playgroundCancel = null;
+      if (_playgroundCancels[convId] == cancelToken) {
+        _playgroundCancels.remove(convId);
+      }
+    }
+  }
+
+  Future<void> _generateTitleWithModel({
+    required String convId,
+    required ProviderConnection provider,
+    required WorkspaceModel model,
+    required List<ModelPlaygroundMessage> recentMessages,
+  }) async {
+    try {
+      final snippet = recentMessages
+          .where((m) => m.role == 'user' || m.role == 'assistant')
+          .take(6)
+          .map(
+            (m) =>
+                '${m.role == 'user' ? 'User' : 'Assistant'}: ${m.content.length > 220 ? '${m.content.substring(0, 220)}…' : m.content}',
+          )
+          .join('\n');
+      if (snippet.trim().isEmpty) return;
+      final res = await _gateway.executeInteraction(
+        provider: provider,
+        request: AnticInteractionRequest(
+          modelIdentifier: model.modelIdentifier,
+          systemInstructions:
+              'Generate a concise 2 to 5 word title for this conversation. '
+              'If the user explicitly asked for a specific title, output that exact title. '
+              'Reply with ONLY the title text — no quotes, no markdown, no prefixes, no trailing period.',
+          messages: [AnticInteractionMessage.human(snippet)],
+          reasoning: const AnticReasoningConfig(
+            enabled: false,
+            effort: 'Off',
+          ),
+          temperature: 0.2,
+          maxTokens: 48,
+          stream: false,
+        ),
+      );
+      final rawBody = _extractThinkTags(res.text).body.trim();
+      final firstLine = rawBody
+          .split(RegExp(r'\r?\n'))
+          .map((l) => l.trim())
+          .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+      var cleaned = firstLine
+          .replaceFirst(RegExp(r'^(title|chat title)\s*:\s*', caseSensitive: false), '')
+          .replaceAll(RegExp(r'^["\x27*#\-\s]+|["\x27*#.\s]+$'), '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (cleaned.length > 60) {
+        cleaned = '${cleaned.substring(0, 57).trimRight()}…';
+      }
+      if (cleaned.isNotEmpty && ref.mounted) {
+        await renamePlaygroundConversation(convId, cleaned);
+      }
+    } catch (_) {
+      // Non-fatal: keep existing title if background title generation fails.
+    }
+  }
+
+  static ({String thinking, String body}) _extractThinkTags(String raw) {
+    final matches = RegExp(
+      r'<think>([\s\S]*?)</think>',
+      caseSensitive: false,
+    ).allMatches(raw);
+    if (matches.isEmpty) {
+      final openIdx = raw.toLowerCase().indexOf('<think>');
+      if (openIdx != -1) {
+        return (
+          thinking: raw.substring(openIdx + 7).trim(),
+          body: raw.substring(0, openIdx).trim(),
+        );
+      }
+      return (thinking: '', body: raw);
+    }
+    final thinkBuf = StringBuffer();
+    for (final m in matches) {
+      final t = m.group(1)?.trim() ?? '';
+      if (t.isNotEmpty) {
+        if (thinkBuf.isNotEmpty) thinkBuf.writeln('\n');
+        thinkBuf.write(t);
+      }
+    }
+    final body = raw
+        .replaceAll(RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false), '')
+        .trim();
+    return (thinking: thinkBuf.toString(), body: body);
+  }
+
+  // ── Unified Media Generation (ComfyUI Image & Video) ──────────────────────
+
+  Future<ComfyUiHealthResult> checkComfyUiHealth(String endpointUrl) =>
+      ref.read(comfyUiMediaAdapterProvider).checkHealthAndCheckpoints(endpointUrl);
+
+  Future<GeneratedMediaItem?> generateMedia({
+    required Workspace workspace,
+    required MediaGenerationRequest request,
+    required String modelId,
+  }) async {
+    _mediaCancel?.cancel('Superseded');
+    final token = CancelToken();
+    _mediaCancel = token;
+    state = state.copyWith(
+      isGeneratingMedia: true,
+      mediaError: () => null,
+      mediaProgress: () =>
+          const MediaGenerationProgress(stage: 'Starting…', progress: 0.05),
+    );
+    try {
+      final root = workspace.location.trim().isNotEmpty &&
+              workspace.deployment == DeploymentType.local
+          ? workspace.location.trim()
+          : Directory.systemTemp.path;
+      final List<GeneratedMediaItem> items;
+      if (request.backend == MediaGenerationBackendKind.anticManagedDiffusers) {
+        items = await ref.read(managedDiffusersMediaAdapterProvider).generate(
+              workspaceId: workspaceId,
+              workspaceRootPath: root,
+              modelId: modelId,
+              request: request,
+              cancelToken: token,
+              onProgress: (p) {
+                if (ref.mounted) {
+                  state = state.copyWith(mediaProgress: () => p);
+                }
+              },
+            );
+      } else {
+        final single = await ref.read(comfyUiMediaAdapterProvider).generate(
+              workspaceId: workspaceId,
+              workspaceRootPath: root,
+              modelId: modelId,
+              request: request,
+              cancelToken: token,
+              onProgress: (p) {
+                if (ref.mounted) {
+                  state = state.copyWith(mediaProgress: () => p);
+                }
+              },
+            );
+        items = [single];
+      }
+      for (final item in items) {
+        await _repo.saveGeneratedMedia(item);
+      }
+      await _load();
+      if (ref.mounted) {
+        state = state.copyWith(
+          isGeneratingMedia: false,
+          mediaProgress: () => null,
+        );
+      }
+      return items.isNotEmpty ? items.first : null;
+    } catch (e) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          isGeneratingMedia: false,
+          mediaProgress: () => null,
+          mediaError: () => token.isCancelled
+              ? null
+              : e.toString().replaceFirst('Exception: ', ''),
+        );
+      }
+      return null;
+    } finally {
+      if (_mediaCancel == token) _mediaCancel = null;
+    }
+  }
+
+  void cancelMediaGeneration() {
+    _mediaCancel?.cancel('Cancelled by user');
+    _mediaCancel = null;
+    if (ref.mounted) {
+      state = state.copyWith(
+        isGeneratingMedia: false,
+        mediaProgress: () => null,
+      );
+    }
+  }
+
+  Future<void> deleteGeneratedMedia(GeneratedMediaItem item) async {
+    await _repo.deleteGeneratedMedia(item.id);
+    if (!kIsWeb && item.filePath.isNotEmpty) {
+      try {
+        final f = File(item.filePath);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+    await _load();
+  }
+
+  /// Automatic end-to-end provisioning for a locally registered Diffusers
+  /// image-generation model using ANTIC's shared installation-level runtime:
+  /// 1. Validate capabilities, architecture & pipeline against compatibility registry
+  /// 2. Check local hardware, VRAM & disk requirements
+  /// 3. Install or reuse shared ANTIC Managed Runtime (never duplicates across workspaces)
+  /// 4. Link workspace model to ANTIC Managed Runtime connection
+  /// 5. Load model & execute real minimal inference health test
+  /// 6. Mark model Ready ONLY after health test succeeds
+  Future<ModelCompatibilityEvaluation> provisionManagedMediaModel({
+    required WorkspaceModel model,
+    void Function(ModelProvisioningUpdate update)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final mgr = ref.read(managedRuntimeManagerProvider);
+    onProgress?.call(
+      const ModelProvisioningUpdate(
+        stepIndex: 1,
+        totalSteps: 6,
+        stage: 'Detecting hardware and checking compatibility…',
+        fraction: 0.1,
+      ),
+    );
+    final runtimeState = mgr.state.hardwareProfile == null
+        ? await mgr.initialize()
+        : mgr.state;
+    final assessment = runtimeState.assessment!;
+
+    final repoKey =
+        model.sourceRepo.isNotEmpty ? model.sourceRepo : model.modelIdentifier;
+    final eval = ModelCompatibilityRegistry.evaluateForManagedRuntime(
+      repoId: repoKey,
+      hardware: assessment,
+      pipelineClassName: model.architecture,
+      repoFiles: model.localPath.isNotEmpty && Directory(model.localPath).existsSync()
+          ? Directory(model.localPath)
+              .listSync()
+              .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+              .toList(growable: false)
+          : const [],
+    );
+
+    if (!eval.executableNow) {
+      final reason = eval.blockingIssues.isNotEmpty
+          ? eval.blockingIssues.join(' ')
+          : eval.summary;
+      await _repo.saveModel(
+        model.copyWith(
+          inferenceStatus: InferenceConfigStatus.incompatible,
+          inferenceNotes: reason,
+        ),
+      );
+      await _load();
+      return eval;
+    }
+
+    onProgress?.call(
+      const ModelProvisioningUpdate(
+        stepIndex: 2,
+        totalSteps: 6,
+        stage: 'Preparing ANTIC Managed Runtime…',
+        fraction: 0.25,
+      ),
+    );
+    final reused = await mgr.installOrReuse(
+      cancelToken: cancelToken,
+      onProgress: (p) {
+        onProgress?.call(
+          ModelProvisioningUpdate(
+            stepIndex: 3,
+            totalSteps: 6,
+            stage: p.stage,
+            fraction: 0.25 + (p.fraction * 0.45),
+            detail: p.detail,
+          ),
+        );
+      },
+    );
+
+    onProgress?.call(
+      ModelProvisioningUpdate(
+        stepIndex: 4,
+        totalSteps: 6,
+        stage: reused
+            ? 'Reused installed ANTIC Managed Runtime — starting worker…'
+            : 'Starting ANTIC Managed Runtime worker…',
+        fraction: 0.75,
+        reusedExistingRuntime: reused,
+      ),
+    );
+    await mgr.start();
+
+    // Ensure a workspace provider connection points to the shared managed runtime.
+    final providers = await _repo.listProviders(workspaceId);
+    final existingConn = providers
+        .where((p) => p.kind == ProviderKind.anticManagedRuntime)
+        .firstOrNull;
+    final ProviderConnection conn;
+    if (existingConn != null) {
+      conn = existingConn;
+    } else {
+      conn = ProviderConnection(
+        id: _uuid.v4(),
+        workspaceId: workspaceId,
+        name: 'ANTIC Managed Runtime',
+        kind: ProviderKind.anticManagedRuntime,
+        endpointUrl: mgr.state.endpointUrl,
+        isConnected: true,
+        lastVerifiedAt: DateTime.now(),
+      );
+      await _repo.saveProvider(conn);
+    }
+
+    final targetPath =
+        model.localPath.isNotEmpty ? model.localPath : model.modelIdentifier;
+    await _repo.saveModel(
+      model.copyWith(
+        providerConnectionId: () => conn.id,
+        inferenceStatus: InferenceConfigStatus.loading,
+        inferenceNotes: 'Loading model and running inference health test…',
+      ),
+    );
+    await _load();
+
+    onProgress?.call(
+      ModelProvisioningUpdate(
+        stepIndex: 5,
+        totalSteps: 6,
+        stage: 'Loading model and running inference health test…',
+        fraction: 0.88,
+        reusedExistingRuntime: reused,
+      ),
+    );
+    try {
+      await mgr.loadAndValidateModel(
+        modelPath: targetPath,
+        cpuOffload: eval.requiresCpuOffload,
+      );
+      final specCaps = eval.spec?.supportedTasks ??
+          const {ModelModalityCapability.imageGeneration};
+      await _repo.saveModel(
+        model.copyWith(
+          providerConnectionId: () => conn.id,
+          capabilitiesJson: ModelModalityCapability.encodeSet(specCaps),
+          inferenceStatus: InferenceConfigStatus.ready,
+          inferenceNotes:
+              'Validated on ANTIC Managed Runtime (${mgr.state.backend.label}).',
+        ),
+      );
+      await _load();
+      onProgress?.call(
+        ModelProvisioningUpdate(
+          stepIndex: 6,
+          totalSteps: 6,
+          stage: 'Model is Ready for local image generation.',
+          fraction: 1.0,
+          reusedExistingRuntime: reused,
+        ),
+      );
+      return eval;
+    } catch (e) {
+      await _repo.saveModel(
+        model.copyWith(
+          providerConnectionId: () => conn.id,
+          inferenceStatus: InferenceConfigStatus.unavailable,
+          inferenceNotes: 'Validation failed: $e',
+        ),
+      );
+      await _load();
+      rethrow;
     }
   }
 }

@@ -10,6 +10,7 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/hover_particles.dart';
+import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import 'connect_workspace_form.dart';
 import 'create_workspace_form.dart';
@@ -108,6 +109,108 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
     }
   }
 
+  Future<void> _confirmBulkDelete(List<Workspace> workspaces) async {
+    if (workspaces.isEmpty) return;
+    final service = ref.read(workspaceServiceProvider);
+    final hasLocalFiles =
+        service.supportsCustomLocalPath &&
+        workspaces.any(
+          (w) => w.deployment == DeploymentType.local && !w.isDemo,
+        );
+    var deleteLocalFiles = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: AnticColors.barrier,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          backgroundColor: AnticColors.obsidian,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AnticRadii.panel),
+            side: BorderSide(color: AnticColors.danger.withValues(alpha: 0.55)),
+          ),
+          title: Row(
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 19,
+                color: AnticColors.danger,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Delete ${workspaces.length} Workspace${workspaces.length == 1 ? '' : 's'}?',
+                  style: const TextStyle(fontSize: 15),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Remove ${workspaces.length} selected workspace(s) from ANTIC? This cannot be undone.',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: AnticColors.textSecondary,
+                ),
+              ),
+              if (hasLocalFiles) ...[
+                const SizedBox(height: Gap.sm),
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: deleteLocalFiles,
+                  onChanged: (v) =>
+                      setModal(() => deleteLocalFiles = v ?? false),
+                  title: const Text(
+                    'Also delete local workspace folders on disk',
+                    style: TextStyle(fontSize: 12.5),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              key: const ValueKey('confirm-bulk-delete-btn'),
+              style: FilledButton.styleFrom(
+                backgroundColor: AnticColors.danger,
+                foregroundColor: AnticColors.onPrimary,
+              ),
+              icon: const Icon(Icons.delete_outline_rounded, size: 16),
+              label: Text('Delete (${workspaces.length})'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      for (final ws in workspaces) {
+        final removeDisk =
+            deleteLocalFiles &&
+            ws.deployment == DeploymentType.local &&
+            !ws.isDemo;
+        await service.delete(ws.id, deleteLocalFiles: removeDisk);
+        if (_editingWorkspace?.id == ws.id) _closeOverlay();
+      }
+      if (!mounted) return;
+      await ref.read(workspaceListControllerProvider.notifier).refresh();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete workspaces: $e')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final form = _activeForm;
@@ -179,6 +282,7 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
                           onOpen: _open,
                           onEdit: _openEdit,
                           onDelete: _confirmDelete,
+                          onBulkDelete: _confirmBulkDelete,
                           onCreateRequested: () =>
                               _toggleForm(WorkspaceActionForm.create),
                         ),

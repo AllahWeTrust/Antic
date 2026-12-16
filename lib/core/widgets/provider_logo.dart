@@ -151,6 +151,40 @@ class _ProviderLogoPainter extends CustomPainter {
         canvas.drawPath(bridge, stroke);
         break;
 
+      case ProviderKind.comfyUi:
+        // Node-graph workflow mark for ComfyUI.
+        canvas.drawCircle(Offset(s * 0.25, s * 0.30), s * 0.11, stroke);
+        canvas.drawCircle(Offset(s * 0.75, s * 0.30), s * 0.11, stroke);
+        canvas.drawCircle(Offset(s * 0.50, s * 0.74), s * 0.11, stroke);
+        canvas.drawLine(
+          Offset(s * 0.36, s * 0.30),
+          Offset(s * 0.64, s * 0.30),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(s * 0.31, s * 0.40),
+          Offset(s * 0.45, s * 0.64),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(s * 0.69, s * 0.40),
+          Offset(s * 0.55, s * 0.64),
+          stroke,
+        );
+        break;
+
+      case ProviderKind.anticManagedRuntime:
+        // Precision diamond core for ANTIC's first-party managed runtime.
+        final diamond = Path()
+          ..moveTo(c.dx, s * 0.14)
+          ..lineTo(s * 0.86, c.dy)
+          ..lineTo(c.dx, s * 0.86)
+          ..lineTo(s * 0.14, c.dy)
+          ..close();
+        canvas.drawPath(diamond, stroke);
+        canvas.drawCircle(c, s * 0.12, fill);
+        break;
+
       case ProviderKind.customEndpoint:
         // Custom server endpoint stack.
         final top = RRect.fromRectAndRadius(

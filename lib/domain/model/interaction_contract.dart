@@ -45,6 +45,8 @@ enum ProviderRequestTemplateKind {
         ProviderKind.lmStudio ||
         ProviderKind.openaiCompatible =>
           ProviderRequestTemplateKind.openaiCompatible,
+        ProviderKind.comfyUi ||
+        ProviderKind.anticManagedRuntime ||
         ProviderKind.customEndpoint =>
           ProviderRequestTemplateKind.customTemplate,
       };

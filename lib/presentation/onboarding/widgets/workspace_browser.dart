@@ -22,6 +22,7 @@ class WorkspaceBrowser extends ConsumerStatefulWidget {
     required this.onOpen,
     required this.onEdit,
     required this.onDelete,
+    this.onBulkDelete,
     required this.onCreateRequested,
   });
 
@@ -32,6 +33,7 @@ class WorkspaceBrowser extends ConsumerStatefulWidget {
   final ValueChanged<Workspace> onOpen;
   final ValueChanged<Workspace> onEdit;
   final ValueChanged<Workspace> onDelete;
+  final Future<void> Function(List<Workspace> selected)? onBulkDelete;
   final VoidCallback onCreateRequested;
 
   @override
@@ -42,6 +44,8 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
   final _scroll = ScrollController();
   final _search = TextEditingController();
   String? _highlightedId;
+  bool _selectionMode = false;
+  final Set<String> _selectedIds = {};
 
   /// Prefetch the next batch when this close to the end.
   double get _prefetchDistance => widget.rowExtent * 5;
@@ -135,7 +139,75 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
         SizedBox(height: widget.compact ? Gap.md : Gap.lg),
         SizedBox(height: widget.listHeight, child: _buildList(state)),
         const SizedBox(height: Gap.sm),
-        _Footer(state: state, onRetry: controller.loadMore),
+        if (_selectionMode)
+          _BulkSelectionBar(
+            totalVisible: state.items.length,
+            selectedCount: _selectedIds.length,
+            onSelectAll: () => setState(() {
+              if (_selectedIds.length == state.items.length) {
+                _selectedIds.clear();
+              } else {
+                _selectedIds
+                  ..clear()
+                  ..addAll(state.items.map((w) => w.id));
+              }
+            }),
+            onCancel: () => setState(() {
+              _selectionMode = false;
+              _selectedIds.clear();
+            }),
+            onDeleteSelected: _selectedIds.isEmpty || widget.onBulkDelete == null
+                ? null
+                : () async {
+                    final targets = state.items
+                        .where((w) => _selectedIds.contains(w.id))
+                        .toList(growable: false);
+                    if (targets.isEmpty) return;
+                    await widget.onBulkDelete!(targets);
+                    if (mounted) {
+                      setState(() {
+                        _selectionMode = false;
+                        _selectedIds.clear();
+                      });
+                    }
+                  },
+          )
+        else
+          Row(
+            children: [
+              Expanded(
+                child: _Footer(state: state, onRetry: controller.loadMore),
+              ),
+              if (state.items.isNotEmpty && widget.onBulkDelete != null)
+                TextButton.icon(
+                  key: const ValueKey('workspace-bulk-select-btn'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => setState(() {
+                    _selectionMode = true;
+                    _selectedIds.clear();
+                  }),
+                  icon: Icon(
+                    Icons.checklist_rounded,
+                    size: 14,
+                    color: AnticColors.textSecondary,
+                  ),
+                  label: Text(
+                    'Select',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: AnticColors.textSecondary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
       ],
     );
   }
@@ -219,7 +291,18 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
                 workspace: ws,
                 now: now,
                 compact: widget.compact,
-                highlighted: ws.id == highlightedId,
+                highlighted: _selectionMode
+                    ? _selectedIds.contains(ws.id)
+                    : ws.id == highlightedId,
+                selectionMode: _selectionMode,
+                selected: _selectedIds.contains(ws.id),
+                onToggleSelect: () => setState(() {
+                  if (_selectedIds.contains(ws.id)) {
+                    _selectedIds.remove(ws.id);
+                  } else {
+                    _selectedIds.add(ws.id);
+                  }
+                }),
                 onOpen: () => widget.onOpen(ws),
                 onEdit: () => widget.onEdit(ws),
                 onDelete: () => widget.onDelete(ws),
@@ -367,6 +450,75 @@ class _Footer extends StatelessWidget {
       height: 32,
       child: Center(
         child: AnimatedSwitcher(duration: AnticMotion.fast, child: child),
+      ),
+    );
+  }
+}
+
+class _BulkSelectionBar extends StatelessWidget {
+  const _BulkSelectionBar({
+    required this.totalVisible,
+    required this.selectedCount,
+    required this.onSelectAll,
+    required this.onCancel,
+    required this.onDeleteSelected,
+  });
+
+  final int totalVisible;
+  final int selectedCount;
+  final VoidCallback onSelectAll;
+  final VoidCallback onCancel;
+  final VoidCallback? onDeleteSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final allSelected = totalVisible > 0 && selectedCount == totalVisible;
+    return SizedBox(
+      height: 36,
+      child: Row(
+        children: [
+          TextButton(
+            key: const ValueKey('workspace-bulk-select-all'),
+            onPressed: onSelectAll,
+            child: Text(
+              allSelected ? 'Clear All' : 'Select All ($totalVisible)',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              '$selectedCount selected',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                color: AnticColors.textMuted,
+              ),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('workspace-bulk-cancel'),
+            onPressed: onCancel,
+            child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+          ),
+          const SizedBox(width: 6),
+          FilledButton.icon(
+            key: const ValueKey('workspace-bulk-delete-btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AnticColors.danger,
+              foregroundColor: AnticColors.onPrimary,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: const Size(0, 30),
+            ),
+            icon: const Icon(Icons.delete_outline_rounded, size: 15),
+            label: Text(
+              'Delete ($selectedCount)',
+              style: const TextStyle(fontSize: 12),
+            ),
+            onPressed: onDeleteSelected,
+          ),
+        ],
       ),
     );
   }

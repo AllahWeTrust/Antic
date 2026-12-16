@@ -107,13 +107,15 @@ class ModelCapabilitiesResolver {
         model.format == ModelFormat.ollamaBlob ||
         connection?.kind == ProviderKind.ollama;
     final isComfyUi = connection?.kind == ProviderKind.comfyUi;
+    final isAnticManaged =
+        connection?.kind == ProviderKind.anticManagedRuntime;
 
     final explicitModalities = ModelModalityCapability.decodeSet(
       model.capabilitiesJson,
     );
     final modalities = <ModelModalityCapability>{...explicitModalities};
     if (modalities.isEmpty) {
-      if (isComfyUi) {
+      if (isComfyUi || isAnticManaged) {
         final isVideoCheckpoint =
             id.contains('svd') ||
             id.contains('animatediff') ||

@@ -30,6 +30,7 @@ import 'agent_config_sections.dart';
 import 'icon_picker_dialog.dart';
 import 'live_voice_bar.dart';
 import 'request_inspector_dialog.dart';
+import 'rich_message_renderer.dart';
 
 /// Unified, IDE-inspector-grade Agent Panel combining:
 /// - **Chat** tab (history, Mixed/Human/Agent filters, streaming indicator,
@@ -1942,10 +1943,16 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
 
     return LayoutBuilder(
       builder: (context, paneBox) {
-        final maxHumanWidth = (paneBox.maxWidth - Gap.md * 2) * 0.77;
+        final contentMaxW = paneBox.maxWidth >= 900
+            ? (paneBox.maxWidth * 0.80).clamp(680.0, 960.0)
+            : paneBox.maxWidth;
+        final maxHumanWidth = (contentMaxW - Gap.md * 2) * 0.77;
+        final sidePad = paneBox.maxWidth >= 900
+            ? ((paneBox.maxWidth - contentMaxW) / 2).clamp(Gap.md, 400.0)
+            : Gap.md;
         return SelectionArea(
           child: ListView.builder(
-          padding: const EdgeInsets.all(Gap.md),
+          padding: EdgeInsets.symmetric(horizontal: sidePad, vertical: Gap.md),
           scrollCacheExtent: const ScrollCacheExtent.pixels(220),
           itemCount: _messages.length + (showThinking ? 1 : 0),
           itemBuilder: (context, i) {
@@ -2072,18 +2079,19 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                           ),
                         ],
                       )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            m.content,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: AnticColors.textPrimary,
-                              height: 1.45,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
+                    : () {
+                        final split = splitThinkTags(m.content);
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (split.thinking.isNotEmpty) ...[
+                              AnticThinkingAccordion(
+                                thinkingText: split.thinking,
+                              ),
+                              const SizedBox(height: 4),
+                            ],
+                            RichMessageRenderer(content: split.body),
+                            const SizedBox(height: 4),
                           Builder(
                             builder: (context) {
                               final sp = ref.watch(
@@ -2104,8 +2112,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                                   ?.value;
                               final modelLabel =
                                   (agentRes?.brain.modelName ?? '').trim();
-                              return SelectionContainer.disabled(
-                                child: Row(
+                              return Row(
                                   children: [
                                     if (modelLabel.isNotEmpty) ...[
                                       Icon(
@@ -2177,12 +2184,12 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                                       ),
                                     ),
                                   ],
-                                ),
-                              );
+                                );
                             },
                           ),
                         ],
-                      ),
+                      );
+                    }(),
               ),
             );
           },

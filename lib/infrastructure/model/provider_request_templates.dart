@@ -982,6 +982,7 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
           },
     ];
 
+    final explicitThinkOff = req.reasoning.effort.toLowerCase() == 'off';
     return PreparedHttpRequest(
       method: 'POST',
       url: '$base/api/chat',
@@ -990,6 +991,10 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
         'model': req.modelIdentifier,
         'messages': messages,
         'stream': req.stream,
+        if (explicitThinkOff)
+          'think': false
+        else if (req.reasoning.enabled)
+          'think': true,
         'options': {
           'temperature': req.temperature,
           if (req.topP != null) 'top_p': req.topP,
@@ -1029,6 +1034,7 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
     ];
     return AnticInteractionResponse(
       text: (msg?['content'] as String? ?? '').trim(),
+      reasoningText: (msg?['thinking'] as String? ?? '').trim(),
       toolCalls: toolCalls,
       finishReason: body['done_reason']?.toString() ?? 'stop',
       usage: AnticTokenUsage(
@@ -1046,8 +1052,17 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
       final map = jsonDecode(trimmed) as Map<String, dynamic>;
       final msg = map['message'] as Map<String, dynamic>?;
       final content = msg?['content'];
+      final thinking = msg?['thinking'];
       final rawCalls = msg?['tool_calls'] as List<dynamic>? ?? const [];
       final events = <AnticStreamEvent>[];
+      if (thinking is String && thinking.isNotEmpty) {
+        events.add(
+          AnticStreamEvent(
+            type: AnticStreamEventType.reasoningDelta,
+            text: thinking,
+          ),
+        );
+      }
       if (content is String && content.isNotEmpty) {
         events.add(
           AnticStreamEvent(

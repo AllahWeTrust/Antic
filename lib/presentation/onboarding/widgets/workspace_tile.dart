@@ -19,6 +19,9 @@ class WorkspaceTile extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     required this.onHighlight,
+    this.selectionMode = false,
+    this.selected = false,
+    this.onToggleSelect,
     this.now,
   });
 
@@ -29,6 +32,9 @@ class WorkspaceTile extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final ValueChanged<bool> onHighlight;
+  final bool selectionMode;
+  final bool selected;
+  final VoidCallback? onToggleSelect;
   final DateTime? now;
 
   static const double _gap = 6;
@@ -59,7 +65,7 @@ class WorkspaceTile extends StatelessWidget {
             type: MaterialType.transparency,
             child: InkWell(
               key: ValueKey('workspace-tile-${ws.id}'),
-              onTap: onOpen,
+              onTap: selectionMode ? onToggleSelect : onOpen,
               onFocusChange: (f) {
                 if (f) onHighlight(true);
               },
@@ -91,6 +97,15 @@ class WorkspaceTile extends StatelessWidget {
     final ws = workspace;
     return Row(
       children: [
+        if (selectionMode) ...[
+          Checkbox(
+            key: ValueKey('workspace-select-${ws.id}'),
+            value: selected,
+            onChanged: (_) => onToggleSelect?.call(),
+            visualDensity: VisualDensity.compact,
+          ),
+          const SizedBox(width: Gap.xs),
+        ],
         _Avatar(ws, highlighted: highlighted),
         const SizedBox(width: Gap.md),
         Expanded(
@@ -144,6 +159,14 @@ class WorkspaceTile extends StatelessWidget {
     final ws = workspace;
     return Row(
       children: [
+        if (selectionMode) ...[
+          Checkbox(
+            key: ValueKey('workspace-select-${ws.id}'),
+            value: selected,
+            onChanged: (_) => onToggleSelect?.call(),
+            visualDensity: VisualDensity.compact,
+          ),
+        ],
         _Avatar(ws, highlighted: highlighted),
         const SizedBox(width: Gap.sm),
         Expanded(

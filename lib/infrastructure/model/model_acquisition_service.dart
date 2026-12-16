@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../domain/model/canonical_model.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/workspace/deployment.dart';
@@ -78,12 +79,34 @@ class ModelAcquisitionService {
   Future<List<RemoteRepoSummary>> searchHuggingFace(
     String query, {
     String? token,
+    HfSearchFilter? filter,
   }) async {
-    final q = query.trim();
-    if (q.isEmpty) return const [];
+    final f = filter ?? HfSearchFilter(query: query);
+    final q = (f.query.isNotEmpty ? f.query : query).trim();
+    final hasAnyFilter =
+        q.isNotEmpty ||
+        f.author.trim().isNotEmpty ||
+        f.pipelineTag.trim().isNotEmpty ||
+        f.library.trim().isNotEmpty ||
+        f.extraTags.isNotEmpty;
+    if (!hasAnyFilter && f.sort == 'downloads') {
+      // Allow browsing top/recent models even with empty query when called via browser
+    }
+
+    final params = <String, dynamic>{
+      if (q.isNotEmpty) 'search': q,
+      if (f.author.trim().isNotEmpty) 'author': f.author.trim(),
+      if (f.pipelineTag.trim().isNotEmpty) 'pipeline_tag': f.pipelineTag.trim(),
+      if (f.library.trim().isNotEmpty) 'library': f.library.trim(),
+      if (f.extraTags.isNotEmpty) 'filter': f.extraTags.join(','),
+      'limit': f.limit.clamp(1, 40),
+      'sort': f.sort,
+      'direction': -1,
+    };
+
     final res = await _dio.get<List<dynamic>>(
       'https://huggingface.co/api/models',
-      queryParameters: {'search': q, 'limit': 12, 'sort': 'downloads'},
+      queryParameters: params,
       options: Options(
         headers: {
           if (token != null && token.trim().isNotEmpty)
@@ -94,12 +117,34 @@ class ModelAcquisitionService {
     final list = res.data ?? const [];
     return list.whereType<Map<String, dynamic>>().map((m) {
       final id = m['id'] as String? ?? '';
+      final tags =
+          (m['tags'] as List<dynamic>?)?.whereType<String>().toList() ??
+          const <String>[];
+      final licTag = tags.where((t) => t.startsWith('license:')).firstOrNull;
+      final license = licTag != null ? licTag.substring('license:'.length) : '';
+      final gatedRaw = m['gated'];
+      final gated =
+          gatedRaw == true || (gatedRaw is String && gatedRaw != 'false');
+      final st = m['safetensors'] as Map<String, dynamic>?;
+      final totalParams = (st?['total'] as num?)?.toInt();
+      final paramStr = totalParams == null
+          ? ''
+          : totalParams >= 1000000000
+              ? '${(totalParams / 1000000000).toStringAsFixed(1)}B'
+              : '${(totalParams / 1000000).toStringAsFixed(0)}M';
       return RemoteRepoSummary(
         repoId: id,
-        author: m['author'] as String? ?? (id.contains('/') ? id.split('/').first : ''),
+        author: m['author'] as String? ??
+            (id.contains('/') ? id.split('/').first : ''),
         downloads: (m['downloads'] as num?)?.toInt() ?? 0,
         likes: (m['likes'] as num?)?.toInt() ?? 0,
         pipelineTag: m['pipeline_tag'] as String? ?? '',
+        libraryName: m['library_name'] as String? ?? '',
+        tags: tags,
+        license: license,
+        gated: gated,
+        lastModified: DateTime.tryParse(m['lastModified']?.toString() ?? ''),
+        parameterCount: paramStr,
       );
     }).toList(growable: false);
   }
@@ -819,21 +864,25 @@ class ModelAcquisitionService {
     }
   }
 
-  /// Fetches verified repository metadata (license, architecture, parameter
-  /// count, gated status) from Hugging Face Hub API.
+  /// Fetches deep verified repository metadata (commit SHA, license,
+  /// architecture, Diffusers `model_index.json` pipeline class, parameter
+  /// count, gated status, I/O capabilities, artifact role, and model card
+  /// excerpt) from Hugging Face Hub API before acquisition.
   Future<HfRepoMetadata> inspectHuggingFaceRepo(
     String repoId, {
+    String revision = 'main',
     String? token,
+    List<String> knownFiles = const [],
   }) async {
     final cleanRepo = repoId.trim();
+    final cleanRev = revision.trim().isEmpty ? 'main' : revision.trim();
+    final headers = <String, dynamic>{
+      if (token != null && token.trim().isNotEmpty)
+        'Authorization': 'Bearer ${token.trim()}',
+    };
     final res = await _dio.get<Map<String, dynamic>>(
       'https://huggingface.co/api/models/$cleanRepo',
-      options: Options(
-        headers: {
-          if (token != null && token.trim().isNotEmpty)
-            'Authorization': 'Bearer ${token.trim()}',
-        },
-      ),
+      options: Options(headers: headers),
     );
     final data = res.data ?? const <String, dynamic>{};
     final card = data['cardData'] as Map<String, dynamic>?;
@@ -841,6 +890,13 @@ class ModelAcquisitionService {
     final st = data['safetensors'] as Map<String, dynamic>?;
     final tags = (data['tags'] as List<dynamic>?)?.whereType<String>().toList() ??
         const <String>[];
+    final siblings = (data['siblings'] as List<dynamic>?)
+            ?.whereType<Map<String, dynamic>>()
+            .map((s) => s['rfilename']?.toString() ?? '')
+            .where((s) => s.isNotEmpty)
+            .toList() ??
+        const <String>[];
+    final allFiles = knownFiles.isNotEmpty ? knownFiles : siblings;
 
     String license = card?['license']?.toString() ?? '';
     if (license.isEmpty) {
@@ -852,24 +908,108 @@ class ModelAcquisitionService {
     final arch = archList?.isNotEmpty == true
         ? archList!.first.toString()
         : (cfg?['model_type']?.toString() ?? '');
+    var pipelineClass = '';
+    final diffusersCfg = cfg?['diffusers'] as Map<String, dynamic>?;
+    if (diffusersCfg?['_class_name'] != null) {
+      pipelineClass = diffusersCfg!['_class_name'].toString();
+    }
+
+    final hasModelIndex =
+        allFiles.any((f) => f.toLowerCase() == 'model_index.json');
+    final hasTokenizerConfig = allFiles.any(
+      (f) => f.toLowerCase().contains('tokenizer'),
+    );
+    final hasGenerationConfig = allFiles.any(
+      (f) => f.toLowerCase().endsWith('generation_config.json'),
+    );
+
+    // Fetch model_index.json when present to inspect exact Diffusers pipeline class.
+    if (hasModelIndex && pipelineClass.isEmpty) {
+      try {
+        final idxRes = await _dio.get<dynamic>(
+          'https://huggingface.co/$cleanRepo/resolve/$cleanRev/model_index.json',
+          options: Options(
+            headers: headers,
+            receiveTimeout: const Duration(seconds: 6),
+          ),
+        );
+        final parsed = idxRes.data is Map
+            ? idxRes.data as Map
+            : (idxRes.data is String ? jsonDecode(idxRes.data as String) : null);
+        if (parsed is Map && parsed['_class_name'] != null) {
+          pipelineClass = parsed['_class_name'].toString();
+        }
+      } catch (_) {}
+    }
+
+    // Fetch a short README model-card excerpt when available (best-effort).
+    var cardExcerpt = '';
+    if (allFiles.any((f) => f.toLowerCase() == 'readme.md')) {
+      try {
+        final mdRes = await _dio.get<String>(
+          'https://huggingface.co/$cleanRepo/resolve/$cleanRev/README.md',
+          options: Options(
+            headers: headers,
+            responseType: ResponseType.plain,
+            receiveTimeout: const Duration(seconds: 5),
+          ),
+        );
+        final rawMd = (mdRes.data ?? '').replaceFirst(
+          RegExp(r'^---[\s\S]*?---\s*'),
+          '',
+        );
+        final trimmed = rawMd.trim();
+        cardExcerpt =
+            trimmed.length > 500 ? '${trimmed.substring(0, 500)}…' : trimmed;
+      } catch (_) {}
+    }
 
     final totalParams = (st?['total'] as num?)?.toInt();
     final paramStr = totalParams == null
         ? ''
         : totalParams >= 1000000000
-        ? '${(totalParams / 1000000000).toStringAsFixed(1)}B'
-        : '${(totalParams / 1000000).toStringAsFixed(0)}M';
+            ? '${(totalParams / 1000000000).toStringAsFixed(1)}B'
+            : '${(totalParams / 1000000).toStringAsFixed(0)}M';
+
+    final paramsMap = st?['parameters'] as Map<String, dynamic>?;
+    final precision = paramsMap != null && paramsMap.isNotEmpty
+        ? paramsMap.keys.join(', ')
+        : (cfg?['torch_dtype']?.toString() ?? '');
 
     final gatedRaw = data['gated'];
     final gated = gatedRaw == true || (gatedRaw is String && gatedRaw != 'false');
+    final pipelineTag = data['pipeline_tag']?.toString() ?? '';
+    final libraryName = data['library_name']?.toString() ?? '';
+
+    final capProfile = ModelCapabilityClassifier.classify(
+      repoOrIdentifier: cleanRepo,
+      pipelineTag: pipelineTag,
+      pipelineClassName: pipelineClass,
+      architecture: arch,
+      tags: tags,
+      filePaths: allFiles,
+    );
 
     return HfRepoMetadata(
       repoId: cleanRepo,
-      architecture: arch,
+      author: data['author']?.toString() ??
+          (cleanRepo.contains('/') ? cleanRepo.split('/').first : ''),
+      commitSha: data['sha']?.toString() ?? '',
+      architecture: arch.isNotEmpty ? arch : pipelineClass,
+      pipelineClassName: pipelineClass,
+      libraryName: libraryName,
       parameterCount: paramStr,
       license: license,
       gated: gated,
-      pipelineTag: data['pipeline_tag']?.toString() ?? '',
+      pipelineTag: pipelineTag,
+      tags: tags,
+      precision: precision,
+      description: card?['summary']?.toString() ?? '',
+      modelCardExcerpt: cardExcerpt,
+      hasTokenizerConfig: hasTokenizerConfig,
+      hasGenerationConfig: hasGenerationConfig,
+      hasModelIndex: hasModelIndex,
+      capabilityProfile: capProfile,
       verified: true,
     );
   }

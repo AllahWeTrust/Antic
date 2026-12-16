@@ -13,15 +13,21 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_segmented.dart';
 import '../../../core/widgets/provider_logo.dart';
+import '../../../domain/media/media_generation.dart';
 import '../../../domain/model/model_capabilities.dart';
 import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_types.dart';
 import '../../../domain/platform/tts_service.dart';
+import '../../../domain/playground/playground_tools.dart';
+import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/model/attachment_processor.dart';
 import '../../../infrastructure/platform/clipboard_image_service.dart';
 import 'live_voice_bar.dart';
+import 'media_generation_view.dart';
+import 'rich_message_renderer.dart';
 
 /// Full-featured Model Playground chat view (strictly isolated from Agent Studio):
 /// - Model switching mid-conversation preserving history & recording per-message modelRef
@@ -35,12 +41,14 @@ class ModelPlaygroundView extends ConsumerStatefulWidget {
     required this.hub,
     required this.controller,
     this.initialModelId,
+    this.onBack,
   });
 
   final Workspace workspace;
   final ModelHubState hub;
   final ModelHubController controller;
   final String? initialModelId;
+  final VoidCallback? onBack;
 
   @override
   ConsumerState<ModelPlaygroundView> createState() =>
@@ -49,7 +57,6 @@ class ModelPlaygroundView extends ConsumerStatefulWidget {
 
 class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   String? _selectedModelId;
-  String? _sidebarModelFilterId;
   final _draftCtrl = TextEditingController();
   late final FocusNode _draftFocusNode = FocusNode(
     onKeyEvent: (node, event) {
@@ -81,6 +88,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   final List<PlaygroundAttachment> _stagedAttachments = [];
   String? _attachmentError;
   bool _showSettingsPopup = false;
+  PlaygroundMode _mode = PlaygroundMode.rawModel;
 
   // TTS state (decoupled from LLM generation settings)
   StreamSubscription<TtsPlaybackState>? _ttsSub;
@@ -144,6 +152,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     _topP = conv.topP;
     _maxTokens = conv.maxTokens;
     _reasoningEffort = conv.reasoningEffort;
+    _mode = conv.mode;
     _sysPromptCtrl.text = conv.systemPrompt;
   }
 
@@ -195,6 +204,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   }
 
   void _switchModel(WorkspaceModel nextModel) {
+    if (widget.hub.isSendingPlayground) return;
     final caps = ModelCapabilitiesResolver.resolve(
       nextModel,
       connection: _connectionFor(nextModel),
@@ -314,6 +324,10 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       _attachmentError = null;
       _showSettingsPopup = false;
     });
+    final wsRoot = widget.workspace.deployment == DeploymentType.local &&
+            widget.workspace.location.trim().isNotEmpty
+        ? widget.workspace.location.trim()
+        : null;
     await widget.controller.sendPlaygroundPrompt(
       model: model,
       prompt: text,
@@ -323,6 +337,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       maxTokens: _maxTokens,
       reasoningEffort: _reasoningEffort,
       attachments: toSend,
+      mode: _mode,
+      workspaceRootPath: wsRoot,
     );
     if (!mounted) return;
     final speechState = ref.read(
@@ -379,13 +395,116 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
             providers: widget.hub.providers,
           );
 
-    final filteredConvs = _sidebarModelFilterId == null
-        ? widget.hub.playgroundConversations
-        : widget.hub.playgroundConversations
-            .where((c) => c.modelId == _sidebarModelFilterId)
-            .toList(growable: false);
+    final convs = widget.hub.playgroundConversations;
 
-    return Row(
+    final isMediaModel =
+        caps.supports(ModelModalityCapability.imageGeneration) ||
+        caps.supports(ModelModalityCapability.textToVideo) ||
+        caps.supports(ModelModalityCapability.imageToVideo);
+
+    return Column(
+      children: [
+        // Single unified header bar: Back + Model Name + Raw/Agentic Switch + Permissions
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Gap.md, Gap.sm, Gap.md, Gap.sm),
+          child: Row(
+            children: [
+              if (widget.onBack != null) ...[
+                AnticButton(
+                  label: 'Back to Models',
+                  icon: Icons.arrow_back_rounded,
+                  variant: AnticButtonVariant.outline,
+                  onPressed: widget.onBack,
+                ),
+                const SizedBox(width: Gap.md),
+              ],
+              Expanded(
+                child: Text(
+                  model?.name ?? 'Model Playground',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AnticTheme.displayFont,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: AnticColors.textPrimary,
+                  ),
+                ),
+              ),
+              if (!isMediaModel) ...[
+                const SizedBox(width: Gap.sm),
+                AnticSegmented<PlaygroundMode>(
+                  keyPrefix: 'pg-mode',
+                  selected: _mode,
+                  onChanged: (next) {
+                    setState(() => _mode = next);
+                    final cid = widget.hub.activePlaygroundConvId;
+                    if (cid != null) {
+                      unawaited(
+                        widget.controller.setConversationMode(cid, next),
+                      );
+                    }
+                  },
+                  segments: const [
+                    AnticSegment(
+                      value: PlaygroundMode.rawModel,
+                      label: 'Raw Model',
+                    ),
+                    AnticSegment(
+                      value: PlaygroundMode.agentic,
+                      label: 'Agentic Mode',
+                      icon: Icons.terminal_rounded,
+                    ),
+                  ],
+                ),
+                if (_mode == PlaygroundMode.agentic) ...[
+                  const SizedBox(width: Gap.sm),
+                  Tooltip(
+                    message: caps.supportsNativeTools
+                        ? 'Model supports native tool calling'
+                        : 'Using structured JSON fallback for tool calling',
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AnticColors.emerald.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(AnticRadii.pill),
+                        border: Border.all(color: AnticColors.emeraldLine),
+                      ),
+                      child: Text(
+                        caps.supportsNativeTools ? 'Tools · Native' : 'Tools · Fallback',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  AnticButton(
+                    key: const ValueKey('pg-permissions-btn'),
+                    label: 'Permissions',
+                    icon: Icons.shield_outlined,
+                    variant: AnticButtonVariant.outline,
+                    onPressed: _showToolPermissionsDialog,
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: isMediaModel
+              ? MediaGenerationView(
+                  workspace: widget.workspace,
+                  hub: widget.hub,
+                  controller: widget.controller,
+                )
+              : Row(
       children: [
         // 1. Conversation Sidebar (with optional model filter, never forcibly isolated)
         Container(
@@ -435,51 +554,14 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ],
                 ),
               ),
-              if (widget.hub.models.length > 1)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Gap.sm,
-                    0,
-                    Gap.sm,
-                    Gap.sm,
-                  ),
-                  child: DropdownButtonFormField<String?>(
-                    isExpanded: true,
-                    initialValue: _sidebarModelFilterId,
-                    dropdownColor: AnticColors.obsidian,
-                    decoration: const InputDecoration(
-                      labelText: 'Filter by model',
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 6,
-                      ),
-                    ),
-                    items: [
-                      const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('All Models', style: TextStyle(fontSize: 11.5)),
-                      ),
-                      for (final m in widget.hub.models)
-                        DropdownMenuItem<String?>(
-                          value: m.id,
-                          child: Text(
-                            m.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                        ),
-                    ],
-                    onChanged: (v) => setState(() => _sidebarModelFilterId = v),
-                  ),
-                ),
               const Divider(height: 1),
               Expanded(
-                child: filteredConvs.isEmpty
+                child: convs.isEmpty
                     ? Center(
                         child: Padding(
                           padding: const EdgeInsets.all(Gap.md),
                           child: Text(
-                            'No Model Playground chats yet.',
+                            'No chats yet.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 12,
@@ -490,34 +572,62 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                       )
                     : ListView.builder(
                         scrollCacheExtent: const ScrollCacheExtent.pixels(160),
-                        itemCount: filteredConvs.length,
+                        itemCount: convs.length,
                         itemBuilder: (context, i) {
-                          final c = filteredConvs[i];
+                          final c = convs[i];
                           final active =
                               c.id == widget.hub.activePlaygroundConvId;
-                          final convModel = widget.hub.models
-                              .where((m) => m.id == c.modelId)
-                              .firstOrNull;
+                          final isThinking = widget.hub.sendingPlaygroundConvIds
+                              .contains(c.id);
+                          final hasNewReply = widget.hub.unreadPlaygroundConvIds
+                              .contains(c.id);
                           return ListTile(
                             dense: true,
                             selected: active,
-                            title: Text(
-                              c.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            subtitle: convModel == null
-                                ? null
-                                : Text(
-                                    convModel.name,
+                            title: Row(
+                              children: [
+                                if (isThinking) ...[
+                                  Tooltip(
+                                    message: 'Model is thinking…',
+                                    child: SizedBox(
+                                      width: 11,
+                                      height: 11,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.7,
+                                        color: AnticColors.emerald,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ] else if (hasNewReply) ...[
+                                  Tooltip(
+                                    message: 'New response',
+                                    child: Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                        color: AnticColors.emerald,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    c.title,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 10.5,
-                                      color: AnticColors.textMuted,
+                                      fontSize: 12,
+                                      fontWeight: (hasNewReply || isThinking)
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
                                     ),
                                   ),
+                                ),
+                              ],
+                            ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -573,6 +683,12 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
             children: [
               Column(
                 children: [
+                  // Inline Tool Approval Prompt (only when destructive/privileged/network action needs approval)
+                  if (widget.hub.pendingApproval != null)
+                    _ToolApprovalBanner(
+                      request: widget.hub.pendingApproval!,
+                    ),
+
                   // Attachment/Model Compatibility Warnings (chat errors spawn inline below the user's message)
                   if (_attachmentError != null)
                     Padding(
@@ -635,8 +751,11 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, paneBox) {
+                        final contentMaxW = paneBox.maxWidth >= 900
+                            ? (paneBox.maxWidth * 0.80).clamp(680.0, 960.0)
+                            : paneBox.maxWidth;
                         final maxHumanW =
-                            (paneBox.maxWidth - Gap.lg * 2) * 0.77;
+                            (contentMaxW - Gap.lg * 2) * 0.77;
                         final msgs = widget.hub.activePlaygroundMessages;
                         final isStreaming = widget.hub.isSendingPlayground;
                         final streamingText =
@@ -654,68 +773,43 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                         }
                         return SelectionArea(
                           child: ListView.builder(
-                            padding: const EdgeInsets.all(Gap.lg),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: Gap.lg,
+                              vertical: Gap.lg,
+                            ),
                             scrollCacheExtent: const ScrollCacheExtent.pixels(220),
                             itemCount: msgs.length + (isStreaming ? 1 : 0),
                             itemBuilder: (context, i) {
+                              final Widget item;
                               if (i == msgs.length && isStreaming) {
-                                return _buildStreamingBubble(
+                                item = _buildStreamingBubble(
                                   streamingText,
                                   model?.name ?? '',
                                 );
+                              } else {
+                                final m = msgs[i];
+                                if (m.role == 'user') {
+                                  item = _buildHumanBubble(m, maxHumanW);
+                                } else if (m.role == 'error') {
+                                  item = _buildErrorBubble(m);
+                                } else {
+                                  item = _buildAssistantBubble(m);
+                                }
                               }
-                              final m = msgs[i];
-                              if (m.role == 'user') {
-                                return _buildHumanBubble(m, maxHumanW);
-                              }
-                              if (m.role == 'error') {
-                                return _buildErrorBubble(m);
-                              }
-                              return _buildAssistantBubble(m);
+                              return Center(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: contentMaxW,
+                                  ),
+                                  child: item,
+                                ),
+                              );
                             },
                           ),
                         );
                       },
                     ),
                   ),
-
-                  // Visible attachment validation error banner (e.g. file > 25 MB or unsupported ext)
-                  if (_attachmentError != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(Gap.md, 4, Gap.md, 4),
-                      child: InlineMessage.error(_attachmentError!),
-                    ),
-
-                  // Staged Attachment Previews above Composer
-                  if (_stagedAttachments.isNotEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Gap.md,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AnticColors.surfaceInput,
-                        border: Border(
-                          top: BorderSide(color: AnticColors.hairline),
-                        ),
-                      ),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final att in _stagedAttachments)
-                            _AttachmentChip(
-                              attachment: att,
-                              onRemove: () => setState(
-                                () => _stagedAttachments.removeWhere(
-                                  (a) => a.id == att.id,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
 
                   // Bottom Composer Row (shows ChatGPT-style LiveVoiceBar while recording)
                   Builder(
@@ -761,14 +855,22 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                           ),
                         );
                       }
-                      return Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          Gap.md,
-                          Gap.xs,
-                          Gap.md,
-                          Gap.md,
-                        ),
-                        child: Container(
+                      return LayoutBuilder(
+                        builder: (context, composerBox) {
+                          final maxComposerW = composerBox.maxWidth >= 900
+                              ? (composerBox.maxWidth * 0.80).clamp(680.0, 960.0)
+                              : composerBox.maxWidth;
+                          return Center(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: maxComposerW),
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  Gap.md,
+                                  Gap.xs,
+                                  Gap.md,
+                                  Gap.md,
+                                ),
+                                child: Container(
                           padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
                           decoration: BoxDecoration(
                             color: AnticColors.surfaceRaised,
@@ -776,8 +878,40 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                             border: Border.all(color: AnticColors.hairline),
                           ),
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              if (_attachmentError != null) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: InlineMessage.error(_attachmentError!),
+                                ),
+                              ],
+                              if (_stagedAttachments.isNotEmpty) ...[
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    2,
+                                    4,
+                                    2,
+                                    6,
+                                  ),
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      for (final att in _stagedAttachments)
+                                        _AttachmentChip(
+                                          attachment: att,
+                                          onRemove: () => setState(
+                                            () => _stagedAttachments.removeWhere(
+                                              (a) => a.id == att.id,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               TextField(
                                 key: const ValueKey('playground-input'),
                                 controller: _draftCtrl,
@@ -821,71 +955,92 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                   ),
                                   const SizedBox(width: 4),
                                   if (model != null)
-                                    InkWell(
-                                      key: const ValueKey(
-                                        'playground-settings-trigger',
-                                      ),
-                                      borderRadius: BorderRadius.circular(8),
-                                      onTap: () => setState(
-                                        () => _showSettingsPopup =
-                                            !_showSettingsPopup,
-                                      ),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 5,
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            ProviderLogo(
-                                              kind: conn?.kind ??
-                                                  (model.format ==
-                                                          ModelFormat.ollamaBlob
-                                                      ? ProviderKind.ollama
-                                                      : ProviderKind
-                                                          .openaiCompatible),
-                                              size: 14,
+                                    Tooltip(
+                                      message: widget.hub.isSendingPlayground
+                                          ? 'Wait for the current response to finish before switching models.'
+                                          : 'Switch model, thinking effort & temperature',
+                                      child: Opacity(
+                                        opacity: widget.hub.isSendingPlayground
+                                            ? 0.45
+                                            : 1.0,
+                                        child: InkWell(
+                                          key: const ValueKey(
+                                            'playground-settings-trigger',
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          onTap: widget.hub.isSendingPlayground
+                                              ? null
+                                              : () => setState(
+                                                    () => _showSettingsPopup =
+                                                        !_showSettingsPopup,
+                                                  ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 5,
                                             ),
-                                            const SizedBox(width: 6),
-                                            ConstrainedBox(
-                                              constraints: const BoxConstraints(
-                                                maxWidth: 160,
-                                              ),
-                                              child: Text(
-                                                model.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: AnticColors.textPrimary,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                ProviderLogo(
+                                                  kind: conn?.kind ??
+                                                      (model.format ==
+                                                              ModelFormat
+                                                                  .ollamaBlob
+                                                          ? ProviderKind.ollama
+                                                          : ProviderKind
+                                                              .openaiCompatible),
+                                                  size: 14,
                                                 ),
-                                              ),
-                                            ),
-                                            if (caps.supportsReasoning &&
-                                                _reasoningEffort.isNotEmpty &&
-                                                _reasoningEffort != 'Off') ...[
-                                              const SizedBox(width: 5),
-                                              Text(
-                                                _reasoningEffort,
-                                                style: TextStyle(
-                                                  fontSize: 11.5,
+                                                const SizedBox(width: 6),
+                                                ConstrainedBox(
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                    maxWidth: 160,
+                                                  ),
+                                                  child: Text(
+                                                    model.name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: AnticColors
+                                                          .textPrimary,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (caps.supportsReasoning &&
+                                                    _reasoningEffort
+                                                        .isNotEmpty &&
+                                                    _reasoningEffort !=
+                                                        'Off') ...[
+                                                  const SizedBox(width: 5),
+                                                  Text(
+                                                    _reasoningEffort,
+                                                    style: TextStyle(
+                                                      fontSize: 11.5,
+                                                      color:
+                                                          AnticColors.textMuted,
+                                                    ),
+                                                  ),
+                                                ],
+                                                const SizedBox(width: 3),
+                                                Icon(
+                                                  _showSettingsPopup
+                                                      ? Icons
+                                                          .keyboard_arrow_up_rounded
+                                                      : Icons
+                                                          .keyboard_arrow_down_rounded,
+                                                  size: 15,
                                                   color: AnticColors.textMuted,
                                                 ),
-                                              ),
-                                            ],
-                                            const SizedBox(width: 3),
-                                            Icon(
-                                              _showSettingsPopup
-                                                  ? Icons
-                                                      .keyboard_arrow_up_rounded
-                                                  : Icons
-                                                      .keyboard_arrow_down_rounded,
-                                              size: 15,
-                                              color: AnticColors.textMuted,
+                                              ],
                                             ),
-                                          ],
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -976,6 +1131,10 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                             ],
                           ),
                         ),
+                      ),
+                            ),
+                          );
+                        },
                       );
                     },
                   ),
@@ -983,32 +1142,74 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
               ),
 
               // Compact Antigravity-Style Model, Effort & Temperature Popup
-              if (_showSettingsPopup && model != null)
-                Positioned(
-                  left: Gap.md,
-                  bottom: 98,
-                  child: _BottomRightModelSettingsPopup(
-                    activeModel: model,
-                    allModels: widget.hub.models,
-                    providers: widget.hub.providers,
-                    capabilities: caps,
-                    temperature: _temperature,
-                    reasoningEffort: _reasoningEffort,
-                    onSelectModel: _switchModel,
-                    onTemperatureChanged: (v) {
-                      setState(() => _temperature = v);
-                      unawaited(_persistSettings());
+              // Anchored directly above the centered composer's model selector.
+              if (_showSettingsPopup &&
+                  model != null &&
+                  !widget.hub.isSendingPlayground)
+                Positioned.fill(
+                  child: LayoutBuilder(
+                    builder: (context, stackBox) {
+                      final maxComposerW = stackBox.maxWidth >= 900
+                          ? (stackBox.maxWidth * 0.80).clamp(680.0, 960.0)
+                          : stackBox.maxWidth;
+                      final composerLeft =
+                          ((stackBox.maxWidth - maxComposerW) / 2) + Gap.md;
+                      final popupLeft = (composerLeft + 34).clamp(
+                        Gap.md,
+                        (stackBox.maxWidth - 296).clamp(Gap.md, 4000.0),
+                      );
+                      return Stack(
+                        children: [
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () =>
+                                  setState(() => _showSettingsPopup = false),
+                              child: const ColoredBox(color: Colors.transparent),
+                            ),
+                          ),
+                          Positioned(
+                            left: popupLeft,
+                            bottom: 98,
+                            child: _BottomRightModelSettingsPopup(
+                              activeModel: model,
+                              allModels: widget.hub.models,
+                              providers: widget.hub.providers,
+                              capabilities: caps,
+                              temperature: _temperature,
+                              reasoningEffort: _reasoningEffort,
+                              onSelectModel: _switchModel,
+                              onSelectModelAndEffort: (m, effort) {
+                                if (m.id != model.id) {
+                                  _switchModel(m);
+                                }
+                                setState(() => _reasoningEffort = effort);
+                                unawaited(_persistSettings());
+                              },
+                              onTemperatureChanged: (v) {
+                                setState(() => _temperature = v);
+                                unawaited(_persistSettings());
+                              },
+                              onReasoningEffortChanged: (v) {
+                                setState(() => _reasoningEffort = v);
+                                unawaited(_persistSettings());
+                              },
+                              onResetDefaults: () =>
+                                  _resetToModelDefaults(model),
+                              onClose: () =>
+                                  setState(() => _showSettingsPopup = false),
+                            ),
+                          ),
+                        ],
+                      );
                     },
-                    onReasoningEffortChanged: (v) {
-                      setState(() => _reasoningEffort = v);
-                      unawaited(_persistSettings());
-                    },
-                    onResetDefaults: () => _resetToModelDefaults(model),
-                    onClose: () => setState(() => _showSettingsPopup = false),
                   ),
                 ),
             ],
           ),
+        ),
+      ],
+    ),
         ),
       ],
     );
@@ -1112,8 +1313,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Responding model label + Copy & Workspace TTS controls
-            SelectionContainer.disabled(
-              child: Row(
+            Row(
                 children: [
                   if (m.modelRef.isNotEmpty) ...[
                     Icon(
@@ -1260,7 +1460,6 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ),
               ],
             ),
-            ),
             if (isThisMsg && _ttsState.errorMessage != null) ...[
               const SizedBox(height: 4),
               Text(
@@ -1269,34 +1468,15 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
               ),
             ],
             if (m.reasoningText.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              AnticThinkingAccordion(thinkingText: m.reasoningText),
+            ],
+            if (m.toolEvents.isNotEmpty) ...[
               const SizedBox(height: 6),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                dense: true,
-                title: Text(
-                  'Reasoning Trace',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AnticColors.emerald,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      m.reasoningText,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: AnticColors.textSecondary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              _ToolActivityTimeline(records: m.toolEvents),
             ],
             const SizedBox(height: 6),
-            Text(m.content),
+            RichMessageRenderer(content: m.content),
           ],
         ),
       ),
@@ -1304,6 +1484,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   }
 
   Widget _buildStreamingBubble(String text, String modelName) {
+    final liveTools = widget.hub.liveToolTimeline;
+    final liveReasoning = widget.hub.streamingPlaygroundReasoning;
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Container(
@@ -1335,7 +1517,16 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ],
                 ),
               ),
-            if (text.isEmpty)
+            if (liveReasoning.isNotEmpty || (text.isEmpty && liveTools.isEmpty))
+              AnticThinkingAccordion(
+                thinkingText: liveReasoning,
+                isStreaming: true,
+              ),
+            if (liveTools.isNotEmpty) ...[
+              _ToolActivityTimeline(records: liveTools, initiallyExpanded: true),
+              const SizedBox(height: 6),
+            ],
+            if (text.isEmpty && liveTools.isNotEmpty)
               Row(
                 children: [
                   SizedBox(
@@ -1348,7 +1539,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Generating response…',
+                    'Executing tools…',
                     style: TextStyle(
                       fontSize: 12.5,
                       color: AnticColors.textMuted,
@@ -1356,12 +1547,348 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ),
                 ],
               )
-            else
-              Text(text),
+            else if (text.isNotEmpty)
+              RichMessageRenderer(content: text),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _showToolPermissionsDialog() async {
+    var policy = widget.hub.toolPolicy;
+    await showDialog<void>(
+      context: context,
+      barrierColor: AnticColors.barrier,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          backgroundColor: AnticColors.obsidian,
+          title: const Text(
+            'Agentic Mode Tool Permissions',
+            style: TextStyle(fontSize: 15),
+          ),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Filesystem Read & Search'),
+                    subtitle: const Text('Workspace-scoped only'),
+                    value: policy.allowFilesystemRead,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(allowFilesystemRead: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Filesystem Create, Edit & Move'),
+                    subtitle: const Text('Workspace-scoped only'),
+                    value: policy.allowFilesystemWrite,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(allowFilesystemWrite: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Filesystem Delete (Always Approves)'),
+                    value: policy.allowFilesystemDelete,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(allowFilesystemDelete: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Terminal & Process Execution'),
+                    value: policy.allowTerminal,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(allowTerminal: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Development Tools (Tests & Build)'),
+                    value: policy.allowDevTools,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(allowDevTools: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Conversation Recall Tools'),
+                    subtitle: const Text('Explicit search/get tools only'),
+                    value: policy.allowConversationRecall,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(allowConversationRecall: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('External Web Search'),
+                    value: policy.allowWebSearch,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(allowWebSearch: v),
+                    ),
+                  ),
+                  const Divider(),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Approve Destructive Commands'),
+                    value: policy.requireApprovalForDestructive,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(
+                        requireApprovalForDestructive: v,
+                      ),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Approve Installs & Privileged Ops'),
+                    value: policy.requireApprovalForInstallOrPrivileged,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(
+                        requireApprovalForInstallOrPrivileged: v,
+                      ),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Approve External Network Commands'),
+                    value: policy.requireApprovalForNetwork,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(
+                        requireApprovalForNetwork: v,
+                      ),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Structured Tool Fallback'),
+                    subtitle: const Text(
+                      'For models without native tool calling',
+                    ),
+                    value: policy.enableStructuredToolFallback,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(
+                        enableStructuredToolFallback: v,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            AnticButton(
+              label: 'Save Policy',
+              onPressed: () async {
+                await widget.controller.updateToolPolicy(policy);
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ToolApprovalBanner extends StatelessWidget {
+  const _ToolApprovalBanner({required this.request});
+
+  final ToolApprovalRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDestructive = request.riskLevel == ToolRiskLevel.destructive;
+    final accent = isDestructive ? AnticColors.danger : AnticColors.heritageGold;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(Gap.md, Gap.sm, Gap.md, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.65)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.shield_outlined, size: 16, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Approval Required — ${request.summary}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: AnticColors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: AnticColors.surfaceInput,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              '${request.toolName}: ${request.detail}',
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 11.5,
+                color: AnticColors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              AnticButton(
+                label: 'Deny',
+                variant: AnticButtonVariant.outline,
+                onPressed: request.deny,
+              ),
+              const SizedBox(width: 8),
+              AnticButton(
+                label: 'Approve & Run',
+                icon: Icons.check_rounded,
+                onPressed: request.approve,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToolActivityTimeline extends StatelessWidget {
+  const _ToolActivityTimeline({
+    required this.records,
+    this.initiallyExpanded = false,
+  });
+
+  final List<PlaygroundToolExecutionRecord> records;
+  final bool initiallyExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+        decoration: BoxDecoration(
+          color: AnticColors.surfaceInput,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AnticColors.hairline),
+        ),
+        child: ExpansionTile(
+          initiallyExpanded: initiallyExpanded,
+          dense: true,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 10),
+          title: Row(
+            children: [
+              Icon(
+                Icons.terminal_rounded,
+                size: 14,
+                color: AnticColors.emerald,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Tool Activity (${records.length})',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: AnticColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          children: [
+            for (final r in records)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AnticColors.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          r.toolName,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AnticColors.emerald,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          r.status.label,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: r.status == ToolExecutionStatus.failed ||
+                                    r.status == ToolExecutionStatus.denied
+                                ? AnticColors.danger
+                                : AnticColors.textMuted,
+                          ),
+                        ),
+                        if (r.exitCode != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            'exit ${r.exitCode}',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        if (r.durationMs > 0)
+                          Text(
+                            '${r.durationMs} ms',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (r.output.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        r.output.length > 600
+                            ? '${r.output.substring(0, 600)}…'
+                            : r.output,
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          color: AnticColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
   }
 }
 
@@ -1449,7 +1976,7 @@ class _AttachmentChip extends StatelessWidget {
 
 /// Compact Antigravity-style popup containing ONLY Model selection,
 /// model-native Reasoning Effort (when supported), and Temperature.
-class _BottomRightModelSettingsPopup extends StatelessWidget {
+class _BottomRightModelSettingsPopup extends StatefulWidget {
   const _BottomRightModelSettingsPopup({
     required this.activeModel,
     required this.allModels,
@@ -1458,6 +1985,7 @@ class _BottomRightModelSettingsPopup extends StatelessWidget {
     required this.temperature,
     required this.reasoningEffort,
     required this.onSelectModel,
+    required this.onSelectModelAndEffort,
     required this.onTemperatureChanged,
     required this.onReasoningEffortChanged,
     required this.onResetDefaults,
@@ -1471,14 +1999,27 @@ class _BottomRightModelSettingsPopup extends StatelessWidget {
   final double temperature;
   final String reasoningEffort;
   final ValueChanged<WorkspaceModel> onSelectModel;
+  final void Function(WorkspaceModel model, String effort)
+      onSelectModelAndEffort;
   final ValueChanged<double> onTemperatureChanged;
   final ValueChanged<String> onReasoningEffortChanged;
   final VoidCallback onResetDefaults;
   final VoidCallback onClose;
 
   @override
+  State<_BottomRightModelSettingsPopup> createState() =>
+      _BottomRightModelSettingsPopupState();
+}
+
+class _BottomRightModelSettingsPopupState
+    extends State<_BottomRightModelSettingsPopup> {
+  WorkspaceModel? _flyoutModel;
+  ModelCapabilities? _flyoutCaps;
+  double _flyoutTopOffset = 28;
+
+  @override
   Widget build(BuildContext context) {
-    return Material(
+    final mainCard = Material(
       color: AnticColors.obsidian,
       elevation: 14,
       borderRadius: BorderRadius.circular(12),
@@ -1508,7 +2049,7 @@ class _BottomRightModelSettingsPopup extends StatelessWidget {
                   ),
                   const Spacer(),
                   InkWell(
-                    onTap: onResetDefaults,
+                    onTap: widget.onResetDefaults,
                     borderRadius: BorderRadius.circular(4),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -1526,7 +2067,7 @@ class _BottomRightModelSettingsPopup extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                   InkWell(
-                    onTap: onClose,
+                    onTap: widget.onClose,
                     borderRadius: BorderRadius.circular(4),
                     child: Icon(
                       Icons.close_rounded,
@@ -1538,119 +2079,134 @@ class _BottomRightModelSettingsPopup extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 160),
+                constraints: const BoxConstraints(maxHeight: 190),
                 child: ListView.builder(
                   shrinkWrap: true,
-                  itemCount: allModels.length,
+                  itemCount: widget.allModels.length,
                   itemBuilder: (ctx, i) {
-                    final m = allModels[i];
-                    final selected = m.id == activeModel.id;
-                    final conn = providers
+                    final m = widget.allModels[i];
+                    final selected = m.id == widget.activeModel.id;
+                    final isHovered = _flyoutModel?.id == m.id;
+                    final conn = widget.providers
                         .where((p) => p.id == m.providerConnectionId)
                         .firstOrNull;
                     final mCaps = ModelCapabilitiesResolver.resolve(
                       m,
                       connection: conn,
                     );
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () => onSelectModel(m),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          color: selected
-                              ? AnticColors.mutedEmerald.withValues(alpha: 0.35)
-                              : null,
-                        ),
-                        child: Row(
-                          children: [
-                            ProviderLogo(
-                              kind: conn?.kind ??
-                                  (m.format == ModelFormat.ollamaBlob
-                                      ? ProviderKind.ollama
-                                      : ProviderKind.openaiCompatible),
-                              size: 14,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                m.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.normal,
-                                ),
+                    return MouseRegion(
+                      onEnter: (_) {
+                        if (mCaps.supportsReasoning) {
+                          setState(() {
+                            _flyoutModel = m;
+                            _flyoutCaps = mCaps;
+                            _flyoutTopOffset = (26.0 + i * 32.0).clamp(
+                              12.0,
+                              150.0,
+                            );
+                          });
+                        } else if (_flyoutModel != null) {
+                          setState(() {
+                            _flyoutModel = null;
+                            _flyoutCaps = null;
+                          });
+                        }
+                      },
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          widget.onSelectModel(m);
+                          if (mCaps.supportsReasoning) {
+                            setState(() {
+                              _flyoutModel = m;
+                              _flyoutCaps = mCaps;
+                              _flyoutTopOffset = (26.0 + i * 32.0).clamp(
+                                12.0,
+                                150.0,
+                              );
+                            });
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: selected
+                                ? AnticColors.mutedEmerald.withValues(
+                                    alpha: 0.35,
+                                  )
+                                : isHovered
+                                    ? AnticColors.surfaceInput
+                                    : null,
+                          ),
+                          child: Row(
+                            children: [
+                              ProviderLogo(
+                                kind: conn?.kind ??
+                                    (m.format == ModelFormat.ollamaBlob
+                                        ? ProviderKind.ollama
+                                        : ProviderKind.openaiCompatible),
+                                size: 14,
                               ),
-                            ),
-                            if (mCaps.supportsReasoning)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
+                              const SizedBox(width: 8),
+                              Expanded(
                                 child: Text(
-                                  selected && reasoningEffort.isNotEmpty
-                                      ? reasoningEffort
-                                      : 'Medium',
+                                  m.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 10.5,
-                                    color: AnticColors.textMuted,
+                                    fontSize: 12,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
                                   ),
                                 ),
                               ),
-                            if (selected)
-                              Icon(
-                                Icons.check_rounded,
-                                size: 15,
-                                color: AnticColors.emerald,
-                              ),
-                          ],
+                              if (mCaps.supportsReasoning)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: Text(
+                                    selected && widget.reasoningEffort.isNotEmpty
+                                        ? widget.reasoningEffort
+                                        : 'Medium',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: AnticColors.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              if (selected && !isHovered)
+                                Icon(
+                                  Icons.check_rounded,
+                                  size: 15,
+                                  color: AnticColors.emerald,
+                                )
+                              else if (mCaps.supportsReasoning)
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 15,
+                                  color: isHovered
+                                      ? AnticColors.emerald
+                                      : AnticColors.textMuted,
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     );
                   },
                 ),
               ),
-              if (capabilities.supportsReasoning) ...[
-                const Divider(height: 14),
-                Text(
-                  'Thinking Effort',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AnticColors.textMuted,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final level in capabilities.supportedReasoningEfforts)
-                      ChoiceChip(
-                        label: Text(
-                          level,
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                        selected:
-                            (reasoningEffort.isEmpty ? 'Off' : reasoningEffort)
-                                .toLowerCase() ==
-                            level.toLowerCase(),
-                        onSelected: (_) => onReasoningEffortChanged(level),
-                      ),
-                  ],
-                ),
-              ],
               const Divider(height: 14),
               Row(
                 children: [
                   const Text('Temperature', style: TextStyle(fontSize: 11.5)),
                   const SizedBox(width: 6),
                   Text(
-                    '(default ${capabilities.defaultTemperature.toStringAsFixed(2)})',
+                    '(default ${widget.capabilities.defaultTemperature.toStringAsFixed(2)})',
                     style: TextStyle(
                       fontSize: 10.5,
                       color: AnticColors.textMuted,
@@ -1658,22 +2214,151 @@ class _BottomRightModelSettingsPopup extends StatelessWidget {
                   ),
                   const Spacer(),
                   Text(
-                    temperature.toStringAsFixed(2),
+                    widget.temperature.toStringAsFixed(2),
                     style: TextStyle(fontSize: 11.5, color: AnticColors.emerald),
                   ),
                 ],
               ),
               Slider(
-                value: temperature.clamp(0.0, capabilities.maxTemperature),
+                value: widget.temperature.clamp(
+                  0.0,
+                  widget.capabilities.maxTemperature,
+                ),
                 min: 0.0,
-                max: capabilities.maxTemperature,
-                divisions: (capabilities.maxTemperature * 20).round(),
-                onChanged: onTemperatureChanged,
+                max: widget.capabilities.maxTemperature,
+                divisions: (widget.capabilities.maxTemperature * 20).round(),
+                onChanged: widget.onTemperatureChanged,
               ),
             ],
           ),
         ),
       ),
+    );
+
+    final flyoutModel = _flyoutModel;
+    final flyoutCaps = _flyoutCaps;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        mainCard,
+        if (flyoutModel != null &&
+            flyoutCaps != null &&
+            flyoutCaps.supportsReasoning) ...[
+          const SizedBox(width: 6),
+          Padding(
+            padding: EdgeInsets.only(top: _flyoutTopOffset),
+            child: Material(
+              color: AnticColors.obsidian,
+              elevation: 14,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                key: const ValueKey('thinking-effort-flyout'),
+                width: 168,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AnticColors.emeraldLine),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        children: [
+                          Text(
+                            'Thinking effort',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                          const Spacer(),
+                          Tooltip(
+                            message:
+                                'Controls how deeply ${flyoutModel.name} reasons before answering.',
+                            child: Icon(
+                              Icons.info_outline_rounded,
+                              size: 13,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    for (final level in flyoutCaps.supportedReasoningEfforts)
+                      Builder(
+                        builder: (context) {
+                          final isSelectedModel =
+                              flyoutModel.id == widget.activeModel.id;
+                          final currentEffort = isSelectedModel
+                              ? (widget.reasoningEffort.isEmpty
+                                  ? 'Medium'
+                                  : widget.reasoningEffort)
+                              : 'Medium';
+                          final isCurrent =
+                              currentEffort.toLowerCase() ==
+                              level.toLowerCase();
+                          return InkWell(
+                            key: ValueKey('effort-option-${level.toLowerCase()}'),
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () {
+                              widget.onSelectModelAndEffort(flyoutModel, level);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                color: isCurrent
+                                    ? AnticColors.mutedEmerald.withValues(
+                                        alpha: 0.28,
+                                      )
+                                    : null,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      level,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: isCurrent
+                                            ? FontWeight.w600
+                                            : FontWeight.normal,
+                                        color: AnticColors.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (isCurrent)
+                                    Icon(
+                                      Icons.check_rounded,
+                                      size: 14,
+                                      color: AnticColors.emerald,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

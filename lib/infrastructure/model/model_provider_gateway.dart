@@ -207,6 +207,23 @@ class ModelProviderGateway {
             discoveredModels: list,
           );
 
+        case ProviderKind.comfyUi:
+          await _dio.get<dynamic>('$base/system_stats');
+          return ProviderVerifyResult(
+            ok: true,
+            message: 'Connected to ComfyUI at $base.',
+          );
+
+        case ProviderKind.anticManagedRuntime:
+          final res = await _dio.get<Map<String, dynamic>>('$base/health');
+          final ok = res.data?['ok'] == true;
+          return ProviderVerifyResult(
+            ok: ok,
+            message: ok
+                ? 'ANTIC Managed Runtime healthy (${res.data?['device'] ?? 'local'}).'
+                : 'ANTIC Managed Runtime is not running.',
+          );
+
         case ProviderKind.openai:
         case ProviderKind.openRouter:
         case ProviderKind.lmStudio:

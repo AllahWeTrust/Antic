@@ -12,6 +12,25 @@ abstract interface class ModelRepository {
   Future<void> saveModel(WorkspaceModel model);
   Future<void> deleteModel(String modelId);
 
+  /// Searches workspaces on the same physical host for an already-acquired
+  /// model matching [checksumSha256], ([sourceRepo] + [variant]), or [localPath]
+  /// so ANTIC can deduplicate without re-downloading.
+  Future<WorkspaceModel?> findReusableModelOnHost({
+    required List<String> hostWorkspaceIds,
+    String checksumSha256 = '',
+    String sourceRepo = '',
+    String variant = '',
+    String modelIdentifier = '',
+  });
+
+  /// Counts how many registered models across ALL workspaces currently
+  /// reference [localPath] (excluding [excludeModelId]). Used for safe
+  /// reference-counted deletion.
+  Future<int> countReferencesToLocalPath(
+    String localPath, {
+    String? excludeModelId,
+  });
+
   Future<List<ModelPlaygroundConversation>> listPlaygroundConversations(
     String workspaceId,
   );
