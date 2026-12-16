@@ -214,6 +214,10 @@ class AgentSkills extends Table {
   TextColumn get name => text()();
   TextColumn get description => text()();
   BoolColumn get enabled => boolean().withDefault(const Constant(true))();
+  TextColumn get instructions => text().withDefault(const Constant(''))();
+  TextColumn get version => text().withDefault(const Constant('1.0.0'))();
+  TextColumn get source => text().withDefault(const Constant('Local'))();
+  TextColumn get filesJson => text().withDefault(const Constant('[]'))();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -229,6 +233,11 @@ class AgentTools extends Table {
   BoolColumn get enabled => boolean().withDefault(const Constant(true))();
   TextColumn get permissionLevel =>
       text().withDefault(const Constant('Standard'))();
+  TextColumn get inputSchemaJson =>
+      text().withDefault(const Constant('{"type":"object","properties":{}}'))();
+  TextColumn get source => text().withDefault(const Constant('Builtin'))();
+  TextColumn get configJson => text().withDefault(const Constant('{}'))();
+  TextColumn get lastResult => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -243,6 +252,21 @@ class AgentMcpServers extends Table {
   TextColumn get endpoint => text()();
   TextColumn get status => text().withDefault(const Constant('Disconnected'))();
   TextColumn get toolsSummary => text().withDefault(const Constant(''))();
+  TextColumn get description => text().withDefault(const Constant(''))();
+  TextColumn get transport =>
+      text().withDefault(const Constant('streamable_http'))();
+  TextColumn get argsJson => text().withDefault(const Constant('[]'))();
+  TextColumn get envJson => text().withDefault(const Constant('{}'))();
+  TextColumn get authHeader => text().withDefault(const Constant(''))();
+  BoolColumn get enabled => boolean().withDefault(const Constant(true))();
+  TextColumn get discoveredToolsJson =>
+      text().withDefault(const Constant('[]'))();
+  TextColumn get discoveredResourcesJson =>
+      text().withDefault(const Constant('[]'))();
+  TextColumn get discoveredPromptsJson =>
+      text().withDefault(const Constant('[]'))();
+  TextColumn get lastError => text().nullable()();
+  IntColumn get lastCheckedAt => integer().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -257,6 +281,9 @@ class AgentKnowledgeFiles extends Table {
   TextColumn get sourceType => text()();
   TextColumn get sizeLabel => text()();
   BoolColumn get indexed => boolean().withDefault(const Constant(true))();
+  TextColumn get filePath => text().withDefault(const Constant(''))();
+  TextColumn get contentExcerpt => text().withDefault(const Constant(''))();
+  TextColumn get indexError => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -315,6 +342,10 @@ class WorkspaceModels extends Table {
   TextColumn get validationStatus =>
       text().withDefault(const Constant('registered'))();
   TextColumn get validationNotes => text().withDefault(const Constant(''))();
+  TextColumn get inferenceStatus =>
+      text().withDefault(const Constant('not_configured'))();
+  TextColumn get inferenceNotes => text().withDefault(const Constant(''))();
+  TextColumn get capabilitiesJson => text().withDefault(const Constant('[]'))();
   BoolColumn get metadataVerified =>
       boolean().withDefault(const Constant(false))();
   IntColumn get sizeBytes => integer().nullable()();
@@ -334,6 +365,10 @@ class ModelPlaygroundConversations extends Table {
   TextColumn get title => text()();
   TextColumn get systemPrompt => text().withDefault(const Constant(''))();
   RealColumn get temperature => real().withDefault(const Constant(0.7))();
+  RealColumn get topP => real().withDefault(const Constant(0.95))();
+  IntColumn get maxTokens => integer().withDefault(const Constant(2048))();
+  TextColumn get reasoningEffort => text().withDefault(const Constant(''))();
+  TextColumn get mode => text().withDefault(const Constant('raw_model'))();
   IntColumn get updatedAt => integer()();
 
   @override
@@ -348,6 +383,9 @@ class ModelPlaygroundMessages extends Table {
   TextColumn get role => text()();
   TextColumn get content => text()();
   TextColumn get modelRef => text().withDefault(const Constant(''))();
+  TextColumn get attachmentsJson => text().withDefault(const Constant('[]'))();
+  TextColumn get reasoningText => text().withDefault(const Constant(''))();
+  TextColumn get toolEventsJson => text().withDefault(const Constant('[]'))();
   IntColumn get createdAt => integer()();
 
   @override
@@ -376,6 +414,73 @@ class AgentExecutionLogs extends Table {
   Set<Column> get primaryKey => {id};
 }
 
+/// Workspace-scoped Speech (STT / TTS) provider connections (schema v11).
+@DataClassName('SpeechProviderConnRow')
+@TableIndex(name: 'idx_speech_conn_ws', columns: {#workspaceId})
+class SpeechProviderConnections extends Table {
+  TextColumn get id => text()();
+  TextColumn get workspaceId => text()();
+  TextColumn get kind => text()();
+  TextColumn get name => text()();
+  TextColumn get endpointUrl => text()();
+  TextColumn get apiKey => text().withDefault(const Constant(''))();
+  TextColumn get extraConfigJson => text().withDefault(const Constant('{}'))();
+  BoolColumn get enabled => boolean().withDefault(const Constant(true))();
+  BoolColumn get isConnected => boolean().withDefault(const Constant(false))();
+  IntColumn get lastVerifiedAt => integer().nullable()();
+  TextColumn get lastError => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// Workspace-scoped default Voice & Speech settings (schema v11).
+@DataClassName('WorkspaceSpeechSettingsRow')
+class WorkspaceSpeechSettingsTable extends Table {
+  TextColumn get workspaceId => text()();
+  TextColumn get defaultTtsConnectionId => text().nullable()();
+  TextColumn get defaultSttConnectionId => text().nullable()();
+  TextColumn get ttsVoiceId => text().withDefault(const Constant(''))();
+  TextColumn get ttsLanguage => text().withDefault(const Constant('en-US'))();
+  RealColumn get ttsSpeed => real().withDefault(const Constant(1.0))();
+  RealColumn get ttsPitch => real().withDefault(const Constant(1.0))();
+  RealColumn get ttsVolume => real().withDefault(const Constant(1.0))();
+  TextColumn get sttLanguage => text().withDefault(const Constant('en'))();
+  BoolColumn get sttAutoDetect => boolean().withDefault(const Constant(true))();
+  TextColumn get sttMicrophoneId => text().withDefault(const Constant(''))();
+  BoolColumn get autoSpeakResponses =>
+      boolean().withDefault(const Constant(false))();
+  BoolColumn get continuousVoiceMode =>
+      boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {workspaceId};
+}
+
+/// Workspace-scoped generated image & video assets (schema v12).
+@DataClassName('GeneratedMediaRow')
+@TableIndex(name: 'idx_media_ws', columns: {#workspaceId, #createdAt})
+class GeneratedMediaItems extends Table {
+  TextColumn get id => text()();
+  TextColumn get workspaceId => text()();
+  TextColumn get modelId => text()();
+  TextColumn get runtimeEndpoint => text()();
+  TextColumn get task => text()();
+  TextColumn get prompt => text()();
+  TextColumn get negativePrompt => text().withDefault(const Constant(''))();
+  TextColumn get filePath => text()();
+  TextColumn get mimeType => text()();
+  IntColumn get width => integer().withDefault(const Constant(512))();
+  IntColumn get height => integer().withDefault(const Constant(512))();
+  IntColumn get durationSeconds => integer().withDefault(const Constant(0))();
+  IntColumn get fps => integer().withDefault(const Constant(0))();
+  TextColumn get paramsJson => text().withDefault(const Constant('{}'))();
+  IntColumn get createdAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
 @DriftDatabase(
   tables: [
     Workspaces,
@@ -398,6 +503,9 @@ class AgentExecutionLogs extends Table {
     WorkspaceModels,
     ModelPlaygroundConversations,
     ModelPlaygroundMessages,
+    SpeechProviderConnections,
+    WorkspaceSpeechSettingsTable,
+    GeneratedMediaItems,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -417,7 +525,7 @@ class AppDatabase extends _$AppDatabase {
   );
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 12;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -499,6 +607,74 @@ class AppDatabase extends _$AppDatabase {
       if (from >= 4 && from < 7) {
         await m.addColumn(providerConnections, providerConnections.requestTemplate);
         await m.addColumn(providerConnections, providerConnections.templateConfigJson);
+      }
+      if (from >= 2 && from < 8) {
+        await m.addColumn(agentSkills, agentSkills.instructions);
+        await m.addColumn(agentSkills, agentSkills.version);
+        await m.addColumn(agentSkills, agentSkills.source);
+        await m.addColumn(agentSkills, agentSkills.filesJson);
+        await m.addColumn(agentTools, agentTools.inputSchemaJson);
+        await m.addColumn(agentTools, agentTools.source);
+        await m.addColumn(agentTools, agentTools.configJson);
+        await m.addColumn(agentTools, agentTools.lastResult);
+        await m.addColumn(agentMcpServers, agentMcpServers.description);
+        await m.addColumn(agentMcpServers, agentMcpServers.transport);
+        await m.addColumn(agentMcpServers, agentMcpServers.argsJson);
+        await m.addColumn(agentMcpServers, agentMcpServers.envJson);
+        await m.addColumn(agentMcpServers, agentMcpServers.authHeader);
+        await m.addColumn(agentMcpServers, agentMcpServers.enabled);
+        await m.addColumn(agentMcpServers, agentMcpServers.discoveredToolsJson);
+        await m.addColumn(agentMcpServers, agentMcpServers.discoveredResourcesJson);
+        await m.addColumn(agentMcpServers, agentMcpServers.discoveredPromptsJson);
+        await m.addColumn(agentMcpServers, agentMcpServers.lastError);
+        await m.addColumn(agentMcpServers, agentMcpServers.lastCheckedAt);
+        await m.addColumn(agentKnowledgeFiles, agentKnowledgeFiles.filePath);
+        await m.addColumn(agentKnowledgeFiles, agentKnowledgeFiles.contentExcerpt);
+        await m.addColumn(agentKnowledgeFiles, agentKnowledgeFiles.indexError);
+      }
+      if (from >= 4 && from < 9) {
+        await m.addColumn(workspaceModels, workspaceModels.inferenceStatus);
+        await m.addColumn(workspaceModels, workspaceModels.inferenceNotes);
+      }
+      if (from >= 4 && from < 10) {
+        await m.addColumn(
+          modelPlaygroundConversations,
+          modelPlaygroundConversations.topP,
+        );
+        await m.addColumn(
+          modelPlaygroundConversations,
+          modelPlaygroundConversations.maxTokens,
+        );
+        await m.addColumn(
+          modelPlaygroundConversations,
+          modelPlaygroundConversations.reasoningEffort,
+        );
+        await m.addColumn(
+          modelPlaygroundMessages,
+          modelPlaygroundMessages.attachmentsJson,
+        );
+        await m.addColumn(
+          modelPlaygroundMessages,
+          modelPlaygroundMessages.reasoningText,
+        );
+      }
+      if (from < 11) {
+        await m.createTable(speechProviderConnections);
+        await m.createTable(workspaceSpeechSettingsTable);
+      }
+      if (from < 12) {
+        await m.createTable(generatedMediaItems);
+        if (from >= 4) {
+          await m.addColumn(workspaceModels, workspaceModels.capabilitiesJson);
+          await m.addColumn(
+            modelPlaygroundConversations,
+            modelPlaygroundConversations.mode,
+          );
+          await m.addColumn(
+            modelPlaygroundMessages,
+            modelPlaygroundMessages.toolEventsJson,
+          );
+        }
       }
     },
     beforeOpen: (details) async {

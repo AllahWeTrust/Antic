@@ -584,8 +584,7 @@ class RequestInspectionRecord {
     final out = <String, String>{};
     for (final e in raw.entries) {
       final lower = e.key.toLowerCase();
-      if (lower == 'authorization' ||
-          lower == 'x-api-key' ||
+      if (lower.contains('auth') ||
           lower.contains('token') ||
           lower.contains('secret') ||
           lower.contains('key')) {
@@ -604,7 +603,10 @@ class RequestInspectionRecord {
     for (final e in {...uri.queryParameters, ...queryParams}.entries) {
       final lower = e.key.toLowerCase();
       sanitizedQuery[e.key] =
-          (lower.contains('key') || lower.contains('token'))
+          (lower.contains('key') ||
+              lower.contains('token') ||
+              lower.contains('auth') ||
+              lower.contains('secret'))
           ? '••••••••'
           : '${e.value}';
     }

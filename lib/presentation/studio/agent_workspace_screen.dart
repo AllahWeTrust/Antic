@@ -12,6 +12,7 @@ import '../../core/theme/antic_colors.dart';
 import '../../core/theme/antic_theme.dart';
 import '../../core/widgets/agent_icons.dart';
 import '../../core/widgets/antic_button.dart';
+import '../../core/widgets/antic_confirm_dialog.dart';
 import '../../core/widgets/antic_panel.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
@@ -266,6 +267,12 @@ class _AgentWorkspaceScreenState extends ConsumerState<AgentWorkspaceScreen> {
           _reload();
         },
         onDelete: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Delete Memory?',
+            message: 'Permanently delete this memory record from the agent?',
+          );
+          if (!ok) return;
           await _repo.deleteMemory(id);
           _reload();
         },
@@ -308,6 +315,12 @@ class _AgentWorkspaceScreenState extends ConsumerState<AgentWorkspaceScreen> {
           _reload();
         },
         onDelete: (s) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Remove Skill?',
+            message: 'Remove skill "${s.name}" from this agent?',
+          );
+          if (!ok) return;
           await _repo.deleteSkill(s.id);
           _reload();
         },
@@ -346,6 +359,12 @@ class _AgentWorkspaceScreenState extends ConsumerState<AgentWorkspaceScreen> {
           _reload();
         },
         onDelete: (t) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Remove Tool?',
+            message: 'Remove tool "${t.name}" from this agent?',
+          );
+          if (!ok) return;
           await _repo.deleteTool(t.id);
           _reload();
         },
@@ -367,6 +386,12 @@ class _AgentWorkspaceScreenState extends ConsumerState<AgentWorkspaceScreen> {
           _reload();
         },
         onDelete: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Delete MCP Server?',
+            message: 'Remove this MCP server configuration from the agent?',
+          );
+          if (!ok) return;
           await _repo.deleteMcpServer(id);
           _reload();
         },
@@ -388,6 +413,12 @@ class _AgentWorkspaceScreenState extends ConsumerState<AgentWorkspaceScreen> {
           _reload();
         },
         onDelete: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Remove Knowledge File?',
+            message: 'Remove this knowledge reference from the agent?',
+          );
+          if (!ok) return;
           await _repo.deleteKnowledgeFile(id);
           _reload();
         },

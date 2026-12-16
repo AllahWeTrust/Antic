@@ -346,6 +346,99 @@ class ModelAcquisitionService {
     );
   }
 
+  /// Fetches accurate installed model metadata (real total byte size, family,
+  /// parameter count, quantization) directly from Ollama's `/api/tags`.
+  /// Returns null fields if unavailable rather than placeholder sizes.
+  Future<({int? sizeBytes, String architecture, String parameterCount, String quantization})>
+  fetchOllamaInstalledModelInfo(
+    String endpointUrl,
+    String modelIdentifier,
+  ) async {
+    final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
+    final target = modelIdentifier.trim();
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '$base/api/tags',
+        options: Options(receiveTimeout: const Duration(seconds: 6)),
+      );
+      final models = res.data?['models'] as List<dynamic>? ?? const [];
+      for (final raw in models.whereType<Map<String, dynamic>>()) {
+        final name = raw['name']?.toString() ?? '';
+        if (name == target ||
+            name == '$target:latest' ||
+            name.split(':').first == target) {
+          final size = (raw['size'] as num?)?.toInt();
+          final details = raw['details'] as Map<String, dynamic>?;
+          return (
+            sizeBytes: (size != null && size > 0) ? size : null,
+            architecture: details?['family']?.toString() ?? '',
+            parameterCount: details?['parameter_size']?.toString() ?? '',
+            quantization: details?['quantization_level']?.toString() ?? '',
+          );
+        }
+      }
+    } catch (_) {}
+    return (
+      sizeBytes: null,
+      architecture: '',
+      parameterCount: '',
+      quantization: '',
+    );
+  }
+
+  /// Independently verifies Ollama server connectivity (`/api/tags` + optional
+  /// `/api/version`) and returns the list of installed model tags without
+  /// triggering model loading or generation.
+  Future<({bool reachable, String version, List<String> installedTags, String? error})>
+  checkOllamaHealthAndModels(String endpointUrl) async {
+    final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
+    try {
+      final tagsRes = await _dio.get<Map<String, dynamic>>(
+        '$base/api/tags',
+        options: Options(
+          connectTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 10),
+        ),
+      );
+      final rawModels = tagsRes.data?['models'] as List<dynamic>? ?? const [];
+      final tags = [
+        for (final m in rawModels.whereType<Map<String, dynamic>>())
+          if ((m['name']?.toString() ?? '').isNotEmpty) m['name'].toString(),
+      ];
+      var version = '';
+      try {
+        final vRes = await _dio.get<Map<String, dynamic>>(
+          '$base/api/version',
+          options: Options(
+            connectTimeout: const Duration(seconds: 3),
+            receiveTimeout: const Duration(seconds: 4),
+          ),
+        );
+        version = vRes.data?['version']?.toString() ?? '';
+      } catch (_) {}
+      return (
+        reachable: true,
+        version: version,
+        installedTags: tags,
+        error: null,
+      );
+    } on DioException catch (e) {
+      return (
+        reachable: false,
+        version: '',
+        installedTags: const <String>[],
+        error: e.message ?? e.type.name,
+      );
+    } catch (e) {
+      return (
+        reachable: false,
+        version: '',
+        installedTags: const <String>[],
+        error: e.toString().replaceFirst('Exception: ', ''),
+      );
+    }
+  }
+
   Future<List<String>> listOllamaModels(String endpointUrl) async {
     final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
     final res = await _dio.get<Map<String, dynamic>>('$base/api/tags');

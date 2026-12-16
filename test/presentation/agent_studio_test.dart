@@ -222,7 +222,11 @@ void main() {
       expect(find.text('Playground'), findsNothing);
       await tester.tap(find.text('Cloud'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('provider-save-btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('connector-tab-connection')), findsOneWidget);
+      expect(find.byKey(const ValueKey('connector-tab-request')), findsOneWidget);
+      expect(find.byKey(const ValueKey('connector-tab-response')), findsOneWidget);
+      expect(find.byKey(const ValueKey('connector-tab-models')), findsOneWidget);
+      expect(find.byKey(const ValueKey('connector-tab-test')), findsOneWidget);
     },
   );
 

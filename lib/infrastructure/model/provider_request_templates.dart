@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
+import '../../domain/model/model_types.dart';
 
 /// Prepared wire HTTP request produced by a [ProviderRequestTemplate].
 class PreparedHttpRequest {
@@ -53,17 +54,33 @@ class ProviderTemplateRegistry {
           const CustomRequestTemplate(),
       };
 
-  /// Builds a wire [PreparedHttpRequest] applying the connection's persisted
-  /// [ProviderTemplateConfig] overrides (HTTP method, custom endpoint path,
-  /// auth placement, extra headers, and query parameters).
+  /// Resolves the authoritative provider-specific adapter for [connection].
+  /// First-party providers always use their native adapter; only
+  /// [ProviderKind.customEndpoint] honors a user-selected compatibility format.
+  static ProviderRequestTemplateKind resolveKindForConnection(
+    ProviderConnection connection,
+  ) {
+    if (connection.kind == ProviderKind.customEndpoint) {
+      return connection.requestTemplate ??
+          ProviderRequestTemplateKind.openaiCompatible;
+    }
+    return ProviderRequestTemplateKind.defaultForProvider(connection.kind);
+  }
+
+  /// Builds a wire [PreparedHttpRequest] using the provider's native adapter
+  /// (plus any custom-endpoint overrides where applicable).
   static PreparedHttpRequest buildConfiguredRequest(
     AnticInteractionRequest request,
     ProviderConnection connection, {
     ProviderRequestTemplateKind? templateOverride,
   }) {
-    final kind = templateOverride ?? connection.effectiveTemplate;
+    final kind = templateOverride ?? resolveKindForConnection(connection);
     final template = resolve(kind);
     final baseReq = template.buildRequest(request, connection);
+    if (connection.kind != ProviderKind.customEndpoint &&
+        connection.templateConfigJson.trim().isEmpty) {
+      return baseReq;
+    }
     final cfg = connection.effectiveTemplateConfig;
 
     final cleanBase = _cleanBase(connection.endpointUrl);
@@ -1027,13 +1044,32 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
     if (trimmed.isEmpty) return const [];
     try {
       final map = jsonDecode(trimmed) as Map<String, dynamic>;
-      final content = (map['message'] as Map<String, dynamic>?)?['content'];
+      final msg = map['message'] as Map<String, dynamic>?;
+      final content = msg?['content'];
+      final rawCalls = msg?['tool_calls'] as List<dynamic>? ?? const [];
       final events = <AnticStreamEvent>[];
       if (content is String && content.isNotEmpty) {
         events.add(
           AnticStreamEvent(
             type: AnticStreamEventType.textDelta,
             text: content,
+          ),
+        );
+      }
+      var idx = 0;
+      for (final tc in rawCalls.whereType<Map<String, dynamic>>()) {
+        events.add(
+          AnticStreamEvent(
+            type: AnticStreamEventType.toolCall,
+            toolCall: AnticToolCall(
+              id: 'ollama_stream_call_${idx++}',
+              name: (tc['function'] as Map<String, dynamic>?)?['name']
+                      ?.toString() ??
+                  '',
+              arguments: _tryDecodeJsonMap(
+                (tc['function'] as Map<String, dynamic>?)?['arguments'],
+              ),
+            ),
           ),
         );
       }

@@ -1,7 +1,8 @@
+import '../media/media_generation.dart';
 import 'model_entities.dart';
 
 /// Workspace-scoped persistence contract for Model Hub, Provider Connections,
-/// and Model Playground conversations (strictly separate from Agent persistence).
+/// Model Playground conversations, and Generated Media assets.
 abstract interface class ModelRepository {
   Future<List<ProviderConnection>> listProviders(String workspaceId);
   Future<void> saveProvider(ProviderConnection provider);
@@ -21,4 +22,8 @@ abstract interface class ModelRepository {
     String conversationId,
   );
   Future<void> addPlaygroundMessage(ModelPlaygroundMessage message);
+
+  Future<List<GeneratedMediaItem>> listGeneratedMedia(String workspaceId);
+  Future<void> saveGeneratedMedia(GeneratedMediaItem item);
+  Future<void> deleteGeneratedMedia(String mediaId);
 }

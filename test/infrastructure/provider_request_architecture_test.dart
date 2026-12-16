@@ -534,4 +534,71 @@ void main() {
       expect(turn.finalResponse.text, 'OpenAI-compatible tool loop complete.');
     },
   );
+
+  test(
+    'Switching a connection requestTemplate and templateConfigJson changes the actual wire HTTP request',
+    () async {
+      final adapter = _RecordingAdapter((opts) {
+        return (
+          statusCode: 200,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+          bodyBytes: utf8.encode(
+            jsonEncode({
+              'choices': [
+                {
+                  'finish_reason': 'stop',
+                  'message': {'role': 'assistant', 'content': 'Custom ok'},
+                },
+              ],
+            }),
+          ),
+        );
+      });
+
+      final dio = Dio()..httpClientAdapter = adapter;
+      final gateway = ModelProviderGateway(dio);
+
+      final customCfg = const ProviderTemplateConfig(
+        httpMethod: 'POST',
+        endpointPath: '/v2/custom-chat',
+        authPlacement: AuthPlacement.customHeader,
+        authFieldName: 'X-Custom-Auth',
+        extraHeaders: {'X-Workspace-Tag': 'antic'},
+        queryParams: {'api-version': '2026-01'},
+      );
+      final conn = ProviderConnection(
+        id: 'p-custom-tpl',
+        workspaceId: 'ws-1',
+        kind: ProviderKind.openai,
+        name: 'Custom OpenAI Proxy',
+        endpointUrl: 'https://proxy.example.com',
+        apiKey: 'secret-proxy-token',
+        requestTemplate: ProviderRequestTemplateKind.openaiChatCompletions,
+        templateConfigJson: jsonEncode(customCfg.toJson()),
+      );
+
+      final res = await gateway.executeInteraction(
+        provider: conn,
+        request: AnticInteractionRequest(
+          modelIdentifier: 'gpt-4.1',
+          messages: [AnticInteractionMessage.human('Ping')],
+        ),
+      );
+
+      expect(res.text, 'Custom ok');
+      final sent = adapter.captured.first;
+      expect(sent.uri.path, '/v2/custom-chat');
+      expect(sent.uri.queryParameters['api-version'], '2026-01');
+      expect(sent.headers['X-Custom-Auth'], 'secret-proxy-token');
+      expect(sent.headers['X-Workspace-Tag'], 'antic');
+      expect(sent.headers.containsKey('Authorization'), isFalse);
+
+      // Sanitized inspector redacts X-Custom-Auth
+      final rec = gateway.recentInspections.first;
+      expect(rec.sanitizedHeaders['X-Custom-Auth'], '••••••••');
+      expect(rec.sanitizedHeaders['X-Workspace-Tag'], 'antic');
+    },
+  );
 }

@@ -6,7 +6,35 @@ import 'package:uuid/uuid.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_types.dart';
+import '../../domain/model/universal_connector.dart';
 import 'provider_request_templates.dart';
+import 'universal_connector_engine.dart';
+
+class ConnectorDiagnosticResult {
+  const ConnectorDiagnosticResult({
+    required this.method,
+    required this.sanitizedUrl,
+    required this.sanitizedHeaders,
+    required this.requestBody,
+    this.statusCode,
+    this.rawResponse = '',
+    this.parsedResponse,
+    this.streamEvents = const [],
+    this.error,
+    required this.durationMs,
+  });
+
+  final String method;
+  final String sanitizedUrl;
+  final Map<String, String> sanitizedHeaders;
+  final Map<String, dynamic> requestBody;
+  final int? statusCode;
+  final String rawResponse;
+  final AnticInteractionResponse? parsedResponse;
+  final List<String> streamEvents;
+  final String? error;
+  final int durationMs;
+}
 
 class ProviderVerifyResult {
   const ProviderVerifyResult({
@@ -51,6 +79,75 @@ class ModelProviderGateway {
         message: 'Enter a provider endpoint URL.',
       );
     }
+    // ── Universal Connector path (purely configuration-driven discovery) ──
+    final connectorDef = UniversalConnectorDefinition.tryParse(
+      p.templateConfigJson,
+    );
+    if (connectorDef != null) {
+      if (connectorDef.modelsDiscoveryPath.trim().isEmpty) {
+        return const ProviderVerifyResult(
+          ok: true,
+          message:
+              'Connector saved. No model discovery endpoint configured — register model IDs manually in Models.',
+        );
+      }
+      try {
+        final dPath = connectorDef.modelsDiscoveryPath.trim();
+        final url = dPath.startsWith('http://') || dPath.startsWith('https://')
+            ? dPath
+            : '$base${dPath.startsWith('/') ? dPath : '/$dPath'}';
+        final headers = <String, String>{...connectorDef.headers};
+        final query = <String, dynamic>{...connectorDef.queryParams};
+        final key = p.apiKey.trim();
+        if (key.isNotEmpty) {
+          switch (connectorDef.authPlacement) {
+            case AuthPlacement.bearerHeader:
+              headers[connectorDef.authFieldName.isEmpty
+                      ? 'Authorization'
+                      : connectorDef.authFieldName] =
+                  'Bearer $key';
+            case AuthPlacement.customHeader:
+              headers[connectorDef.authFieldName.isEmpty
+                      ? 'x-api-key'
+                      : connectorDef.authFieldName] =
+                  key;
+            case AuthPlacement.queryParam:
+              query[connectorDef.authFieldName.isEmpty
+                      ? 'key'
+                      : connectorDef.authFieldName] =
+                  key;
+            case AuthPlacement.none:
+              break;
+          }
+        }
+        final res = await _dio.get<dynamic>(
+          url,
+          queryParameters: query.isEmpty ? null : query,
+          options: Options(headers: headers),
+        );
+        final discovered = UniversalConnectorEngine.extractDiscoveredModels(
+          res.data,
+          connectorDef,
+        );
+        return ProviderVerifyResult(
+          ok: true,
+          message:
+              'Connected to ${p.name} (${discovered.length} model(s) discovered).',
+          discoveredModels: discovered,
+        );
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        return ProviderVerifyResult(
+          ok: false,
+          message: code != null
+              ? 'HTTP $code from ${p.name}: ${e.response?.statusMessage ?? e.message}'
+              : 'Unable to reach ${p.name} at $base (${e.type.name}).',
+        );
+      } catch (e) {
+        return ProviderVerifyResult(ok: false, message: '$e');
+      }
+    }
+
     if (p.kind.requiresApiKey && p.apiKey.trim().isEmpty) {
       return ProviderVerifyResult(
         ok: false,
@@ -156,24 +253,40 @@ class ModelProviderGateway {
     required AnticInteractionRequest request,
     required ProviderConnection provider,
     ProviderRequestTemplateKind? templateOverride,
+    CancelToken? cancelToken,
     void Function(AnticStreamEvent event)? onStreamEvent,
   }) async {
+    final connectorDef = UniversalConnectorDefinition.tryParse(
+      provider.templateConfigJson,
+    );
     final templateKind = templateOverride ?? provider.effectiveTemplate;
     final template = ProviderTemplateRegistry.resolve(templateKind);
-    final prepared = ProviderTemplateRegistry.buildConfiguredRequest(
-      request,
-      provider,
-      templateOverride: templateKind,
-    );
+    final prepared = connectorDef != null
+        ? UniversalConnectorEngine.buildRequest(
+            request: request,
+            connection: provider,
+            def: connectorDef,
+          )
+        : ProviderTemplateRegistry.buildConfiguredRequest(
+            request,
+            provider,
+            templateOverride: templateKind,
+          );
+    final shouldStream = connectorDef != null
+        ? (request.stream &&
+              connectorDef.supportsStreaming &&
+              connectorDef.streamFormat != ConnectorStreamFormat.none)
+        : request.stream;
     final startedAt = DateTime.now();
     final streamLog = <String>[];
     int? statusCode;
 
     try {
-      if (request.stream) {
+      if (shouldStream) {
         final res = await _dio.request<ResponseBody>(
           prepared.url,
           data: prepared.body,
+          cancelToken: cancelToken,
           queryParameters: prepared.queryParameters.isEmpty
               ? null
               : prepared.queryParameters,
@@ -181,6 +294,8 @@ class ModelProviderGateway {
             method: prepared.method,
             headers: prepared.headers,
             responseType: ResponseType.stream,
+            receiveTimeout: const Duration(minutes: 5),
+            sendTimeout: const Duration(minutes: 2),
           ),
         );
         statusCode = res.statusCode;
@@ -197,7 +312,10 @@ class ModelProviderGateway {
             final lines = lineBuf.split('\n');
             lineBuf = lines.removeLast();
             for (final line in lines) {
-              for (final ev in template.parseStreamLine(line)) {
+              final events = connectorDef != null
+                  ? UniversalConnectorEngine.parseStreamLine(line, connectorDef)
+                  : template.parseStreamLine(line);
+              for (final ev in events) {
                 onStreamEvent?.call(ev);
                 if (streamLog.length < 120) {
                   streamLog.add('${ev.type.name}: ${ev.text}');
@@ -254,13 +372,24 @@ class ModelProviderGateway {
       final res = await _dio.request<Map<String, dynamic>>(
         prepared.url,
         data: prepared.body,
+        cancelToken: cancelToken,
         queryParameters: prepared.queryParameters.isEmpty
             ? null
             : prepared.queryParameters,
-        options: Options(method: prepared.method, headers: prepared.headers),
+        options: Options(
+          method: prepared.method,
+          headers: prepared.headers,
+          receiveTimeout: const Duration(minutes: 5),
+          sendTimeout: const Duration(minutes: 2),
+        ),
       );
       statusCode = res.statusCode;
-      final normalized = template.parseResponse(res.data ?? const {});
+      final normalized = connectorDef != null
+          ? UniversalConnectorEngine.parseResponse(
+              res.data ?? const {},
+              connectorDef,
+            )
+          : template.parseResponse(res.data ?? const {});
       _recordInspection(
         RequestInspectionRecord(
           id: _uuid.v4(),
@@ -371,5 +500,152 @@ class ModelProviderGateway {
       ),
     );
     return response.text;
+  }
+
+  /// Executes a live diagnostic request against [connection] + [def] and
+  /// returns full sanitized request/response details (never exposing API keys).
+  Future<ConnectorDiagnosticResult> runConnectorTest({
+    required ProviderConnection connection,
+    required UniversalConnectorDefinition def,
+    required String modelIdentifier,
+    String prompt = 'Reply with OK.',
+    bool stream = false,
+  }) async {
+    final req = AnticInteractionRequest(
+      modelIdentifier: modelIdentifier,
+      messages: [AnticInteractionMessage.human(prompt)],
+      temperature: 0.2,
+      maxTokens: 64,
+      stream: stream,
+    );
+    final prepared = UniversalConnectorEngine.buildRequest(
+      request: req,
+      connection: connection,
+      def: def,
+    );
+    final sanitizedUrl = RequestInspectionRecord.sanitizeUrl(
+      prepared.url,
+      prepared.queryParameters,
+    );
+    final sanitizedHeaders = RequestInspectionRecord.sanitizeHeaders(
+      prepared.headers,
+    );
+    final sw = Stopwatch()..start();
+    final streamLog = <String>[];
+
+    try {
+      final useStream =
+          stream &&
+          def.supportsStreaming &&
+          def.streamFormat != ConnectorStreamFormat.none;
+      if (useStream) {
+        final res = await _dio.request<ResponseBody>(
+          prepared.url,
+          data: prepared.body,
+          queryParameters: prepared.queryParameters.isEmpty
+              ? null
+              : prepared.queryParameters,
+          options: Options(
+            method: prepared.method,
+            headers: prepared.headers,
+            responseType: ResponseType.stream,
+            receiveTimeout: const Duration(minutes: 2),
+          ),
+        );
+        final rawBuf = StringBuffer();
+        final textBuf = StringBuffer();
+        var lineBuf = '';
+        final bodyStream = res.data?.stream;
+        if (bodyStream != null) {
+          await for (final chunk in bodyStream) {
+            final s = utf8.decode(chunk, allowMalformed: true);
+            rawBuf.write(s);
+            lineBuf += s;
+            final lines = lineBuf.split('\n');
+            lineBuf = lines.removeLast();
+            for (final line in lines) {
+              for (final ev in UniversalConnectorEngine.parseStreamLine(
+                line,
+                def,
+              )) {
+                streamLog.add('${ev.type.name}: ${ev.text}');
+                if (ev.type == AnticStreamEventType.textDelta) {
+                  textBuf.write(ev.text);
+                }
+              }
+            }
+          }
+        }
+        sw.stop();
+        return ConnectorDiagnosticResult(
+          method: prepared.method,
+          sanitizedUrl: sanitizedUrl,
+          sanitizedHeaders: sanitizedHeaders,
+          requestBody: prepared.body,
+          statusCode: res.statusCode,
+          rawResponse: rawBuf.toString(),
+          parsedResponse: AnticInteractionResponse(
+            text: textBuf.toString().trim(),
+          ),
+          streamEvents: streamLog,
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+
+      final res = await _dio.request<dynamic>(
+        prepared.url,
+        data: prepared.body,
+        queryParameters: prepared.queryParameters.isEmpty
+            ? null
+            : prepared.queryParameters,
+        options: Options(
+          method: prepared.method,
+          headers: prepared.headers,
+          receiveTimeout: const Duration(minutes: 2),
+        ),
+      );
+      sw.stop();
+      final rawStr = res.data is Map || res.data is List
+          ? const JsonEncoder.withIndent('  ').convert(res.data)
+          : '${res.data}';
+      final parsed = res.data is Map<String, dynamic>
+          ? UniversalConnectorEngine.parseResponse(
+              res.data as Map<String, dynamic>,
+              def,
+            )
+          : AnticInteractionResponse(text: rawStr);
+      return ConnectorDiagnosticResult(
+        method: prepared.method,
+        sanitizedUrl: sanitizedUrl,
+        sanitizedHeaders: sanitizedHeaders,
+        requestBody: prepared.body,
+        statusCode: res.statusCode,
+        rawResponse: rawStr,
+        parsedResponse: parsed,
+        durationMs: sw.elapsedMilliseconds,
+      );
+    } on DioException catch (e) {
+      sw.stop();
+      return ConnectorDiagnosticResult(
+        method: prepared.method,
+        sanitizedUrl: sanitizedUrl,
+        sanitizedHeaders: sanitizedHeaders,
+        requestBody: prepared.body,
+        statusCode: e.response?.statusCode,
+        rawResponse: '${e.response?.data ?? ''}',
+        error: e.message ?? e.type.name,
+        durationMs: sw.elapsedMilliseconds,
+      );
+    } catch (e) {
+      sw.stop();
+      return ConnectorDiagnosticResult(
+        method: prepared.method,
+        sanitizedUrl: sanitizedUrl,
+        sanitizedHeaders: sanitizedHeaders,
+        requestBody: prepared.body,
+        error: e.toString().replaceFirst('Exception: ', ''),
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
   }
 }

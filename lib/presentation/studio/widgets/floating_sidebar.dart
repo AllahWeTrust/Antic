@@ -18,6 +18,7 @@ class FloatingStudioSidebar extends StatefulWidget {
   const FloatingStudioSidebar({
     super.key,
     required this.dockSide,
+    this.edgeOffset = 0.0,
     required this.expanded,
     required this.activeSection,
     required this.containerSize,
@@ -27,10 +28,11 @@ class FloatingStudioSidebar extends StatefulWidget {
   });
 
   final SidebarDockSide dockSide;
+  final double edgeOffset;
   final bool expanded;
   final StudioSection activeSection;
   final Size containerSize;
-  final ValueChanged<SidebarDockSide> onDockChanged;
+  final void Function(SidebarDockSide side, {double? edgeOffset}) onDockChanged;
   final VoidCallback onToggleExpanded;
   final ValueChanged<StudioSection> onSectionSelected;
 
@@ -61,6 +63,7 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
       bounds: widget.containerSize,
       barW: barW,
       barH: barH,
+      edgeOffset: widget.edgeOffset,
       margin: margin,
       occupied: EdgeDockResolver.fixedCanvasChromeRects(widget.containerSize),
     );
@@ -149,10 +152,21 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
               ? SidebarDockSide.right
               : SidebarDockSide.left;
 
+          // Compute normalized 0..1 position along the target edge so the user
+          // can freely position the sidebar anywhere along that edge.
+          final targetIsHoriz = target.isHorizontal;
+          final targetBarW = targetIsHoriz
+              ? math.min(w - margin * 2, 188.0)
+              : rs.sp(52).clamp(44.0, 56.0);
+          final targetBarH = targetIsHoriz ? rs.sp(48).clamp(42.0, 52.0) : 186.0;
+          final spanX = math.max(1.0, w - targetBarW - margin * 2);
+          final spanY = math.max(1.0, h - targetBarH - margin * 2);
+          final nextOffset = targetIsHoriz
+              ? ((cx - targetBarW / 2 - margin) / spanX).clamp(0.0, 1.0)
+              : ((cy - targetBarH / 2 - margin) / spanY).clamp(0.0, 1.0);
+
           setState(() => _dragPos = null);
-          if (target != widget.dockSide) {
-            widget.onDockChanged(target);
-          }
+          widget.onDockChanged(target, edgeOffset: nextOffset);
         },
         child: Semantics(
           container: true,

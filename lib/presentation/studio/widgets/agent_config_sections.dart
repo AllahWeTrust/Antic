@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../application/agent/agent_execution_layer.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
@@ -273,7 +274,6 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
   static const _responseStyles = ['Concise', 'Structured', 'Detailed'];
   static const _errorModes = ['Surface error', 'Retry once', 'Fallback model'];
   static const _delegationModes = ['Manual', 'Ask before delegating', 'Auto-delegate'];
-  static const _scheduleModes = ['Manual', 'Scheduled (Cron)', 'Event-triggered'];
 
   late String _planning;
   late String _decomp;
@@ -282,8 +282,7 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
   late String _response;
   late String _errorHandling;
   late String _delegation;
-  late String _scheduleMode;
-  late final TextEditingController _scheduleExpr;
+  bool _showAdvanced = false;
   bool _dirty = false;
   bool _saving = false;
 
@@ -297,14 +296,6 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
     _response = _pick(_responseStyles, widget.brain.responseStyle);
     _errorHandling = _pick(_errorModes, widget.brain.errorHandling);
     _delegation = _pick(_delegationModes, widget.brain.delegationStrategy);
-    _scheduleMode = _pick(_scheduleModes, widget.brain.scheduleMode);
-    _scheduleExpr = TextEditingController(text: widget.brain.scheduleExpression);
-  }
-
-  @override
-  void dispose() {
-    _scheduleExpr.dispose();
-    super.dispose();
   }
 
   String _pick(List<String> options, String value) =>
@@ -347,8 +338,6 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
           responseStyle: _response,
           errorHandling: _errorHandling,
           delegationStrategy: _delegation,
-          scheduleMode: _scheduleMode,
-          scheduleExpression: _scheduleExpr.text.trim(),
         ),
       );
       if (mounted) setState(() => _dirty = false);
@@ -365,43 +354,39 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
         const AgentConfigHeader(
           title: 'Brain & Execution Strategy',
           subtitle:
-              'Execution preferences injected into prompts and error handling. Model-native reasoning effort is selected directly in Chat.',
+              'Every policy below directly shapes prompt directives, context windowing, retry/fallback recovery, and delegation.',
         ),
         _drop('Planning behavior', _planning, _planningModes, (v) => _planning = v),
         const SizedBox(height: Gap.sm),
         _drop('Task decomposition', _decomp, _decompModes, (v) => _decomp = v),
         const SizedBox(height: Gap.sm),
-        _drop('Context management', _context, _contextModes, (v) => _context = v),
-        const SizedBox(height: Gap.sm),
-        _drop('Decision strategy', _decision, _decisionModes, (v) => _decision = v),
-        const SizedBox(height: Gap.sm),
-        _drop('Response & output style', _response, _responseStyles, (v) => _response = v),
-        const SizedBox(height: Gap.sm),
-        _drop('Error handling & recovery', _errorHandling, _errorModes, (v) => _errorHandling = v),
-        const SizedBox(height: Gap.sm),
         _drop('Delegation strategy', _delegation, _delegationModes, (v) => _delegation = v),
-        const SizedBox(height: Gap.lg),
-        const Divider(height: 1),
-        const SizedBox(height: Gap.md),
-        const AgentConfigHeader(
-          title: 'Scheduling & Activation Triggers',
-          subtitle:
-              'Manual execution is live. Scheduled and event triggers save preferences for the upcoming background runner.',
-        ),
-        _drop('Activation mode', _scheduleMode, _scheduleModes, (v) => _scheduleMode = v),
-        if (_scheduleMode != 'Manual') ...[
-          const SizedBox(height: Gap.sm),
-          TextField(
-            controller: _scheduleExpr,
-            onChanged: (_) => setState(() => _dirty = true),
-            decoration: InputDecoration(
-              labelText: _scheduleMode.startsWith('Scheduled')
-                  ? 'Cron expression (e.g. 0 9 * * 1-5)'
-                  : 'Event trigger name',
-              helperText:
-                  'Stored in workspace config; background execution runner is not yet enabled.',
+        const SizedBox(height: Gap.sm),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => setState(() => _showAdvanced = !_showAdvanced),
+            icon: Icon(
+              _showAdvanced ? Icons.expand_less_rounded : Icons.tune_rounded,
+              size: 15,
+            ),
+            label: Text(
+              _showAdvanced
+                  ? 'Hide Advanced Execution Policies'
+                  : 'Advanced Execution Policies (Context, Decision, Error Recovery, Style)',
+              style: const TextStyle(fontSize: 11.5),
             ),
           ),
+        ),
+        if (_showAdvanced) ...[
+          const SizedBox(height: Gap.xs),
+          _drop('Context management', _context, _contextModes, (v) => _context = v),
+          const SizedBox(height: Gap.sm),
+          _drop('Decision strategy', _decision, _decisionModes, (v) => _decision = v),
+          const SizedBox(height: Gap.sm),
+          _drop('Error handling & recovery', _errorHandling, _errorModes, (v) => _errorHandling = v),
+          const SizedBox(height: Gap.sm),
+          _drop('Response & output style', _response, _responseStyles, (v) => _response = v),
         ],
         const SizedBox(height: Gap.md),
         AnticButton(
@@ -447,6 +432,7 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
   static const _uuid = Uuid();
   static const _retrievalModes = [
     'Recent + Relevant',
+    'Relevant Only',
     'Recent Only',
     'Explicit Only',
     'Disabled',
@@ -675,10 +661,37 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
           controller: _searchCtrl,
           onChanged: (_) => setState(() {}),
           decoration: const InputDecoration(
-            hintText: 'Search memories…',
+            hintText: 'Search memories or test retrieval query…',
             prefixIcon: Icon(Icons.search_rounded, size: 16),
           ),
         ),
+        if (_searchCtrl.text.trim().isNotEmpty) ...[
+          const SizedBox(height: 6),
+          () {
+            final preview = AgentExecutionLayer.selectMemories(
+              all: widget.items,
+              queryText: _searchCtrl.text.trim(),
+              mode: retrieval,
+            );
+            return Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AnticColors.emerald.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: AnticColors.emerald.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                preview.isEmpty
+                    ? 'Retrieval preview ($retrieval): no memories would be injected.'
+                    : 'Retrieval preview ($retrieval): '
+                        '${preview.map((r) => '${r.memory.title} [${r.reason}]').join(' · ')}',
+                style: TextStyle(fontSize: 11, color: AnticColors.textPrimary),
+              ),
+            );
+          }(),
+        ],
         const SizedBox(height: Gap.sm),
         if (filtered.isEmpty)
           Text(
@@ -1241,21 +1254,9 @@ class AgentPermissionsSection extends StatelessWidget {
         _group('Execution Permissions', [
           _toggle(
             'Manual execution (Chat)',
-            'Allow users to invoke this agent directly in Chat.',
+            'Enforced before every human chat prompt executes.',
             p.allowManualExecution,
             (v) => onSave(p.copyWith(allowManualExecution: v)),
-          ),
-          _toggle(
-            'Scheduled execution',
-            'Permit recurring scheduled invocations when runner is active.',
-            p.allowScheduledExecution,
-            (v) => onSave(p.copyWith(allowScheduledExecution: v)),
-          ),
-          _toggle(
-            'Event-triggered execution',
-            'Permit automated event-driven activations.',
-            p.allowEventExecution,
-            (v) => onSave(p.copyWith(allowEventExecution: v)),
           ),
         ]),
       ],

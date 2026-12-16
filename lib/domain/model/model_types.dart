@@ -108,6 +108,13 @@ enum ProviderKind {
     requiresApiKey: false,
     isHostedApi: false,
   ),
+  comfyUi(
+    'comfyui',
+    'ComfyUI',
+    'http://127.0.0.1:8188',
+    requiresApiKey: false,
+    isHostedApi: false,
+  ),
   openaiCompatible(
     'openai_compatible',
     'OpenAI-Compatible',
@@ -165,4 +172,27 @@ enum DownloadStatus {
       this == DownloadStatus.checkingSpace ||
       this == DownloadStatus.downloading ||
       this == DownloadStatus.verifying;
+}
+
+/// Explicit runtime readiness status for a registered workspace model.
+/// A model is NEVER marked [ready] until a real inference test succeeds.
+enum InferenceConfigStatus {
+  notConfigured('not_configured', 'Not Configured'),
+  configurationRequired('configuration_required', 'Configuration Required'),
+  testing('testing', 'Testing'),
+  loading('loading', 'Loading Model'),
+  ready('ready', 'Ready'),
+  unavailable('unavailable', 'Unavailable'),
+  incompatible('incompatible', 'Incompatible');
+
+  const InferenceConfigStatus(this.wireName, this.label);
+
+  final String wireName;
+  final String label;
+
+  static InferenceConfigStatus fromWire(String? v) =>
+      InferenceConfigStatus.values.firstWhere(
+        (e) => e.wireName == v,
+        orElse: () => InferenceConfigStatus.notConfigured,
+      );
 }

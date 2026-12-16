@@ -1,9 +1,11 @@
 import 'package:drift/drift.dart';
 
+import '../../domain/media/media_generation.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
 import '../../domain/model/model_types.dart';
+import '../../domain/playground/playground_tools.dart';
 import '../persistence/app_database.dart';
 
 /// SQLite / Drift v4 implementation of [ModelRepository].
@@ -79,6 +81,9 @@ class DriftModelRepository implements ModelRepository {
           manifestJson: Value(m.manifestJson),
           validationStatus: Value(m.validationStatus),
           validationNotes: Value(m.validationNotes),
+          inferenceStatus: Value(m.inferenceStatus.wireName),
+          inferenceNotes: Value(m.inferenceNotes),
+          capabilitiesJson: Value(m.capabilitiesJson),
           metadataVerified: Value(m.metadataVerified),
           sizeBytes: Value(m.sizeBytes),
           checksumSha256: Value(m.checksumSha256),
@@ -108,6 +113,10 @@ class DriftModelRepository implements ModelRepository {
             title: r.title,
             systemPrompt: r.systemPrompt,
             temperature: r.temperature,
+            topP: r.topP,
+            maxTokens: r.maxTokens,
+            reasoningEffort: r.reasoningEffort,
+            mode: PlaygroundMode.fromWire(r.mode),
             updatedAt: DateTime.fromMillisecondsSinceEpoch(r.updatedAt),
           ),
         )
@@ -124,6 +133,10 @@ class DriftModelRepository implements ModelRepository {
           title: c.title,
           systemPrompt: Value(c.systemPrompt),
           temperature: Value(c.temperature),
+          topP: Value(c.topP),
+          maxTokens: Value(c.maxTokens),
+          reasoningEffort: Value(c.reasoningEffort),
+          mode: Value(c.mode.wireName),
           updatedAt: c.updatedAt.millisecondsSinceEpoch,
         ),
       );
@@ -155,6 +168,11 @@ class DriftModelRepository implements ModelRepository {
             role: r.role,
             content: r.content,
             modelRef: r.modelRef,
+            attachments: PlaygroundAttachment.decodeList(r.attachmentsJson),
+            reasoningText: r.reasoningText,
+            toolEvents: PlaygroundToolExecutionRecord.decodeList(
+              r.toolEventsJson,
+            ),
             createdAt: DateTime.fromMillisecondsSinceEpoch(r.createdAt),
           ),
         )
@@ -170,9 +188,75 @@ class DriftModelRepository implements ModelRepository {
           role: m.role,
           content: m.content,
           modelRef: Value(m.modelRef),
+          attachmentsJson: Value(
+            PlaygroundAttachment.encodeList(m.attachments),
+          ),
+          reasoningText: Value(m.reasoningText),
+          toolEventsJson: Value(
+            PlaygroundToolExecutionRecord.encodeList(m.toolEvents),
+          ),
           createdAt: m.createdAt.millisecondsSinceEpoch,
         ),
       );
+
+  @override
+  Future<List<GeneratedMediaItem>> listGeneratedMedia(
+    String workspaceId,
+  ) async {
+    final rows =
+        await (_db.select(_db.generatedMediaItems)
+              ..where((t) => t.workspaceId.equals(workspaceId))
+              ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
+            .get();
+    return rows
+        .map(
+          (r) => GeneratedMediaItem(
+            id: r.id,
+            workspaceId: r.workspaceId,
+            modelId: r.modelId,
+            runtimeEndpoint: r.runtimeEndpoint,
+            task: MediaGenerationTask.fromWire(r.task),
+            prompt: r.prompt,
+            negativePrompt: r.negativePrompt,
+            filePath: r.filePath,
+            mimeType: r.mimeType,
+            width: r.width,
+            height: r.height,
+            durationSeconds: r.durationSeconds,
+            fps: r.fps,
+            paramsJson: r.paramsJson,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(r.createdAt),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Future<void> saveGeneratedMedia(GeneratedMediaItem item) =>
+      _db.into(_db.generatedMediaItems).insertOnConflictUpdate(
+        GeneratedMediaItemsCompanion.insert(
+          id: item.id,
+          workspaceId: item.workspaceId,
+          modelId: item.modelId,
+          runtimeEndpoint: item.runtimeEndpoint,
+          task: item.task.wireName,
+          prompt: item.prompt,
+          negativePrompt: Value(item.negativePrompt),
+          filePath: item.filePath,
+          mimeType: item.mimeType,
+          width: Value(item.width),
+          height: Value(item.height),
+          durationSeconds: Value(item.durationSeconds),
+          fps: Value(item.fps),
+          paramsJson: Value(item.paramsJson),
+          createdAt: item.createdAt.millisecondsSinceEpoch,
+        ),
+      );
+
+  @override
+  Future<void> deleteGeneratedMedia(String mediaId) => (_db.delete(
+    _db.generatedMediaItems,
+  )..where((t) => t.id.equals(mediaId))).go();
 
   ProviderConnection _mapProvider(ProviderConnectionRow r) =>
       ProviderConnection(
@@ -213,6 +297,9 @@ class DriftModelRepository implements ModelRepository {
     manifestJson: r.manifestJson,
     validationStatus: r.validationStatus,
     validationNotes: r.validationNotes,
+    inferenceStatus: InferenceConfigStatus.fromWire(r.inferenceStatus),
+    inferenceNotes: r.inferenceNotes,
+    capabilitiesJson: r.capabilitiesJson,
     metadataVerified: r.metadataVerified,
     sizeBytes: r.sizeBytes,
     checksumSha256: r.checksumSha256,

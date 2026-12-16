@@ -6345,6 +6345,52 @@ class $AgentSkillsTable extends AgentSkills
     ),
     defaultValue: const Constant(true),
   );
+  static const VerificationMeta _instructionsMeta = const VerificationMeta(
+    'instructions',
+  );
+  @override
+  late final GeneratedColumn<String> instructions = GeneratedColumn<String>(
+    'instructions',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _versionMeta = const VerificationMeta(
+    'version',
+  );
+  @override
+  late final GeneratedColumn<String> version = GeneratedColumn<String>(
+    'version',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('1.0.0'),
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Local'),
+  );
+  static const VerificationMeta _filesJsonMeta = const VerificationMeta(
+    'filesJson',
+  );
+  @override
+  late final GeneratedColumn<String> filesJson = GeneratedColumn<String>(
+    'files_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -6352,6 +6398,10 @@ class $AgentSkillsTable extends AgentSkills
     name,
     description,
     enabled,
+    instructions,
+    version,
+    source,
+    filesJson,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -6403,6 +6453,33 @@ class $AgentSkillsTable extends AgentSkills
         enabled.isAcceptableOrUnknown(data['enabled']!, _enabledMeta),
       );
     }
+    if (data.containsKey('instructions')) {
+      context.handle(
+        _instructionsMeta,
+        instructions.isAcceptableOrUnknown(
+          data['instructions']!,
+          _instructionsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('version')) {
+      context.handle(
+        _versionMeta,
+        version.isAcceptableOrUnknown(data['version']!, _versionMeta),
+      );
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
+    }
+    if (data.containsKey('files_json')) {
+      context.handle(
+        _filesJsonMeta,
+        filesJson.isAcceptableOrUnknown(data['files_json']!, _filesJsonMeta),
+      );
+    }
     return context;
   }
 
@@ -6432,6 +6509,22 @@ class $AgentSkillsTable extends AgentSkills
         DriftSqlType.bool,
         data['${effectivePrefix}enabled'],
       )!,
+      instructions: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}instructions'],
+      )!,
+      version: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}version'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
+      )!,
+      filesJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}files_json'],
+      )!,
     );
   }
 
@@ -6447,12 +6540,20 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
   final String name;
   final String description;
   final bool enabled;
+  final String instructions;
+  final String version;
+  final String source;
+  final String filesJson;
   const AgentSkillRow({
     required this.id,
     required this.agentId,
     required this.name,
     required this.description,
     required this.enabled,
+    required this.instructions,
+    required this.version,
+    required this.source,
+    required this.filesJson,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -6462,6 +6563,10 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
     map['name'] = Variable<String>(name);
     map['description'] = Variable<String>(description);
     map['enabled'] = Variable<bool>(enabled);
+    map['instructions'] = Variable<String>(instructions);
+    map['version'] = Variable<String>(version);
+    map['source'] = Variable<String>(source);
+    map['files_json'] = Variable<String>(filesJson);
     return map;
   }
 
@@ -6472,6 +6577,10 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
       name: Value(name),
       description: Value(description),
       enabled: Value(enabled),
+      instructions: Value(instructions),
+      version: Value(version),
+      source: Value(source),
+      filesJson: Value(filesJson),
     );
   }
 
@@ -6486,6 +6595,10 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
       name: serializer.fromJson<String>(json['name']),
       description: serializer.fromJson<String>(json['description']),
       enabled: serializer.fromJson<bool>(json['enabled']),
+      instructions: serializer.fromJson<String>(json['instructions']),
+      version: serializer.fromJson<String>(json['version']),
+      source: serializer.fromJson<String>(json['source']),
+      filesJson: serializer.fromJson<String>(json['filesJson']),
     );
   }
   @override
@@ -6497,6 +6610,10 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
       'name': serializer.toJson<String>(name),
       'description': serializer.toJson<String>(description),
       'enabled': serializer.toJson<bool>(enabled),
+      'instructions': serializer.toJson<String>(instructions),
+      'version': serializer.toJson<String>(version),
+      'source': serializer.toJson<String>(source),
+      'filesJson': serializer.toJson<String>(filesJson),
     };
   }
 
@@ -6506,12 +6623,20 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
     String? name,
     String? description,
     bool? enabled,
+    String? instructions,
+    String? version,
+    String? source,
+    String? filesJson,
   }) => AgentSkillRow(
     id: id ?? this.id,
     agentId: agentId ?? this.agentId,
     name: name ?? this.name,
     description: description ?? this.description,
     enabled: enabled ?? this.enabled,
+    instructions: instructions ?? this.instructions,
+    version: version ?? this.version,
+    source: source ?? this.source,
+    filesJson: filesJson ?? this.filesJson,
   );
   AgentSkillRow copyWithCompanion(AgentSkillsCompanion data) {
     return AgentSkillRow(
@@ -6522,6 +6647,12 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
           ? data.description.value
           : this.description,
       enabled: data.enabled.present ? data.enabled.value : this.enabled,
+      instructions: data.instructions.present
+          ? data.instructions.value
+          : this.instructions,
+      version: data.version.present ? data.version.value : this.version,
+      source: data.source.present ? data.source.value : this.source,
+      filesJson: data.filesJson.present ? data.filesJson.value : this.filesJson,
     );
   }
 
@@ -6532,13 +6663,27 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
           ..write('agentId: $agentId, ')
           ..write('name: $name, ')
           ..write('description: $description, ')
-          ..write('enabled: $enabled')
+          ..write('enabled: $enabled, ')
+          ..write('instructions: $instructions, ')
+          ..write('version: $version, ')
+          ..write('source: $source, ')
+          ..write('filesJson: $filesJson')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, agentId, name, description, enabled);
+  int get hashCode => Object.hash(
+    id,
+    agentId,
+    name,
+    description,
+    enabled,
+    instructions,
+    version,
+    source,
+    filesJson,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -6547,7 +6692,11 @@ class AgentSkillRow extends DataClass implements Insertable<AgentSkillRow> {
           other.agentId == this.agentId &&
           other.name == this.name &&
           other.description == this.description &&
-          other.enabled == this.enabled);
+          other.enabled == this.enabled &&
+          other.instructions == this.instructions &&
+          other.version == this.version &&
+          other.source == this.source &&
+          other.filesJson == this.filesJson);
 }
 
 class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
@@ -6556,6 +6705,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
   final Value<String> name;
   final Value<String> description;
   final Value<bool> enabled;
+  final Value<String> instructions;
+  final Value<String> version;
+  final Value<String> source;
+  final Value<String> filesJson;
   final Value<int> rowid;
   const AgentSkillsCompanion({
     this.id = const Value.absent(),
@@ -6563,6 +6716,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
     this.name = const Value.absent(),
     this.description = const Value.absent(),
     this.enabled = const Value.absent(),
+    this.instructions = const Value.absent(),
+    this.version = const Value.absent(),
+    this.source = const Value.absent(),
+    this.filesJson = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   AgentSkillsCompanion.insert({
@@ -6571,6 +6728,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
     required String name,
     required String description,
     this.enabled = const Value.absent(),
+    this.instructions = const Value.absent(),
+    this.version = const Value.absent(),
+    this.source = const Value.absent(),
+    this.filesJson = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        agentId = Value(agentId),
@@ -6582,6 +6743,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
     Expression<String>? name,
     Expression<String>? description,
     Expression<bool>? enabled,
+    Expression<String>? instructions,
+    Expression<String>? version,
+    Expression<String>? source,
+    Expression<String>? filesJson,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -6590,6 +6755,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
       if (name != null) 'name': name,
       if (description != null) 'description': description,
       if (enabled != null) 'enabled': enabled,
+      if (instructions != null) 'instructions': instructions,
+      if (version != null) 'version': version,
+      if (source != null) 'source': source,
+      if (filesJson != null) 'files_json': filesJson,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -6600,6 +6769,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
     Value<String>? name,
     Value<String>? description,
     Value<bool>? enabled,
+    Value<String>? instructions,
+    Value<String>? version,
+    Value<String>? source,
+    Value<String>? filesJson,
     Value<int>? rowid,
   }) {
     return AgentSkillsCompanion(
@@ -6608,6 +6781,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
       name: name ?? this.name,
       description: description ?? this.description,
       enabled: enabled ?? this.enabled,
+      instructions: instructions ?? this.instructions,
+      version: version ?? this.version,
+      source: source ?? this.source,
+      filesJson: filesJson ?? this.filesJson,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -6630,6 +6807,18 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
     if (enabled.present) {
       map['enabled'] = Variable<bool>(enabled.value);
     }
+    if (instructions.present) {
+      map['instructions'] = Variable<String>(instructions.value);
+    }
+    if (version.present) {
+      map['version'] = Variable<String>(version.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
+    }
+    if (filesJson.present) {
+      map['files_json'] = Variable<String>(filesJson.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -6644,6 +6833,10 @@ class AgentSkillsCompanion extends UpdateCompanion<AgentSkillRow> {
           ..write('name: $name, ')
           ..write('description: $description, ')
           ..write('enabled: $enabled, ')
+          ..write('instructions: $instructions, ')
+          ..write('version: $version, ')
+          ..write('source: $source, ')
+          ..write('filesJson: $filesJson, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -6723,6 +6916,51 @@ class $AgentToolsTable extends AgentTools
     requiredDuringInsert: false,
     defaultValue: const Constant('Standard'),
   );
+  static const VerificationMeta _inputSchemaJsonMeta = const VerificationMeta(
+    'inputSchemaJson',
+  );
+  @override
+  late final GeneratedColumn<String> inputSchemaJson = GeneratedColumn<String>(
+    'input_schema_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{"type":"object","properties":{}}'),
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('Builtin'),
+  );
+  static const VerificationMeta _configJsonMeta = const VerificationMeta(
+    'configJson',
+  );
+  @override
+  late final GeneratedColumn<String> configJson = GeneratedColumn<String>(
+    'config_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  static const VerificationMeta _lastResultMeta = const VerificationMeta(
+    'lastResult',
+  );
+  @override
+  late final GeneratedColumn<String> lastResult = GeneratedColumn<String>(
+    'last_result',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -6731,6 +6969,10 @@ class $AgentToolsTable extends AgentTools
     description,
     enabled,
     permissionLevel,
+    inputSchemaJson,
+    source,
+    configJson,
+    lastResult,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -6791,6 +7033,33 @@ class $AgentToolsTable extends AgentTools
         ),
       );
     }
+    if (data.containsKey('input_schema_json')) {
+      context.handle(
+        _inputSchemaJsonMeta,
+        inputSchemaJson.isAcceptableOrUnknown(
+          data['input_schema_json']!,
+          _inputSchemaJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
+    }
+    if (data.containsKey('config_json')) {
+      context.handle(
+        _configJsonMeta,
+        configJson.isAcceptableOrUnknown(data['config_json']!, _configJsonMeta),
+      );
+    }
+    if (data.containsKey('last_result')) {
+      context.handle(
+        _lastResultMeta,
+        lastResult.isAcceptableOrUnknown(data['last_result']!, _lastResultMeta),
+      );
+    }
     return context;
   }
 
@@ -6824,6 +7093,22 @@ class $AgentToolsTable extends AgentTools
         DriftSqlType.string,
         data['${effectivePrefix}permission_level'],
       )!,
+      inputSchemaJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}input_schema_json'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
+      )!,
+      configJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}config_json'],
+      )!,
+      lastResult: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_result'],
+      ),
     );
   }
 
@@ -6840,6 +7125,10 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
   final String description;
   final bool enabled;
   final String permissionLevel;
+  final String inputSchemaJson;
+  final String source;
+  final String configJson;
+  final String? lastResult;
   const AgentToolRow({
     required this.id,
     required this.agentId,
@@ -6847,6 +7136,10 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
     required this.description,
     required this.enabled,
     required this.permissionLevel,
+    required this.inputSchemaJson,
+    required this.source,
+    required this.configJson,
+    this.lastResult,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -6857,6 +7150,12 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
     map['description'] = Variable<String>(description);
     map['enabled'] = Variable<bool>(enabled);
     map['permission_level'] = Variable<String>(permissionLevel);
+    map['input_schema_json'] = Variable<String>(inputSchemaJson);
+    map['source'] = Variable<String>(source);
+    map['config_json'] = Variable<String>(configJson);
+    if (!nullToAbsent || lastResult != null) {
+      map['last_result'] = Variable<String>(lastResult);
+    }
     return map;
   }
 
@@ -6868,6 +7167,12 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
       description: Value(description),
       enabled: Value(enabled),
       permissionLevel: Value(permissionLevel),
+      inputSchemaJson: Value(inputSchemaJson),
+      source: Value(source),
+      configJson: Value(configJson),
+      lastResult: lastResult == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastResult),
     );
   }
 
@@ -6883,6 +7188,10 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
       description: serializer.fromJson<String>(json['description']),
       enabled: serializer.fromJson<bool>(json['enabled']),
       permissionLevel: serializer.fromJson<String>(json['permissionLevel']),
+      inputSchemaJson: serializer.fromJson<String>(json['inputSchemaJson']),
+      source: serializer.fromJson<String>(json['source']),
+      configJson: serializer.fromJson<String>(json['configJson']),
+      lastResult: serializer.fromJson<String?>(json['lastResult']),
     );
   }
   @override
@@ -6895,6 +7204,10 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
       'description': serializer.toJson<String>(description),
       'enabled': serializer.toJson<bool>(enabled),
       'permissionLevel': serializer.toJson<String>(permissionLevel),
+      'inputSchemaJson': serializer.toJson<String>(inputSchemaJson),
+      'source': serializer.toJson<String>(source),
+      'configJson': serializer.toJson<String>(configJson),
+      'lastResult': serializer.toJson<String?>(lastResult),
     };
   }
 
@@ -6905,6 +7218,10 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
     String? description,
     bool? enabled,
     String? permissionLevel,
+    String? inputSchemaJson,
+    String? source,
+    String? configJson,
+    Value<String?> lastResult = const Value.absent(),
   }) => AgentToolRow(
     id: id ?? this.id,
     agentId: agentId ?? this.agentId,
@@ -6912,6 +7229,10 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
     description: description ?? this.description,
     enabled: enabled ?? this.enabled,
     permissionLevel: permissionLevel ?? this.permissionLevel,
+    inputSchemaJson: inputSchemaJson ?? this.inputSchemaJson,
+    source: source ?? this.source,
+    configJson: configJson ?? this.configJson,
+    lastResult: lastResult.present ? lastResult.value : this.lastResult,
   );
   AgentToolRow copyWithCompanion(AgentToolsCompanion data) {
     return AgentToolRow(
@@ -6925,6 +7246,16 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
       permissionLevel: data.permissionLevel.present
           ? data.permissionLevel.value
           : this.permissionLevel,
+      inputSchemaJson: data.inputSchemaJson.present
+          ? data.inputSchemaJson.value
+          : this.inputSchemaJson,
+      source: data.source.present ? data.source.value : this.source,
+      configJson: data.configJson.present
+          ? data.configJson.value
+          : this.configJson,
+      lastResult: data.lastResult.present
+          ? data.lastResult.value
+          : this.lastResult,
     );
   }
 
@@ -6936,14 +7267,28 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
           ..write('name: $name, ')
           ..write('description: $description, ')
           ..write('enabled: $enabled, ')
-          ..write('permissionLevel: $permissionLevel')
+          ..write('permissionLevel: $permissionLevel, ')
+          ..write('inputSchemaJson: $inputSchemaJson, ')
+          ..write('source: $source, ')
+          ..write('configJson: $configJson, ')
+          ..write('lastResult: $lastResult')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, agentId, name, description, enabled, permissionLevel);
+  int get hashCode => Object.hash(
+    id,
+    agentId,
+    name,
+    description,
+    enabled,
+    permissionLevel,
+    inputSchemaJson,
+    source,
+    configJson,
+    lastResult,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -6953,7 +7298,11 @@ class AgentToolRow extends DataClass implements Insertable<AgentToolRow> {
           other.name == this.name &&
           other.description == this.description &&
           other.enabled == this.enabled &&
-          other.permissionLevel == this.permissionLevel);
+          other.permissionLevel == this.permissionLevel &&
+          other.inputSchemaJson == this.inputSchemaJson &&
+          other.source == this.source &&
+          other.configJson == this.configJson &&
+          other.lastResult == this.lastResult);
 }
 
 class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
@@ -6963,6 +7312,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
   final Value<String> description;
   final Value<bool> enabled;
   final Value<String> permissionLevel;
+  final Value<String> inputSchemaJson;
+  final Value<String> source;
+  final Value<String> configJson;
+  final Value<String?> lastResult;
   final Value<int> rowid;
   const AgentToolsCompanion({
     this.id = const Value.absent(),
@@ -6971,6 +7324,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
     this.description = const Value.absent(),
     this.enabled = const Value.absent(),
     this.permissionLevel = const Value.absent(),
+    this.inputSchemaJson = const Value.absent(),
+    this.source = const Value.absent(),
+    this.configJson = const Value.absent(),
+    this.lastResult = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   AgentToolsCompanion.insert({
@@ -6980,6 +7337,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
     required String description,
     this.enabled = const Value.absent(),
     this.permissionLevel = const Value.absent(),
+    this.inputSchemaJson = const Value.absent(),
+    this.source = const Value.absent(),
+    this.configJson = const Value.absent(),
+    this.lastResult = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        agentId = Value(agentId),
@@ -6992,6 +7353,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
     Expression<String>? description,
     Expression<bool>? enabled,
     Expression<String>? permissionLevel,
+    Expression<String>? inputSchemaJson,
+    Expression<String>? source,
+    Expression<String>? configJson,
+    Expression<String>? lastResult,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -7001,6 +7366,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
       if (description != null) 'description': description,
       if (enabled != null) 'enabled': enabled,
       if (permissionLevel != null) 'permission_level': permissionLevel,
+      if (inputSchemaJson != null) 'input_schema_json': inputSchemaJson,
+      if (source != null) 'source': source,
+      if (configJson != null) 'config_json': configJson,
+      if (lastResult != null) 'last_result': lastResult,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -7012,6 +7381,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
     Value<String>? description,
     Value<bool>? enabled,
     Value<String>? permissionLevel,
+    Value<String>? inputSchemaJson,
+    Value<String>? source,
+    Value<String>? configJson,
+    Value<String?>? lastResult,
     Value<int>? rowid,
   }) {
     return AgentToolsCompanion(
@@ -7021,6 +7394,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
       description: description ?? this.description,
       enabled: enabled ?? this.enabled,
       permissionLevel: permissionLevel ?? this.permissionLevel,
+      inputSchemaJson: inputSchemaJson ?? this.inputSchemaJson,
+      source: source ?? this.source,
+      configJson: configJson ?? this.configJson,
+      lastResult: lastResult ?? this.lastResult,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -7046,6 +7423,18 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
     if (permissionLevel.present) {
       map['permission_level'] = Variable<String>(permissionLevel.value);
     }
+    if (inputSchemaJson.present) {
+      map['input_schema_json'] = Variable<String>(inputSchemaJson.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
+    }
+    if (configJson.present) {
+      map['config_json'] = Variable<String>(configJson.value);
+    }
+    if (lastResult.present) {
+      map['last_result'] = Variable<String>(lastResult.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -7061,6 +7450,10 @@ class AgentToolsCompanion extends UpdateCompanion<AgentToolRow> {
           ..write('description: $description, ')
           ..write('enabled: $enabled, ')
           ..write('permissionLevel: $permissionLevel, ')
+          ..write('inputSchemaJson: $inputSchemaJson, ')
+          ..write('source: $source, ')
+          ..write('configJson: $configJson, ')
+          ..write('lastResult: $lastResult, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -7135,6 +7528,139 @@ class $AgentMcpServersTable extends AgentMcpServers
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _descriptionMeta = const VerificationMeta(
+    'description',
+  );
+  @override
+  late final GeneratedColumn<String> description = GeneratedColumn<String>(
+    'description',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _transportMeta = const VerificationMeta(
+    'transport',
+  );
+  @override
+  late final GeneratedColumn<String> transport = GeneratedColumn<String>(
+    'transport',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('streamable_http'),
+  );
+  static const VerificationMeta _argsJsonMeta = const VerificationMeta(
+    'argsJson',
+  );
+  @override
+  late final GeneratedColumn<String> argsJson = GeneratedColumn<String>(
+    'args_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _envJsonMeta = const VerificationMeta(
+    'envJson',
+  );
+  @override
+  late final GeneratedColumn<String> envJson = GeneratedColumn<String>(
+    'env_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  static const VerificationMeta _authHeaderMeta = const VerificationMeta(
+    'authHeader',
+  );
+  @override
+  late final GeneratedColumn<String> authHeader = GeneratedColumn<String>(
+    'auth_header',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _enabledMeta = const VerificationMeta(
+    'enabled',
+  );
+  @override
+  late final GeneratedColumn<bool> enabled = GeneratedColumn<bool>(
+    'enabled',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("enabled" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _discoveredToolsJsonMeta =
+      const VerificationMeta('discoveredToolsJson');
+  @override
+  late final GeneratedColumn<String> discoveredToolsJson =
+      GeneratedColumn<String>(
+        'discovered_tools_json',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('[]'),
+      );
+  static const VerificationMeta _discoveredResourcesJsonMeta =
+      const VerificationMeta('discoveredResourcesJson');
+  @override
+  late final GeneratedColumn<String> discoveredResourcesJson =
+      GeneratedColumn<String>(
+        'discovered_resources_json',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('[]'),
+      );
+  static const VerificationMeta _discoveredPromptsJsonMeta =
+      const VerificationMeta('discoveredPromptsJson');
+  @override
+  late final GeneratedColumn<String> discoveredPromptsJson =
+      GeneratedColumn<String>(
+        'discovered_prompts_json',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('[]'),
+      );
+  static const VerificationMeta _lastErrorMeta = const VerificationMeta(
+    'lastError',
+  );
+  @override
+  late final GeneratedColumn<String> lastError = GeneratedColumn<String>(
+    'last_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _lastCheckedAtMeta = const VerificationMeta(
+    'lastCheckedAt',
+  );
+  @override
+  late final GeneratedColumn<int> lastCheckedAt = GeneratedColumn<int>(
+    'last_checked_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -7143,6 +7669,17 @@ class $AgentMcpServersTable extends AgentMcpServers
     endpoint,
     status,
     toolsSummary,
+    description,
+    transport,
+    argsJson,
+    envJson,
+    authHeader,
+    enabled,
+    discoveredToolsJson,
+    discoveredResourcesJson,
+    discoveredPromptsJson,
+    lastError,
+    lastCheckedAt,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -7200,6 +7737,87 @@ class $AgentMcpServersTable extends AgentMcpServers
         ),
       );
     }
+    if (data.containsKey('description')) {
+      context.handle(
+        _descriptionMeta,
+        description.isAcceptableOrUnknown(
+          data['description']!,
+          _descriptionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('transport')) {
+      context.handle(
+        _transportMeta,
+        transport.isAcceptableOrUnknown(data['transport']!, _transportMeta),
+      );
+    }
+    if (data.containsKey('args_json')) {
+      context.handle(
+        _argsJsonMeta,
+        argsJson.isAcceptableOrUnknown(data['args_json']!, _argsJsonMeta),
+      );
+    }
+    if (data.containsKey('env_json')) {
+      context.handle(
+        _envJsonMeta,
+        envJson.isAcceptableOrUnknown(data['env_json']!, _envJsonMeta),
+      );
+    }
+    if (data.containsKey('auth_header')) {
+      context.handle(
+        _authHeaderMeta,
+        authHeader.isAcceptableOrUnknown(data['auth_header']!, _authHeaderMeta),
+      );
+    }
+    if (data.containsKey('enabled')) {
+      context.handle(
+        _enabledMeta,
+        enabled.isAcceptableOrUnknown(data['enabled']!, _enabledMeta),
+      );
+    }
+    if (data.containsKey('discovered_tools_json')) {
+      context.handle(
+        _discoveredToolsJsonMeta,
+        discoveredToolsJson.isAcceptableOrUnknown(
+          data['discovered_tools_json']!,
+          _discoveredToolsJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('discovered_resources_json')) {
+      context.handle(
+        _discoveredResourcesJsonMeta,
+        discoveredResourcesJson.isAcceptableOrUnknown(
+          data['discovered_resources_json']!,
+          _discoveredResourcesJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('discovered_prompts_json')) {
+      context.handle(
+        _discoveredPromptsJsonMeta,
+        discoveredPromptsJson.isAcceptableOrUnknown(
+          data['discovered_prompts_json']!,
+          _discoveredPromptsJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('last_error')) {
+      context.handle(
+        _lastErrorMeta,
+        lastError.isAcceptableOrUnknown(data['last_error']!, _lastErrorMeta),
+      );
+    }
+    if (data.containsKey('last_checked_at')) {
+      context.handle(
+        _lastCheckedAtMeta,
+        lastCheckedAt.isAcceptableOrUnknown(
+          data['last_checked_at']!,
+          _lastCheckedAtMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -7233,6 +7851,50 @@ class $AgentMcpServersTable extends AgentMcpServers
         DriftSqlType.string,
         data['${effectivePrefix}tools_summary'],
       )!,
+      description: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}description'],
+      )!,
+      transport: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}transport'],
+      )!,
+      argsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}args_json'],
+      )!,
+      envJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}env_json'],
+      )!,
+      authHeader: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}auth_header'],
+      )!,
+      enabled: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}enabled'],
+      )!,
+      discoveredToolsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}discovered_tools_json'],
+      )!,
+      discoveredResourcesJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}discovered_resources_json'],
+      )!,
+      discoveredPromptsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}discovered_prompts_json'],
+      )!,
+      lastError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_error'],
+      ),
+      lastCheckedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}last_checked_at'],
+      ),
     );
   }
 
@@ -7250,6 +7912,17 @@ class AgentMcpServerRow extends DataClass
   final String endpoint;
   final String status;
   final String toolsSummary;
+  final String description;
+  final String transport;
+  final String argsJson;
+  final String envJson;
+  final String authHeader;
+  final bool enabled;
+  final String discoveredToolsJson;
+  final String discoveredResourcesJson;
+  final String discoveredPromptsJson;
+  final String? lastError;
+  final int? lastCheckedAt;
   const AgentMcpServerRow({
     required this.id,
     required this.agentId,
@@ -7257,6 +7930,17 @@ class AgentMcpServerRow extends DataClass
     required this.endpoint,
     required this.status,
     required this.toolsSummary,
+    required this.description,
+    required this.transport,
+    required this.argsJson,
+    required this.envJson,
+    required this.authHeader,
+    required this.enabled,
+    required this.discoveredToolsJson,
+    required this.discoveredResourcesJson,
+    required this.discoveredPromptsJson,
+    this.lastError,
+    this.lastCheckedAt,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -7267,6 +7951,23 @@ class AgentMcpServerRow extends DataClass
     map['endpoint'] = Variable<String>(endpoint);
     map['status'] = Variable<String>(status);
     map['tools_summary'] = Variable<String>(toolsSummary);
+    map['description'] = Variable<String>(description);
+    map['transport'] = Variable<String>(transport);
+    map['args_json'] = Variable<String>(argsJson);
+    map['env_json'] = Variable<String>(envJson);
+    map['auth_header'] = Variable<String>(authHeader);
+    map['enabled'] = Variable<bool>(enabled);
+    map['discovered_tools_json'] = Variable<String>(discoveredToolsJson);
+    map['discovered_resources_json'] = Variable<String>(
+      discoveredResourcesJson,
+    );
+    map['discovered_prompts_json'] = Variable<String>(discoveredPromptsJson);
+    if (!nullToAbsent || lastError != null) {
+      map['last_error'] = Variable<String>(lastError);
+    }
+    if (!nullToAbsent || lastCheckedAt != null) {
+      map['last_checked_at'] = Variable<int>(lastCheckedAt);
+    }
     return map;
   }
 
@@ -7278,6 +7979,21 @@ class AgentMcpServerRow extends DataClass
       endpoint: Value(endpoint),
       status: Value(status),
       toolsSummary: Value(toolsSummary),
+      description: Value(description),
+      transport: Value(transport),
+      argsJson: Value(argsJson),
+      envJson: Value(envJson),
+      authHeader: Value(authHeader),
+      enabled: Value(enabled),
+      discoveredToolsJson: Value(discoveredToolsJson),
+      discoveredResourcesJson: Value(discoveredResourcesJson),
+      discoveredPromptsJson: Value(discoveredPromptsJson),
+      lastError: lastError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastError),
+      lastCheckedAt: lastCheckedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastCheckedAt),
     );
   }
 
@@ -7293,6 +8009,23 @@ class AgentMcpServerRow extends DataClass
       endpoint: serializer.fromJson<String>(json['endpoint']),
       status: serializer.fromJson<String>(json['status']),
       toolsSummary: serializer.fromJson<String>(json['toolsSummary']),
+      description: serializer.fromJson<String>(json['description']),
+      transport: serializer.fromJson<String>(json['transport']),
+      argsJson: serializer.fromJson<String>(json['argsJson']),
+      envJson: serializer.fromJson<String>(json['envJson']),
+      authHeader: serializer.fromJson<String>(json['authHeader']),
+      enabled: serializer.fromJson<bool>(json['enabled']),
+      discoveredToolsJson: serializer.fromJson<String>(
+        json['discoveredToolsJson'],
+      ),
+      discoveredResourcesJson: serializer.fromJson<String>(
+        json['discoveredResourcesJson'],
+      ),
+      discoveredPromptsJson: serializer.fromJson<String>(
+        json['discoveredPromptsJson'],
+      ),
+      lastError: serializer.fromJson<String?>(json['lastError']),
+      lastCheckedAt: serializer.fromJson<int?>(json['lastCheckedAt']),
     );
   }
   @override
@@ -7305,6 +8038,19 @@ class AgentMcpServerRow extends DataClass
       'endpoint': serializer.toJson<String>(endpoint),
       'status': serializer.toJson<String>(status),
       'toolsSummary': serializer.toJson<String>(toolsSummary),
+      'description': serializer.toJson<String>(description),
+      'transport': serializer.toJson<String>(transport),
+      'argsJson': serializer.toJson<String>(argsJson),
+      'envJson': serializer.toJson<String>(envJson),
+      'authHeader': serializer.toJson<String>(authHeader),
+      'enabled': serializer.toJson<bool>(enabled),
+      'discoveredToolsJson': serializer.toJson<String>(discoveredToolsJson),
+      'discoveredResourcesJson': serializer.toJson<String>(
+        discoveredResourcesJson,
+      ),
+      'discoveredPromptsJson': serializer.toJson<String>(discoveredPromptsJson),
+      'lastError': serializer.toJson<String?>(lastError),
+      'lastCheckedAt': serializer.toJson<int?>(lastCheckedAt),
     };
   }
 
@@ -7315,6 +8061,17 @@ class AgentMcpServerRow extends DataClass
     String? endpoint,
     String? status,
     String? toolsSummary,
+    String? description,
+    String? transport,
+    String? argsJson,
+    String? envJson,
+    String? authHeader,
+    bool? enabled,
+    String? discoveredToolsJson,
+    String? discoveredResourcesJson,
+    String? discoveredPromptsJson,
+    Value<String?> lastError = const Value.absent(),
+    Value<int?> lastCheckedAt = const Value.absent(),
   }) => AgentMcpServerRow(
     id: id ?? this.id,
     agentId: agentId ?? this.agentId,
@@ -7322,6 +8079,20 @@ class AgentMcpServerRow extends DataClass
     endpoint: endpoint ?? this.endpoint,
     status: status ?? this.status,
     toolsSummary: toolsSummary ?? this.toolsSummary,
+    description: description ?? this.description,
+    transport: transport ?? this.transport,
+    argsJson: argsJson ?? this.argsJson,
+    envJson: envJson ?? this.envJson,
+    authHeader: authHeader ?? this.authHeader,
+    enabled: enabled ?? this.enabled,
+    discoveredToolsJson: discoveredToolsJson ?? this.discoveredToolsJson,
+    discoveredResourcesJson:
+        discoveredResourcesJson ?? this.discoveredResourcesJson,
+    discoveredPromptsJson: discoveredPromptsJson ?? this.discoveredPromptsJson,
+    lastError: lastError.present ? lastError.value : this.lastError,
+    lastCheckedAt: lastCheckedAt.present
+        ? lastCheckedAt.value
+        : this.lastCheckedAt,
   );
   AgentMcpServerRow copyWithCompanion(AgentMcpServersCompanion data) {
     return AgentMcpServerRow(
@@ -7333,6 +8104,29 @@ class AgentMcpServerRow extends DataClass
       toolsSummary: data.toolsSummary.present
           ? data.toolsSummary.value
           : this.toolsSummary,
+      description: data.description.present
+          ? data.description.value
+          : this.description,
+      transport: data.transport.present ? data.transport.value : this.transport,
+      argsJson: data.argsJson.present ? data.argsJson.value : this.argsJson,
+      envJson: data.envJson.present ? data.envJson.value : this.envJson,
+      authHeader: data.authHeader.present
+          ? data.authHeader.value
+          : this.authHeader,
+      enabled: data.enabled.present ? data.enabled.value : this.enabled,
+      discoveredToolsJson: data.discoveredToolsJson.present
+          ? data.discoveredToolsJson.value
+          : this.discoveredToolsJson,
+      discoveredResourcesJson: data.discoveredResourcesJson.present
+          ? data.discoveredResourcesJson.value
+          : this.discoveredResourcesJson,
+      discoveredPromptsJson: data.discoveredPromptsJson.present
+          ? data.discoveredPromptsJson.value
+          : this.discoveredPromptsJson,
+      lastError: data.lastError.present ? data.lastError.value : this.lastError,
+      lastCheckedAt: data.lastCheckedAt.present
+          ? data.lastCheckedAt.value
+          : this.lastCheckedAt,
     );
   }
 
@@ -7344,14 +8138,42 @@ class AgentMcpServerRow extends DataClass
           ..write('name: $name, ')
           ..write('endpoint: $endpoint, ')
           ..write('status: $status, ')
-          ..write('toolsSummary: $toolsSummary')
+          ..write('toolsSummary: $toolsSummary, ')
+          ..write('description: $description, ')
+          ..write('transport: $transport, ')
+          ..write('argsJson: $argsJson, ')
+          ..write('envJson: $envJson, ')
+          ..write('authHeader: $authHeader, ')
+          ..write('enabled: $enabled, ')
+          ..write('discoveredToolsJson: $discoveredToolsJson, ')
+          ..write('discoveredResourcesJson: $discoveredResourcesJson, ')
+          ..write('discoveredPromptsJson: $discoveredPromptsJson, ')
+          ..write('lastError: $lastError, ')
+          ..write('lastCheckedAt: $lastCheckedAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, agentId, name, endpoint, status, toolsSummary);
+  int get hashCode => Object.hash(
+    id,
+    agentId,
+    name,
+    endpoint,
+    status,
+    toolsSummary,
+    description,
+    transport,
+    argsJson,
+    envJson,
+    authHeader,
+    enabled,
+    discoveredToolsJson,
+    discoveredResourcesJson,
+    discoveredPromptsJson,
+    lastError,
+    lastCheckedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -7361,7 +8183,18 @@ class AgentMcpServerRow extends DataClass
           other.name == this.name &&
           other.endpoint == this.endpoint &&
           other.status == this.status &&
-          other.toolsSummary == this.toolsSummary);
+          other.toolsSummary == this.toolsSummary &&
+          other.description == this.description &&
+          other.transport == this.transport &&
+          other.argsJson == this.argsJson &&
+          other.envJson == this.envJson &&
+          other.authHeader == this.authHeader &&
+          other.enabled == this.enabled &&
+          other.discoveredToolsJson == this.discoveredToolsJson &&
+          other.discoveredResourcesJson == this.discoveredResourcesJson &&
+          other.discoveredPromptsJson == this.discoveredPromptsJson &&
+          other.lastError == this.lastError &&
+          other.lastCheckedAt == this.lastCheckedAt);
 }
 
 class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
@@ -7371,6 +8204,17 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
   final Value<String> endpoint;
   final Value<String> status;
   final Value<String> toolsSummary;
+  final Value<String> description;
+  final Value<String> transport;
+  final Value<String> argsJson;
+  final Value<String> envJson;
+  final Value<String> authHeader;
+  final Value<bool> enabled;
+  final Value<String> discoveredToolsJson;
+  final Value<String> discoveredResourcesJson;
+  final Value<String> discoveredPromptsJson;
+  final Value<String?> lastError;
+  final Value<int?> lastCheckedAt;
   final Value<int> rowid;
   const AgentMcpServersCompanion({
     this.id = const Value.absent(),
@@ -7379,6 +8223,17 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
     this.endpoint = const Value.absent(),
     this.status = const Value.absent(),
     this.toolsSummary = const Value.absent(),
+    this.description = const Value.absent(),
+    this.transport = const Value.absent(),
+    this.argsJson = const Value.absent(),
+    this.envJson = const Value.absent(),
+    this.authHeader = const Value.absent(),
+    this.enabled = const Value.absent(),
+    this.discoveredToolsJson = const Value.absent(),
+    this.discoveredResourcesJson = const Value.absent(),
+    this.discoveredPromptsJson = const Value.absent(),
+    this.lastError = const Value.absent(),
+    this.lastCheckedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   AgentMcpServersCompanion.insert({
@@ -7388,6 +8243,17 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
     required String endpoint,
     this.status = const Value.absent(),
     this.toolsSummary = const Value.absent(),
+    this.description = const Value.absent(),
+    this.transport = const Value.absent(),
+    this.argsJson = const Value.absent(),
+    this.envJson = const Value.absent(),
+    this.authHeader = const Value.absent(),
+    this.enabled = const Value.absent(),
+    this.discoveredToolsJson = const Value.absent(),
+    this.discoveredResourcesJson = const Value.absent(),
+    this.discoveredPromptsJson = const Value.absent(),
+    this.lastError = const Value.absent(),
+    this.lastCheckedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        agentId = Value(agentId),
@@ -7400,6 +8266,17 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
     Expression<String>? endpoint,
     Expression<String>? status,
     Expression<String>? toolsSummary,
+    Expression<String>? description,
+    Expression<String>? transport,
+    Expression<String>? argsJson,
+    Expression<String>? envJson,
+    Expression<String>? authHeader,
+    Expression<bool>? enabled,
+    Expression<String>? discoveredToolsJson,
+    Expression<String>? discoveredResourcesJson,
+    Expression<String>? discoveredPromptsJson,
+    Expression<String>? lastError,
+    Expression<int>? lastCheckedAt,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -7409,6 +8286,20 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
       if (endpoint != null) 'endpoint': endpoint,
       if (status != null) 'status': status,
       if (toolsSummary != null) 'tools_summary': toolsSummary,
+      if (description != null) 'description': description,
+      if (transport != null) 'transport': transport,
+      if (argsJson != null) 'args_json': argsJson,
+      if (envJson != null) 'env_json': envJson,
+      if (authHeader != null) 'auth_header': authHeader,
+      if (enabled != null) 'enabled': enabled,
+      if (discoveredToolsJson != null)
+        'discovered_tools_json': discoveredToolsJson,
+      if (discoveredResourcesJson != null)
+        'discovered_resources_json': discoveredResourcesJson,
+      if (discoveredPromptsJson != null)
+        'discovered_prompts_json': discoveredPromptsJson,
+      if (lastError != null) 'last_error': lastError,
+      if (lastCheckedAt != null) 'last_checked_at': lastCheckedAt,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -7420,6 +8311,17 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
     Value<String>? endpoint,
     Value<String>? status,
     Value<String>? toolsSummary,
+    Value<String>? description,
+    Value<String>? transport,
+    Value<String>? argsJson,
+    Value<String>? envJson,
+    Value<String>? authHeader,
+    Value<bool>? enabled,
+    Value<String>? discoveredToolsJson,
+    Value<String>? discoveredResourcesJson,
+    Value<String>? discoveredPromptsJson,
+    Value<String?>? lastError,
+    Value<int?>? lastCheckedAt,
     Value<int>? rowid,
   }) {
     return AgentMcpServersCompanion(
@@ -7429,6 +8331,19 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
       endpoint: endpoint ?? this.endpoint,
       status: status ?? this.status,
       toolsSummary: toolsSummary ?? this.toolsSummary,
+      description: description ?? this.description,
+      transport: transport ?? this.transport,
+      argsJson: argsJson ?? this.argsJson,
+      envJson: envJson ?? this.envJson,
+      authHeader: authHeader ?? this.authHeader,
+      enabled: enabled ?? this.enabled,
+      discoveredToolsJson: discoveredToolsJson ?? this.discoveredToolsJson,
+      discoveredResourcesJson:
+          discoveredResourcesJson ?? this.discoveredResourcesJson,
+      discoveredPromptsJson:
+          discoveredPromptsJson ?? this.discoveredPromptsJson,
+      lastError: lastError ?? this.lastError,
+      lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -7454,6 +8369,45 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
     if (toolsSummary.present) {
       map['tools_summary'] = Variable<String>(toolsSummary.value);
     }
+    if (description.present) {
+      map['description'] = Variable<String>(description.value);
+    }
+    if (transport.present) {
+      map['transport'] = Variable<String>(transport.value);
+    }
+    if (argsJson.present) {
+      map['args_json'] = Variable<String>(argsJson.value);
+    }
+    if (envJson.present) {
+      map['env_json'] = Variable<String>(envJson.value);
+    }
+    if (authHeader.present) {
+      map['auth_header'] = Variable<String>(authHeader.value);
+    }
+    if (enabled.present) {
+      map['enabled'] = Variable<bool>(enabled.value);
+    }
+    if (discoveredToolsJson.present) {
+      map['discovered_tools_json'] = Variable<String>(
+        discoveredToolsJson.value,
+      );
+    }
+    if (discoveredResourcesJson.present) {
+      map['discovered_resources_json'] = Variable<String>(
+        discoveredResourcesJson.value,
+      );
+    }
+    if (discoveredPromptsJson.present) {
+      map['discovered_prompts_json'] = Variable<String>(
+        discoveredPromptsJson.value,
+      );
+    }
+    if (lastError.present) {
+      map['last_error'] = Variable<String>(lastError.value);
+    }
+    if (lastCheckedAt.present) {
+      map['last_checked_at'] = Variable<int>(lastCheckedAt.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -7469,6 +8423,17 @@ class AgentMcpServersCompanion extends UpdateCompanion<AgentMcpServerRow> {
           ..write('endpoint: $endpoint, ')
           ..write('status: $status, ')
           ..write('toolsSummary: $toolsSummary, ')
+          ..write('description: $description, ')
+          ..write('transport: $transport, ')
+          ..write('argsJson: $argsJson, ')
+          ..write('envJson: $envJson, ')
+          ..write('authHeader: $authHeader, ')
+          ..write('enabled: $enabled, ')
+          ..write('discoveredToolsJson: $discoveredToolsJson, ')
+          ..write('discoveredResourcesJson: $discoveredResourcesJson, ')
+          ..write('discoveredPromptsJson: $discoveredPromptsJson, ')
+          ..write('lastError: $lastError, ')
+          ..write('lastCheckedAt: $lastCheckedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -7547,6 +8512,41 @@ class $AgentKnowledgeFilesTable extends AgentKnowledgeFiles
     ),
     defaultValue: const Constant(true),
   );
+  static const VerificationMeta _filePathMeta = const VerificationMeta(
+    'filePath',
+  );
+  @override
+  late final GeneratedColumn<String> filePath = GeneratedColumn<String>(
+    'file_path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _contentExcerptMeta = const VerificationMeta(
+    'contentExcerpt',
+  );
+  @override
+  late final GeneratedColumn<String> contentExcerpt = GeneratedColumn<String>(
+    'content_excerpt',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _indexErrorMeta = const VerificationMeta(
+    'indexError',
+  );
+  @override
+  late final GeneratedColumn<String> indexError = GeneratedColumn<String>(
+    'index_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -7555,6 +8555,9 @@ class $AgentKnowledgeFilesTable extends AgentKnowledgeFiles
     sourceType,
     sizeLabel,
     indexed,
+    filePath,
+    contentExcerpt,
+    indexError,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -7611,6 +8614,27 @@ class $AgentKnowledgeFilesTable extends AgentKnowledgeFiles
         indexed.isAcceptableOrUnknown(data['indexed']!, _indexedMeta),
       );
     }
+    if (data.containsKey('file_path')) {
+      context.handle(
+        _filePathMeta,
+        filePath.isAcceptableOrUnknown(data['file_path']!, _filePathMeta),
+      );
+    }
+    if (data.containsKey('content_excerpt')) {
+      context.handle(
+        _contentExcerptMeta,
+        contentExcerpt.isAcceptableOrUnknown(
+          data['content_excerpt']!,
+          _contentExcerptMeta,
+        ),
+      );
+    }
+    if (data.containsKey('index_error')) {
+      context.handle(
+        _indexErrorMeta,
+        indexError.isAcceptableOrUnknown(data['index_error']!, _indexErrorMeta),
+      );
+    }
     return context;
   }
 
@@ -7644,6 +8668,18 @@ class $AgentKnowledgeFilesTable extends AgentKnowledgeFiles
         DriftSqlType.bool,
         data['${effectivePrefix}indexed'],
       )!,
+      filePath: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}file_path'],
+      )!,
+      contentExcerpt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}content_excerpt'],
+      )!,
+      indexError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}index_error'],
+      ),
     );
   }
 
@@ -7661,6 +8697,9 @@ class AgentKnowledgeFileRow extends DataClass
   final String sourceType;
   final String sizeLabel;
   final bool indexed;
+  final String filePath;
+  final String contentExcerpt;
+  final String? indexError;
   const AgentKnowledgeFileRow({
     required this.id,
     required this.agentId,
@@ -7668,6 +8707,9 @@ class AgentKnowledgeFileRow extends DataClass
     required this.sourceType,
     required this.sizeLabel,
     required this.indexed,
+    required this.filePath,
+    required this.contentExcerpt,
+    this.indexError,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -7678,6 +8720,11 @@ class AgentKnowledgeFileRow extends DataClass
     map['source_type'] = Variable<String>(sourceType);
     map['size_label'] = Variable<String>(sizeLabel);
     map['indexed'] = Variable<bool>(indexed);
+    map['file_path'] = Variable<String>(filePath);
+    map['content_excerpt'] = Variable<String>(contentExcerpt);
+    if (!nullToAbsent || indexError != null) {
+      map['index_error'] = Variable<String>(indexError);
+    }
     return map;
   }
 
@@ -7689,6 +8736,11 @@ class AgentKnowledgeFileRow extends DataClass
       sourceType: Value(sourceType),
       sizeLabel: Value(sizeLabel),
       indexed: Value(indexed),
+      filePath: Value(filePath),
+      contentExcerpt: Value(contentExcerpt),
+      indexError: indexError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(indexError),
     );
   }
 
@@ -7704,6 +8756,9 @@ class AgentKnowledgeFileRow extends DataClass
       sourceType: serializer.fromJson<String>(json['sourceType']),
       sizeLabel: serializer.fromJson<String>(json['sizeLabel']),
       indexed: serializer.fromJson<bool>(json['indexed']),
+      filePath: serializer.fromJson<String>(json['filePath']),
+      contentExcerpt: serializer.fromJson<String>(json['contentExcerpt']),
+      indexError: serializer.fromJson<String?>(json['indexError']),
     );
   }
   @override
@@ -7716,6 +8771,9 @@ class AgentKnowledgeFileRow extends DataClass
       'sourceType': serializer.toJson<String>(sourceType),
       'sizeLabel': serializer.toJson<String>(sizeLabel),
       'indexed': serializer.toJson<bool>(indexed),
+      'filePath': serializer.toJson<String>(filePath),
+      'contentExcerpt': serializer.toJson<String>(contentExcerpt),
+      'indexError': serializer.toJson<String?>(indexError),
     };
   }
 
@@ -7726,6 +8784,9 @@ class AgentKnowledgeFileRow extends DataClass
     String? sourceType,
     String? sizeLabel,
     bool? indexed,
+    String? filePath,
+    String? contentExcerpt,
+    Value<String?> indexError = const Value.absent(),
   }) => AgentKnowledgeFileRow(
     id: id ?? this.id,
     agentId: agentId ?? this.agentId,
@@ -7733,6 +8794,9 @@ class AgentKnowledgeFileRow extends DataClass
     sourceType: sourceType ?? this.sourceType,
     sizeLabel: sizeLabel ?? this.sizeLabel,
     indexed: indexed ?? this.indexed,
+    filePath: filePath ?? this.filePath,
+    contentExcerpt: contentExcerpt ?? this.contentExcerpt,
+    indexError: indexError.present ? indexError.value : this.indexError,
   );
   AgentKnowledgeFileRow copyWithCompanion(AgentKnowledgeFilesCompanion data) {
     return AgentKnowledgeFileRow(
@@ -7744,6 +8808,13 @@ class AgentKnowledgeFileRow extends DataClass
           : this.sourceType,
       sizeLabel: data.sizeLabel.present ? data.sizeLabel.value : this.sizeLabel,
       indexed: data.indexed.present ? data.indexed.value : this.indexed,
+      filePath: data.filePath.present ? data.filePath.value : this.filePath,
+      contentExcerpt: data.contentExcerpt.present
+          ? data.contentExcerpt.value
+          : this.contentExcerpt,
+      indexError: data.indexError.present
+          ? data.indexError.value
+          : this.indexError,
     );
   }
 
@@ -7755,14 +8826,26 @@ class AgentKnowledgeFileRow extends DataClass
           ..write('name: $name, ')
           ..write('sourceType: $sourceType, ')
           ..write('sizeLabel: $sizeLabel, ')
-          ..write('indexed: $indexed')
+          ..write('indexed: $indexed, ')
+          ..write('filePath: $filePath, ')
+          ..write('contentExcerpt: $contentExcerpt, ')
+          ..write('indexError: $indexError')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, agentId, name, sourceType, sizeLabel, indexed);
+  int get hashCode => Object.hash(
+    id,
+    agentId,
+    name,
+    sourceType,
+    sizeLabel,
+    indexed,
+    filePath,
+    contentExcerpt,
+    indexError,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -7772,7 +8855,10 @@ class AgentKnowledgeFileRow extends DataClass
           other.name == this.name &&
           other.sourceType == this.sourceType &&
           other.sizeLabel == this.sizeLabel &&
-          other.indexed == this.indexed);
+          other.indexed == this.indexed &&
+          other.filePath == this.filePath &&
+          other.contentExcerpt == this.contentExcerpt &&
+          other.indexError == this.indexError);
 }
 
 class AgentKnowledgeFilesCompanion
@@ -7783,6 +8869,9 @@ class AgentKnowledgeFilesCompanion
   final Value<String> sourceType;
   final Value<String> sizeLabel;
   final Value<bool> indexed;
+  final Value<String> filePath;
+  final Value<String> contentExcerpt;
+  final Value<String?> indexError;
   final Value<int> rowid;
   const AgentKnowledgeFilesCompanion({
     this.id = const Value.absent(),
@@ -7791,6 +8880,9 @@ class AgentKnowledgeFilesCompanion
     this.sourceType = const Value.absent(),
     this.sizeLabel = const Value.absent(),
     this.indexed = const Value.absent(),
+    this.filePath = const Value.absent(),
+    this.contentExcerpt = const Value.absent(),
+    this.indexError = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   AgentKnowledgeFilesCompanion.insert({
@@ -7800,6 +8892,9 @@ class AgentKnowledgeFilesCompanion
     required String sourceType,
     required String sizeLabel,
     this.indexed = const Value.absent(),
+    this.filePath = const Value.absent(),
+    this.contentExcerpt = const Value.absent(),
+    this.indexError = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        agentId = Value(agentId),
@@ -7813,6 +8908,9 @@ class AgentKnowledgeFilesCompanion
     Expression<String>? sourceType,
     Expression<String>? sizeLabel,
     Expression<bool>? indexed,
+    Expression<String>? filePath,
+    Expression<String>? contentExcerpt,
+    Expression<String>? indexError,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -7822,6 +8920,9 @@ class AgentKnowledgeFilesCompanion
       if (sourceType != null) 'source_type': sourceType,
       if (sizeLabel != null) 'size_label': sizeLabel,
       if (indexed != null) 'indexed': indexed,
+      if (filePath != null) 'file_path': filePath,
+      if (contentExcerpt != null) 'content_excerpt': contentExcerpt,
+      if (indexError != null) 'index_error': indexError,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -7833,6 +8934,9 @@ class AgentKnowledgeFilesCompanion
     Value<String>? sourceType,
     Value<String>? sizeLabel,
     Value<bool>? indexed,
+    Value<String>? filePath,
+    Value<String>? contentExcerpt,
+    Value<String?>? indexError,
     Value<int>? rowid,
   }) {
     return AgentKnowledgeFilesCompanion(
@@ -7842,6 +8946,9 @@ class AgentKnowledgeFilesCompanion
       sourceType: sourceType ?? this.sourceType,
       sizeLabel: sizeLabel ?? this.sizeLabel,
       indexed: indexed ?? this.indexed,
+      filePath: filePath ?? this.filePath,
+      contentExcerpt: contentExcerpt ?? this.contentExcerpt,
+      indexError: indexError ?? this.indexError,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -7867,6 +8974,15 @@ class AgentKnowledgeFilesCompanion
     if (indexed.present) {
       map['indexed'] = Variable<bool>(indexed.value);
     }
+    if (filePath.present) {
+      map['file_path'] = Variable<String>(filePath.value);
+    }
+    if (contentExcerpt.present) {
+      map['content_excerpt'] = Variable<String>(contentExcerpt.value);
+    }
+    if (indexError.present) {
+      map['index_error'] = Variable<String>(indexError.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -7882,6 +8998,9 @@ class AgentKnowledgeFilesCompanion
           ..write('sourceType: $sourceType, ')
           ..write('sizeLabel: $sizeLabel, ')
           ..write('indexed: $indexed, ')
+          ..write('filePath: $filePath, ')
+          ..write('contentExcerpt: $contentExcerpt, ')
+          ..write('indexError: $indexError, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -9902,6 +11021,30 @@ class $WorkspaceModelsTable extends WorkspaceModels
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _inferenceStatusMeta = const VerificationMeta(
+    'inferenceStatus',
+  );
+  @override
+  late final GeneratedColumn<String> inferenceStatus = GeneratedColumn<String>(
+    'inference_status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('not_configured'),
+  );
+  static const VerificationMeta _inferenceNotesMeta = const VerificationMeta(
+    'inferenceNotes',
+  );
+  @override
+  late final GeneratedColumn<String> inferenceNotes = GeneratedColumn<String>(
+    'inference_notes',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _metadataVerifiedMeta = const VerificationMeta(
     'metadataVerified',
   );
@@ -9972,6 +11115,8 @@ class $WorkspaceModelsTable extends WorkspaceModels
     manifestJson,
     validationStatus,
     validationNotes,
+    inferenceStatus,
+    inferenceNotes,
     metadataVerified,
     sizeBytes,
     checksumSha256,
@@ -10141,6 +11286,24 @@ class $WorkspaceModelsTable extends WorkspaceModels
         ),
       );
     }
+    if (data.containsKey('inference_status')) {
+      context.handle(
+        _inferenceStatusMeta,
+        inferenceStatus.isAcceptableOrUnknown(
+          data['inference_status']!,
+          _inferenceStatusMeta,
+        ),
+      );
+    }
+    if (data.containsKey('inference_notes')) {
+      context.handle(
+        _inferenceNotesMeta,
+        inferenceNotes.isAcceptableOrUnknown(
+          data['inference_notes']!,
+          _inferenceNotesMeta,
+        ),
+      );
+    }
     if (data.containsKey('metadata_verified')) {
       context.handle(
         _metadataVerifiedMeta,
@@ -10258,6 +11421,14 @@ class $WorkspaceModelsTable extends WorkspaceModels
         DriftSqlType.string,
         data['${effectivePrefix}validation_notes'],
       )!,
+      inferenceStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}inference_status'],
+      )!,
+      inferenceNotes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}inference_notes'],
+      )!,
       metadataVerified: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}metadata_verified'],
@@ -10304,6 +11475,8 @@ class WorkspaceModelRow extends DataClass
   final String manifestJson;
   final String validationStatus;
   final String validationNotes;
+  final String inferenceStatus;
+  final String inferenceNotes;
   final bool metadataVerified;
   final int? sizeBytes;
   final String checksumSha256;
@@ -10328,6 +11501,8 @@ class WorkspaceModelRow extends DataClass
     required this.manifestJson,
     required this.validationStatus,
     required this.validationNotes,
+    required this.inferenceStatus,
+    required this.inferenceNotes,
     required this.metadataVerified,
     this.sizeBytes,
     required this.checksumSha256,
@@ -10357,6 +11532,8 @@ class WorkspaceModelRow extends DataClass
     map['manifest_json'] = Variable<String>(manifestJson);
     map['validation_status'] = Variable<String>(validationStatus);
     map['validation_notes'] = Variable<String>(validationNotes);
+    map['inference_status'] = Variable<String>(inferenceStatus);
+    map['inference_notes'] = Variable<String>(inferenceNotes);
     map['metadata_verified'] = Variable<bool>(metadataVerified);
     if (!nullToAbsent || sizeBytes != null) {
       map['size_bytes'] = Variable<int>(sizeBytes);
@@ -10389,6 +11566,8 @@ class WorkspaceModelRow extends DataClass
       manifestJson: Value(manifestJson),
       validationStatus: Value(validationStatus),
       validationNotes: Value(validationNotes),
+      inferenceStatus: Value(inferenceStatus),
+      inferenceNotes: Value(inferenceNotes),
       metadataVerified: Value(metadataVerified),
       sizeBytes: sizeBytes == null && nullToAbsent
           ? const Value.absent()
@@ -10425,6 +11604,8 @@ class WorkspaceModelRow extends DataClass
       manifestJson: serializer.fromJson<String>(json['manifestJson']),
       validationStatus: serializer.fromJson<String>(json['validationStatus']),
       validationNotes: serializer.fromJson<String>(json['validationNotes']),
+      inferenceStatus: serializer.fromJson<String>(json['inferenceStatus']),
+      inferenceNotes: serializer.fromJson<String>(json['inferenceNotes']),
       metadataVerified: serializer.fromJson<bool>(json['metadataVerified']),
       sizeBytes: serializer.fromJson<int?>(json['sizeBytes']),
       checksumSha256: serializer.fromJson<String>(json['checksumSha256']),
@@ -10454,6 +11635,8 @@ class WorkspaceModelRow extends DataClass
       'manifestJson': serializer.toJson<String>(manifestJson),
       'validationStatus': serializer.toJson<String>(validationStatus),
       'validationNotes': serializer.toJson<String>(validationNotes),
+      'inferenceStatus': serializer.toJson<String>(inferenceStatus),
+      'inferenceNotes': serializer.toJson<String>(inferenceNotes),
       'metadataVerified': serializer.toJson<bool>(metadataVerified),
       'sizeBytes': serializer.toJson<int?>(sizeBytes),
       'checksumSha256': serializer.toJson<String>(checksumSha256),
@@ -10481,6 +11664,8 @@ class WorkspaceModelRow extends DataClass
     String? manifestJson,
     String? validationStatus,
     String? validationNotes,
+    String? inferenceStatus,
+    String? inferenceNotes,
     bool? metadataVerified,
     Value<int?> sizeBytes = const Value.absent(),
     String? checksumSha256,
@@ -10507,6 +11692,8 @@ class WorkspaceModelRow extends DataClass
     manifestJson: manifestJson ?? this.manifestJson,
     validationStatus: validationStatus ?? this.validationStatus,
     validationNotes: validationNotes ?? this.validationNotes,
+    inferenceStatus: inferenceStatus ?? this.inferenceStatus,
+    inferenceNotes: inferenceNotes ?? this.inferenceNotes,
     metadataVerified: metadataVerified ?? this.metadataVerified,
     sizeBytes: sizeBytes.present ? sizeBytes.value : this.sizeBytes,
     checksumSha256: checksumSha256 ?? this.checksumSha256,
@@ -10553,6 +11740,12 @@ class WorkspaceModelRow extends DataClass
       validationNotes: data.validationNotes.present
           ? data.validationNotes.value
           : this.validationNotes,
+      inferenceStatus: data.inferenceStatus.present
+          ? data.inferenceStatus.value
+          : this.inferenceStatus,
+      inferenceNotes: data.inferenceNotes.present
+          ? data.inferenceNotes.value
+          : this.inferenceNotes,
       metadataVerified: data.metadataVerified.present
           ? data.metadataVerified.value
           : this.metadataVerified,
@@ -10586,6 +11779,8 @@ class WorkspaceModelRow extends DataClass
           ..write('manifestJson: $manifestJson, ')
           ..write('validationStatus: $validationStatus, ')
           ..write('validationNotes: $validationNotes, ')
+          ..write('inferenceStatus: $inferenceStatus, ')
+          ..write('inferenceNotes: $inferenceNotes, ')
           ..write('metadataVerified: $metadataVerified, ')
           ..write('sizeBytes: $sizeBytes, ')
           ..write('checksumSha256: $checksumSha256, ')
@@ -10615,6 +11810,8 @@ class WorkspaceModelRow extends DataClass
     manifestJson,
     validationStatus,
     validationNotes,
+    inferenceStatus,
+    inferenceNotes,
     metadataVerified,
     sizeBytes,
     checksumSha256,
@@ -10643,6 +11840,8 @@ class WorkspaceModelRow extends DataClass
           other.manifestJson == this.manifestJson &&
           other.validationStatus == this.validationStatus &&
           other.validationNotes == this.validationNotes &&
+          other.inferenceStatus == this.inferenceStatus &&
+          other.inferenceNotes == this.inferenceNotes &&
           other.metadataVerified == this.metadataVerified &&
           other.sizeBytes == this.sizeBytes &&
           other.checksumSha256 == this.checksumSha256 &&
@@ -10669,6 +11868,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
   final Value<String> manifestJson;
   final Value<String> validationStatus;
   final Value<String> validationNotes;
+  final Value<String> inferenceStatus;
+  final Value<String> inferenceNotes;
   final Value<bool> metadataVerified;
   final Value<int?> sizeBytes;
   final Value<String> checksumSha256;
@@ -10694,6 +11895,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     this.manifestJson = const Value.absent(),
     this.validationStatus = const Value.absent(),
     this.validationNotes = const Value.absent(),
+    this.inferenceStatus = const Value.absent(),
+    this.inferenceNotes = const Value.absent(),
     this.metadataVerified = const Value.absent(),
     this.sizeBytes = const Value.absent(),
     this.checksumSha256 = const Value.absent(),
@@ -10720,6 +11923,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     this.manifestJson = const Value.absent(),
     this.validationStatus = const Value.absent(),
     this.validationNotes = const Value.absent(),
+    this.inferenceStatus = const Value.absent(),
+    this.inferenceNotes = const Value.absent(),
     this.metadataVerified = const Value.absent(),
     this.sizeBytes = const Value.absent(),
     this.checksumSha256 = const Value.absent(),
@@ -10753,6 +11958,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     Expression<String>? manifestJson,
     Expression<String>? validationStatus,
     Expression<String>? validationNotes,
+    Expression<String>? inferenceStatus,
+    Expression<String>? inferenceNotes,
     Expression<bool>? metadataVerified,
     Expression<int>? sizeBytes,
     Expression<String>? checksumSha256,
@@ -10780,6 +11987,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
       if (manifestJson != null) 'manifest_json': manifestJson,
       if (validationStatus != null) 'validation_status': validationStatus,
       if (validationNotes != null) 'validation_notes': validationNotes,
+      if (inferenceStatus != null) 'inference_status': inferenceStatus,
+      if (inferenceNotes != null) 'inference_notes': inferenceNotes,
       if (metadataVerified != null) 'metadata_verified': metadataVerified,
       if (sizeBytes != null) 'size_bytes': sizeBytes,
       if (checksumSha256 != null) 'checksum_sha256': checksumSha256,
@@ -10808,6 +12017,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     Value<String>? manifestJson,
     Value<String>? validationStatus,
     Value<String>? validationNotes,
+    Value<String>? inferenceStatus,
+    Value<String>? inferenceNotes,
     Value<bool>? metadataVerified,
     Value<int?>? sizeBytes,
     Value<String>? checksumSha256,
@@ -10834,6 +12045,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
       manifestJson: manifestJson ?? this.manifestJson,
       validationStatus: validationStatus ?? this.validationStatus,
       validationNotes: validationNotes ?? this.validationNotes,
+      inferenceStatus: inferenceStatus ?? this.inferenceStatus,
+      inferenceNotes: inferenceNotes ?? this.inferenceNotes,
       metadataVerified: metadataVerified ?? this.metadataVerified,
       sizeBytes: sizeBytes ?? this.sizeBytes,
       checksumSha256: checksumSha256 ?? this.checksumSha256,
@@ -10904,6 +12117,12 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
     if (validationNotes.present) {
       map['validation_notes'] = Variable<String>(validationNotes.value);
     }
+    if (inferenceStatus.present) {
+      map['inference_status'] = Variable<String>(inferenceStatus.value);
+    }
+    if (inferenceNotes.present) {
+      map['inference_notes'] = Variable<String>(inferenceNotes.value);
+    }
     if (metadataVerified.present) {
       map['metadata_verified'] = Variable<bool>(metadataVerified.value);
     }
@@ -10944,6 +12163,8 @@ class WorkspaceModelsCompanion extends UpdateCompanion<WorkspaceModelRow> {
           ..write('manifestJson: $manifestJson, ')
           ..write('validationStatus: $validationStatus, ')
           ..write('validationNotes: $validationNotes, ')
+          ..write('inferenceStatus: $inferenceStatus, ')
+          ..write('inferenceNotes: $inferenceNotes, ')
           ..write('metadataVerified: $metadataVerified, ')
           ..write('sizeBytes: $sizeBytes, ')
           ..write('checksumSha256: $checksumSha256, ')
@@ -11024,6 +12245,40 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
     requiredDuringInsert: false,
     defaultValue: const Constant(0.7),
   );
+  static const VerificationMeta _topPMeta = const VerificationMeta('topP');
+  @override
+  late final GeneratedColumn<double> topP = GeneratedColumn<double>(
+    'top_p',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.95),
+  );
+  static const VerificationMeta _maxTokensMeta = const VerificationMeta(
+    'maxTokens',
+  );
+  @override
+  late final GeneratedColumn<int> maxTokens = GeneratedColumn<int>(
+    'max_tokens',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(2048),
+  );
+  static const VerificationMeta _reasoningEffortMeta = const VerificationMeta(
+    'reasoningEffort',
+  );
+  @override
+  late final GeneratedColumn<String> reasoningEffort = GeneratedColumn<String>(
+    'reasoning_effort',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _updatedAtMeta = const VerificationMeta(
     'updatedAt',
   );
@@ -11043,6 +12298,9 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
     title,
     systemPrompt,
     temperature,
+    topP,
+    maxTokens,
+    reasoningEffort,
     updatedAt,
   ];
   @override
@@ -11107,6 +12365,27 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
         ),
       );
     }
+    if (data.containsKey('top_p')) {
+      context.handle(
+        _topPMeta,
+        topP.isAcceptableOrUnknown(data['top_p']!, _topPMeta),
+      );
+    }
+    if (data.containsKey('max_tokens')) {
+      context.handle(
+        _maxTokensMeta,
+        maxTokens.isAcceptableOrUnknown(data['max_tokens']!, _maxTokensMeta),
+      );
+    }
+    if (data.containsKey('reasoning_effort')) {
+      context.handle(
+        _reasoningEffortMeta,
+        reasoningEffort.isAcceptableOrUnknown(
+          data['reasoning_effort']!,
+          _reasoningEffortMeta,
+        ),
+      );
+    }
     if (data.containsKey('updated_at')) {
       context.handle(
         _updatedAtMeta,
@@ -11148,6 +12427,18 @@ class $ModelPlaygroundConversationsTable extends ModelPlaygroundConversations
         DriftSqlType.double,
         data['${effectivePrefix}temperature'],
       )!,
+      topP: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}top_p'],
+      )!,
+      maxTokens: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}max_tokens'],
+      )!,
+      reasoningEffort: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}reasoning_effort'],
+      )!,
       updatedAt: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}updated_at'],
@@ -11169,6 +12460,9 @@ class ModelPlaygroundConvRow extends DataClass
   final String title;
   final String systemPrompt;
   final double temperature;
+  final double topP;
+  final int maxTokens;
+  final String reasoningEffort;
   final int updatedAt;
   const ModelPlaygroundConvRow({
     required this.id,
@@ -11177,6 +12471,9 @@ class ModelPlaygroundConvRow extends DataClass
     required this.title,
     required this.systemPrompt,
     required this.temperature,
+    required this.topP,
+    required this.maxTokens,
+    required this.reasoningEffort,
     required this.updatedAt,
   });
   @override
@@ -11188,6 +12485,9 @@ class ModelPlaygroundConvRow extends DataClass
     map['title'] = Variable<String>(title);
     map['system_prompt'] = Variable<String>(systemPrompt);
     map['temperature'] = Variable<double>(temperature);
+    map['top_p'] = Variable<double>(topP);
+    map['max_tokens'] = Variable<int>(maxTokens);
+    map['reasoning_effort'] = Variable<String>(reasoningEffort);
     map['updated_at'] = Variable<int>(updatedAt);
     return map;
   }
@@ -11200,6 +12500,9 @@ class ModelPlaygroundConvRow extends DataClass
       title: Value(title),
       systemPrompt: Value(systemPrompt),
       temperature: Value(temperature),
+      topP: Value(topP),
+      maxTokens: Value(maxTokens),
+      reasoningEffort: Value(reasoningEffort),
       updatedAt: Value(updatedAt),
     );
   }
@@ -11216,6 +12519,9 @@ class ModelPlaygroundConvRow extends DataClass
       title: serializer.fromJson<String>(json['title']),
       systemPrompt: serializer.fromJson<String>(json['systemPrompt']),
       temperature: serializer.fromJson<double>(json['temperature']),
+      topP: serializer.fromJson<double>(json['topP']),
+      maxTokens: serializer.fromJson<int>(json['maxTokens']),
+      reasoningEffort: serializer.fromJson<String>(json['reasoningEffort']),
       updatedAt: serializer.fromJson<int>(json['updatedAt']),
     );
   }
@@ -11229,6 +12535,9 @@ class ModelPlaygroundConvRow extends DataClass
       'title': serializer.toJson<String>(title),
       'systemPrompt': serializer.toJson<String>(systemPrompt),
       'temperature': serializer.toJson<double>(temperature),
+      'topP': serializer.toJson<double>(topP),
+      'maxTokens': serializer.toJson<int>(maxTokens),
+      'reasoningEffort': serializer.toJson<String>(reasoningEffort),
       'updatedAt': serializer.toJson<int>(updatedAt),
     };
   }
@@ -11240,6 +12549,9 @@ class ModelPlaygroundConvRow extends DataClass
     String? title,
     String? systemPrompt,
     double? temperature,
+    double? topP,
+    int? maxTokens,
+    String? reasoningEffort,
     int? updatedAt,
   }) => ModelPlaygroundConvRow(
     id: id ?? this.id,
@@ -11248,6 +12560,9 @@ class ModelPlaygroundConvRow extends DataClass
     title: title ?? this.title,
     systemPrompt: systemPrompt ?? this.systemPrompt,
     temperature: temperature ?? this.temperature,
+    topP: topP ?? this.topP,
+    maxTokens: maxTokens ?? this.maxTokens,
+    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     updatedAt: updatedAt ?? this.updatedAt,
   );
   ModelPlaygroundConvRow copyWithCompanion(
@@ -11266,6 +12581,11 @@ class ModelPlaygroundConvRow extends DataClass
       temperature: data.temperature.present
           ? data.temperature.value
           : this.temperature,
+      topP: data.topP.present ? data.topP.value : this.topP,
+      maxTokens: data.maxTokens.present ? data.maxTokens.value : this.maxTokens,
+      reasoningEffort: data.reasoningEffort.present
+          ? data.reasoningEffort.value
+          : this.reasoningEffort,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
   }
@@ -11279,6 +12599,9 @@ class ModelPlaygroundConvRow extends DataClass
           ..write('title: $title, ')
           ..write('systemPrompt: $systemPrompt, ')
           ..write('temperature: $temperature, ')
+          ..write('topP: $topP, ')
+          ..write('maxTokens: $maxTokens, ')
+          ..write('reasoningEffort: $reasoningEffort, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
         .toString();
@@ -11292,6 +12615,9 @@ class ModelPlaygroundConvRow extends DataClass
     title,
     systemPrompt,
     temperature,
+    topP,
+    maxTokens,
+    reasoningEffort,
     updatedAt,
   );
   @override
@@ -11304,6 +12630,9 @@ class ModelPlaygroundConvRow extends DataClass
           other.title == this.title &&
           other.systemPrompt == this.systemPrompt &&
           other.temperature == this.temperature &&
+          other.topP == this.topP &&
+          other.maxTokens == this.maxTokens &&
+          other.reasoningEffort == this.reasoningEffort &&
           other.updatedAt == this.updatedAt);
 }
 
@@ -11315,6 +12644,9 @@ class ModelPlaygroundConversationsCompanion
   final Value<String> title;
   final Value<String> systemPrompt;
   final Value<double> temperature;
+  final Value<double> topP;
+  final Value<int> maxTokens;
+  final Value<String> reasoningEffort;
   final Value<int> updatedAt;
   final Value<int> rowid;
   const ModelPlaygroundConversationsCompanion({
@@ -11324,6 +12656,9 @@ class ModelPlaygroundConversationsCompanion
     this.title = const Value.absent(),
     this.systemPrompt = const Value.absent(),
     this.temperature = const Value.absent(),
+    this.topP = const Value.absent(),
+    this.maxTokens = const Value.absent(),
+    this.reasoningEffort = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -11334,6 +12669,9 @@ class ModelPlaygroundConversationsCompanion
     required String title,
     this.systemPrompt = const Value.absent(),
     this.temperature = const Value.absent(),
+    this.topP = const Value.absent(),
+    this.maxTokens = const Value.absent(),
+    this.reasoningEffort = const Value.absent(),
     required int updatedAt,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
@@ -11348,6 +12686,9 @@ class ModelPlaygroundConversationsCompanion
     Expression<String>? title,
     Expression<String>? systemPrompt,
     Expression<double>? temperature,
+    Expression<double>? topP,
+    Expression<int>? maxTokens,
+    Expression<String>? reasoningEffort,
     Expression<int>? updatedAt,
     Expression<int>? rowid,
   }) {
@@ -11358,6 +12699,9 @@ class ModelPlaygroundConversationsCompanion
       if (title != null) 'title': title,
       if (systemPrompt != null) 'system_prompt': systemPrompt,
       if (temperature != null) 'temperature': temperature,
+      if (topP != null) 'top_p': topP,
+      if (maxTokens != null) 'max_tokens': maxTokens,
+      if (reasoningEffort != null) 'reasoning_effort': reasoningEffort,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -11370,6 +12714,9 @@ class ModelPlaygroundConversationsCompanion
     Value<String>? title,
     Value<String>? systemPrompt,
     Value<double>? temperature,
+    Value<double>? topP,
+    Value<int>? maxTokens,
+    Value<String>? reasoningEffort,
     Value<int>? updatedAt,
     Value<int>? rowid,
   }) {
@@ -11380,6 +12727,9 @@ class ModelPlaygroundConversationsCompanion
       title: title ?? this.title,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       temperature: temperature ?? this.temperature,
+      topP: topP ?? this.topP,
+      maxTokens: maxTokens ?? this.maxTokens,
+      reasoningEffort: reasoningEffort ?? this.reasoningEffort,
       updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
     );
@@ -11406,6 +12756,15 @@ class ModelPlaygroundConversationsCompanion
     if (temperature.present) {
       map['temperature'] = Variable<double>(temperature.value);
     }
+    if (topP.present) {
+      map['top_p'] = Variable<double>(topP.value);
+    }
+    if (maxTokens.present) {
+      map['max_tokens'] = Variable<int>(maxTokens.value);
+    }
+    if (reasoningEffort.present) {
+      map['reasoning_effort'] = Variable<String>(reasoningEffort.value);
+    }
     if (updatedAt.present) {
       map['updated_at'] = Variable<int>(updatedAt.value);
     }
@@ -11424,6 +12783,9 @@ class ModelPlaygroundConversationsCompanion
           ..write('title: $title, ')
           ..write('systemPrompt: $systemPrompt, ')
           ..write('temperature: $temperature, ')
+          ..write('topP: $topP, ')
+          ..write('maxTokens: $maxTokens, ')
+          ..write('reasoningEffort: $reasoningEffort, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -11489,6 +12851,30 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _attachmentsJsonMeta = const VerificationMeta(
+    'attachmentsJson',
+  );
+  @override
+  late final GeneratedColumn<String> attachmentsJson = GeneratedColumn<String>(
+    'attachments_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _reasoningTextMeta = const VerificationMeta(
+    'reasoningText',
+  );
+  @override
+  late final GeneratedColumn<String> reasoningText = GeneratedColumn<String>(
+    'reasoning_text',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -11507,6 +12893,8 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
     role,
     content,
     modelRef,
+    attachmentsJson,
+    reasoningText,
     createdAt,
   ];
   @override
@@ -11559,6 +12947,24 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
         modelRef.isAcceptableOrUnknown(data['model_ref']!, _modelRefMeta),
       );
     }
+    if (data.containsKey('attachments_json')) {
+      context.handle(
+        _attachmentsJsonMeta,
+        attachmentsJson.isAcceptableOrUnknown(
+          data['attachments_json']!,
+          _attachmentsJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('reasoning_text')) {
+      context.handle(
+        _reasoningTextMeta,
+        reasoningText.isAcceptableOrUnknown(
+          data['reasoning_text']!,
+          _reasoningTextMeta,
+        ),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -11596,6 +13002,14 @@ class $ModelPlaygroundMessagesTable extends ModelPlaygroundMessages
         DriftSqlType.string,
         data['${effectivePrefix}model_ref'],
       )!,
+      attachmentsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}attachments_json'],
+      )!,
+      reasoningText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}reasoning_text'],
+      )!,
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}created_at'],
@@ -11616,6 +13030,8 @@ class ModelPlaygroundMsgRow extends DataClass
   final String role;
   final String content;
   final String modelRef;
+  final String attachmentsJson;
+  final String reasoningText;
   final int createdAt;
   const ModelPlaygroundMsgRow({
     required this.id,
@@ -11623,6 +13039,8 @@ class ModelPlaygroundMsgRow extends DataClass
     required this.role,
     required this.content,
     required this.modelRef,
+    required this.attachmentsJson,
+    required this.reasoningText,
     required this.createdAt,
   });
   @override
@@ -11633,6 +13051,8 @@ class ModelPlaygroundMsgRow extends DataClass
     map['role'] = Variable<String>(role);
     map['content'] = Variable<String>(content);
     map['model_ref'] = Variable<String>(modelRef);
+    map['attachments_json'] = Variable<String>(attachmentsJson);
+    map['reasoning_text'] = Variable<String>(reasoningText);
     map['created_at'] = Variable<int>(createdAt);
     return map;
   }
@@ -11644,6 +13064,8 @@ class ModelPlaygroundMsgRow extends DataClass
       role: Value(role),
       content: Value(content),
       modelRef: Value(modelRef),
+      attachmentsJson: Value(attachmentsJson),
+      reasoningText: Value(reasoningText),
       createdAt: Value(createdAt),
     );
   }
@@ -11659,6 +13081,8 @@ class ModelPlaygroundMsgRow extends DataClass
       role: serializer.fromJson<String>(json['role']),
       content: serializer.fromJson<String>(json['content']),
       modelRef: serializer.fromJson<String>(json['modelRef']),
+      attachmentsJson: serializer.fromJson<String>(json['attachmentsJson']),
+      reasoningText: serializer.fromJson<String>(json['reasoningText']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
     );
   }
@@ -11671,6 +13095,8 @@ class ModelPlaygroundMsgRow extends DataClass
       'role': serializer.toJson<String>(role),
       'content': serializer.toJson<String>(content),
       'modelRef': serializer.toJson<String>(modelRef),
+      'attachmentsJson': serializer.toJson<String>(attachmentsJson),
+      'reasoningText': serializer.toJson<String>(reasoningText),
       'createdAt': serializer.toJson<int>(createdAt),
     };
   }
@@ -11681,6 +13107,8 @@ class ModelPlaygroundMsgRow extends DataClass
     String? role,
     String? content,
     String? modelRef,
+    String? attachmentsJson,
+    String? reasoningText,
     int? createdAt,
   }) => ModelPlaygroundMsgRow(
     id: id ?? this.id,
@@ -11688,6 +13116,8 @@ class ModelPlaygroundMsgRow extends DataClass
     role: role ?? this.role,
     content: content ?? this.content,
     modelRef: modelRef ?? this.modelRef,
+    attachmentsJson: attachmentsJson ?? this.attachmentsJson,
+    reasoningText: reasoningText ?? this.reasoningText,
     createdAt: createdAt ?? this.createdAt,
   );
   ModelPlaygroundMsgRow copyWithCompanion(
@@ -11701,6 +13131,12 @@ class ModelPlaygroundMsgRow extends DataClass
       role: data.role.present ? data.role.value : this.role,
       content: data.content.present ? data.content.value : this.content,
       modelRef: data.modelRef.present ? data.modelRef.value : this.modelRef,
+      attachmentsJson: data.attachmentsJson.present
+          ? data.attachmentsJson.value
+          : this.attachmentsJson,
+      reasoningText: data.reasoningText.present
+          ? data.reasoningText.value
+          : this.reasoningText,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -11713,14 +13149,24 @@ class ModelPlaygroundMsgRow extends DataClass
           ..write('role: $role, ')
           ..write('content: $content, ')
           ..write('modelRef: $modelRef, ')
+          ..write('attachmentsJson: $attachmentsJson, ')
+          ..write('reasoningText: $reasoningText, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, conversationId, role, content, modelRef, createdAt);
+  int get hashCode => Object.hash(
+    id,
+    conversationId,
+    role,
+    content,
+    modelRef,
+    attachmentsJson,
+    reasoningText,
+    createdAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -11730,6 +13176,8 @@ class ModelPlaygroundMsgRow extends DataClass
           other.role == this.role &&
           other.content == this.content &&
           other.modelRef == this.modelRef &&
+          other.attachmentsJson == this.attachmentsJson &&
+          other.reasoningText == this.reasoningText &&
           other.createdAt == this.createdAt);
 }
 
@@ -11740,6 +13188,8 @@ class ModelPlaygroundMessagesCompanion
   final Value<String> role;
   final Value<String> content;
   final Value<String> modelRef;
+  final Value<String> attachmentsJson;
+  final Value<String> reasoningText;
   final Value<int> createdAt;
   final Value<int> rowid;
   const ModelPlaygroundMessagesCompanion({
@@ -11748,6 +13198,8 @@ class ModelPlaygroundMessagesCompanion
     this.role = const Value.absent(),
     this.content = const Value.absent(),
     this.modelRef = const Value.absent(),
+    this.attachmentsJson = const Value.absent(),
+    this.reasoningText = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -11757,6 +13209,8 @@ class ModelPlaygroundMessagesCompanion
     required String role,
     required String content,
     this.modelRef = const Value.absent(),
+    this.attachmentsJson = const Value.absent(),
+    this.reasoningText = const Value.absent(),
     required int createdAt,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
@@ -11770,6 +13224,8 @@ class ModelPlaygroundMessagesCompanion
     Expression<String>? role,
     Expression<String>? content,
     Expression<String>? modelRef,
+    Expression<String>? attachmentsJson,
+    Expression<String>? reasoningText,
     Expression<int>? createdAt,
     Expression<int>? rowid,
   }) {
@@ -11779,6 +13235,8 @@ class ModelPlaygroundMessagesCompanion
       if (role != null) 'role': role,
       if (content != null) 'content': content,
       if (modelRef != null) 'model_ref': modelRef,
+      if (attachmentsJson != null) 'attachments_json': attachmentsJson,
+      if (reasoningText != null) 'reasoning_text': reasoningText,
       if (createdAt != null) 'created_at': createdAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -11790,6 +13248,8 @@ class ModelPlaygroundMessagesCompanion
     Value<String>? role,
     Value<String>? content,
     Value<String>? modelRef,
+    Value<String>? attachmentsJson,
+    Value<String>? reasoningText,
     Value<int>? createdAt,
     Value<int>? rowid,
   }) {
@@ -11799,6 +13259,8 @@ class ModelPlaygroundMessagesCompanion
       role: role ?? this.role,
       content: content ?? this.content,
       modelRef: modelRef ?? this.modelRef,
+      attachmentsJson: attachmentsJson ?? this.attachmentsJson,
+      reasoningText: reasoningText ?? this.reasoningText,
       createdAt: createdAt ?? this.createdAt,
       rowid: rowid ?? this.rowid,
     );
@@ -11822,6 +13284,12 @@ class ModelPlaygroundMessagesCompanion
     if (modelRef.present) {
       map['model_ref'] = Variable<String>(modelRef.value);
     }
+    if (attachmentsJson.present) {
+      map['attachments_json'] = Variable<String>(attachmentsJson.value);
+    }
+    if (reasoningText.present) {
+      map['reasoning_text'] = Variable<String>(reasoningText.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<int>(createdAt.value);
     }
@@ -11839,7 +13307,1525 @@ class ModelPlaygroundMessagesCompanion
           ..write('role: $role, ')
           ..write('content: $content, ')
           ..write('modelRef: $modelRef, ')
+          ..write('attachmentsJson: $attachmentsJson, ')
+          ..write('reasoningText: $reasoningText, ')
           ..write('createdAt: $createdAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $SpeechProviderConnectionsTable extends SpeechProviderConnections
+    with TableInfo<$SpeechProviderConnectionsTable, SpeechProviderConnRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $SpeechProviderConnectionsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workspaceIdMeta = const VerificationMeta(
+    'workspaceId',
+  );
+  @override
+  late final GeneratedColumn<String> workspaceId = GeneratedColumn<String>(
+    'workspace_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _kindMeta = const VerificationMeta('kind');
+  @override
+  late final GeneratedColumn<String> kind = GeneratedColumn<String>(
+    'kind',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+    'name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _endpointUrlMeta = const VerificationMeta(
+    'endpointUrl',
+  );
+  @override
+  late final GeneratedColumn<String> endpointUrl = GeneratedColumn<String>(
+    'endpoint_url',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _apiKeyMeta = const VerificationMeta('apiKey');
+  @override
+  late final GeneratedColumn<String> apiKey = GeneratedColumn<String>(
+    'api_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _extraConfigJsonMeta = const VerificationMeta(
+    'extraConfigJson',
+  );
+  @override
+  late final GeneratedColumn<String> extraConfigJson = GeneratedColumn<String>(
+    'extra_config_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  static const VerificationMeta _enabledMeta = const VerificationMeta(
+    'enabled',
+  );
+  @override
+  late final GeneratedColumn<bool> enabled = GeneratedColumn<bool>(
+    'enabled',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("enabled" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _isConnectedMeta = const VerificationMeta(
+    'isConnected',
+  );
+  @override
+  late final GeneratedColumn<bool> isConnected = GeneratedColumn<bool>(
+    'is_connected',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_connected" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _lastVerifiedAtMeta = const VerificationMeta(
+    'lastVerifiedAt',
+  );
+  @override
+  late final GeneratedColumn<int> lastVerifiedAt = GeneratedColumn<int>(
+    'last_verified_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _lastErrorMeta = const VerificationMeta(
+    'lastError',
+  );
+  @override
+  late final GeneratedColumn<String> lastError = GeneratedColumn<String>(
+    'last_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    workspaceId,
+    kind,
+    name,
+    endpointUrl,
+    apiKey,
+    extraConfigJson,
+    enabled,
+    isConnected,
+    lastVerifiedAt,
+    lastError,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'speech_provider_connections';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<SpeechProviderConnRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('workspace_id')) {
+      context.handle(
+        _workspaceIdMeta,
+        workspaceId.isAcceptableOrUnknown(
+          data['workspace_id']!,
+          _workspaceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_workspaceIdMeta);
+    }
+    if (data.containsKey('kind')) {
+      context.handle(
+        _kindMeta,
+        kind.isAcceptableOrUnknown(data['kind']!, _kindMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_kindMeta);
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+        _nameMeta,
+        name.isAcceptableOrUnknown(data['name']!, _nameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    if (data.containsKey('endpoint_url')) {
+      context.handle(
+        _endpointUrlMeta,
+        endpointUrl.isAcceptableOrUnknown(
+          data['endpoint_url']!,
+          _endpointUrlMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_endpointUrlMeta);
+    }
+    if (data.containsKey('api_key')) {
+      context.handle(
+        _apiKeyMeta,
+        apiKey.isAcceptableOrUnknown(data['api_key']!, _apiKeyMeta),
+      );
+    }
+    if (data.containsKey('extra_config_json')) {
+      context.handle(
+        _extraConfigJsonMeta,
+        extraConfigJson.isAcceptableOrUnknown(
+          data['extra_config_json']!,
+          _extraConfigJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('enabled')) {
+      context.handle(
+        _enabledMeta,
+        enabled.isAcceptableOrUnknown(data['enabled']!, _enabledMeta),
+      );
+    }
+    if (data.containsKey('is_connected')) {
+      context.handle(
+        _isConnectedMeta,
+        isConnected.isAcceptableOrUnknown(
+          data['is_connected']!,
+          _isConnectedMeta,
+        ),
+      );
+    }
+    if (data.containsKey('last_verified_at')) {
+      context.handle(
+        _lastVerifiedAtMeta,
+        lastVerifiedAt.isAcceptableOrUnknown(
+          data['last_verified_at']!,
+          _lastVerifiedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('last_error')) {
+      context.handle(
+        _lastErrorMeta,
+        lastError.isAcceptableOrUnknown(data['last_error']!, _lastErrorMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  SpeechProviderConnRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return SpeechProviderConnRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      workspaceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}workspace_id'],
+      )!,
+      kind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}kind'],
+      )!,
+      name: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}name'],
+      )!,
+      endpointUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}endpoint_url'],
+      )!,
+      apiKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}api_key'],
+      )!,
+      extraConfigJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}extra_config_json'],
+      )!,
+      enabled: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}enabled'],
+      )!,
+      isConnected: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_connected'],
+      )!,
+      lastVerifiedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}last_verified_at'],
+      ),
+      lastError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_error'],
+      ),
+    );
+  }
+
+  @override
+  $SpeechProviderConnectionsTable createAlias(String alias) {
+    return $SpeechProviderConnectionsTable(attachedDatabase, alias);
+  }
+}
+
+class SpeechProviderConnRow extends DataClass
+    implements Insertable<SpeechProviderConnRow> {
+  final String id;
+  final String workspaceId;
+  final String kind;
+  final String name;
+  final String endpointUrl;
+  final String apiKey;
+  final String extraConfigJson;
+  final bool enabled;
+  final bool isConnected;
+  final int? lastVerifiedAt;
+  final String? lastError;
+  const SpeechProviderConnRow({
+    required this.id,
+    required this.workspaceId,
+    required this.kind,
+    required this.name,
+    required this.endpointUrl,
+    required this.apiKey,
+    required this.extraConfigJson,
+    required this.enabled,
+    required this.isConnected,
+    this.lastVerifiedAt,
+    this.lastError,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['workspace_id'] = Variable<String>(workspaceId);
+    map['kind'] = Variable<String>(kind);
+    map['name'] = Variable<String>(name);
+    map['endpoint_url'] = Variable<String>(endpointUrl);
+    map['api_key'] = Variable<String>(apiKey);
+    map['extra_config_json'] = Variable<String>(extraConfigJson);
+    map['enabled'] = Variable<bool>(enabled);
+    map['is_connected'] = Variable<bool>(isConnected);
+    if (!nullToAbsent || lastVerifiedAt != null) {
+      map['last_verified_at'] = Variable<int>(lastVerifiedAt);
+    }
+    if (!nullToAbsent || lastError != null) {
+      map['last_error'] = Variable<String>(lastError);
+    }
+    return map;
+  }
+
+  SpeechProviderConnectionsCompanion toCompanion(bool nullToAbsent) {
+    return SpeechProviderConnectionsCompanion(
+      id: Value(id),
+      workspaceId: Value(workspaceId),
+      kind: Value(kind),
+      name: Value(name),
+      endpointUrl: Value(endpointUrl),
+      apiKey: Value(apiKey),
+      extraConfigJson: Value(extraConfigJson),
+      enabled: Value(enabled),
+      isConnected: Value(isConnected),
+      lastVerifiedAt: lastVerifiedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastVerifiedAt),
+      lastError: lastError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastError),
+    );
+  }
+
+  factory SpeechProviderConnRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return SpeechProviderConnRow(
+      id: serializer.fromJson<String>(json['id']),
+      workspaceId: serializer.fromJson<String>(json['workspaceId']),
+      kind: serializer.fromJson<String>(json['kind']),
+      name: serializer.fromJson<String>(json['name']),
+      endpointUrl: serializer.fromJson<String>(json['endpointUrl']),
+      apiKey: serializer.fromJson<String>(json['apiKey']),
+      extraConfigJson: serializer.fromJson<String>(json['extraConfigJson']),
+      enabled: serializer.fromJson<bool>(json['enabled']),
+      isConnected: serializer.fromJson<bool>(json['isConnected']),
+      lastVerifiedAt: serializer.fromJson<int?>(json['lastVerifiedAt']),
+      lastError: serializer.fromJson<String?>(json['lastError']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'workspaceId': serializer.toJson<String>(workspaceId),
+      'kind': serializer.toJson<String>(kind),
+      'name': serializer.toJson<String>(name),
+      'endpointUrl': serializer.toJson<String>(endpointUrl),
+      'apiKey': serializer.toJson<String>(apiKey),
+      'extraConfigJson': serializer.toJson<String>(extraConfigJson),
+      'enabled': serializer.toJson<bool>(enabled),
+      'isConnected': serializer.toJson<bool>(isConnected),
+      'lastVerifiedAt': serializer.toJson<int?>(lastVerifiedAt),
+      'lastError': serializer.toJson<String?>(lastError),
+    };
+  }
+
+  SpeechProviderConnRow copyWith({
+    String? id,
+    String? workspaceId,
+    String? kind,
+    String? name,
+    String? endpointUrl,
+    String? apiKey,
+    String? extraConfigJson,
+    bool? enabled,
+    bool? isConnected,
+    Value<int?> lastVerifiedAt = const Value.absent(),
+    Value<String?> lastError = const Value.absent(),
+  }) => SpeechProviderConnRow(
+    id: id ?? this.id,
+    workspaceId: workspaceId ?? this.workspaceId,
+    kind: kind ?? this.kind,
+    name: name ?? this.name,
+    endpointUrl: endpointUrl ?? this.endpointUrl,
+    apiKey: apiKey ?? this.apiKey,
+    extraConfigJson: extraConfigJson ?? this.extraConfigJson,
+    enabled: enabled ?? this.enabled,
+    isConnected: isConnected ?? this.isConnected,
+    lastVerifiedAt: lastVerifiedAt.present
+        ? lastVerifiedAt.value
+        : this.lastVerifiedAt,
+    lastError: lastError.present ? lastError.value : this.lastError,
+  );
+  SpeechProviderConnRow copyWithCompanion(
+    SpeechProviderConnectionsCompanion data,
+  ) {
+    return SpeechProviderConnRow(
+      id: data.id.present ? data.id.value : this.id,
+      workspaceId: data.workspaceId.present
+          ? data.workspaceId.value
+          : this.workspaceId,
+      kind: data.kind.present ? data.kind.value : this.kind,
+      name: data.name.present ? data.name.value : this.name,
+      endpointUrl: data.endpointUrl.present
+          ? data.endpointUrl.value
+          : this.endpointUrl,
+      apiKey: data.apiKey.present ? data.apiKey.value : this.apiKey,
+      extraConfigJson: data.extraConfigJson.present
+          ? data.extraConfigJson.value
+          : this.extraConfigJson,
+      enabled: data.enabled.present ? data.enabled.value : this.enabled,
+      isConnected: data.isConnected.present
+          ? data.isConnected.value
+          : this.isConnected,
+      lastVerifiedAt: data.lastVerifiedAt.present
+          ? data.lastVerifiedAt.value
+          : this.lastVerifiedAt,
+      lastError: data.lastError.present ? data.lastError.value : this.lastError,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SpeechProviderConnRow(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('kind: $kind, ')
+          ..write('name: $name, ')
+          ..write('endpointUrl: $endpointUrl, ')
+          ..write('apiKey: $apiKey, ')
+          ..write('extraConfigJson: $extraConfigJson, ')
+          ..write('enabled: $enabled, ')
+          ..write('isConnected: $isConnected, ')
+          ..write('lastVerifiedAt: $lastVerifiedAt, ')
+          ..write('lastError: $lastError')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    workspaceId,
+    kind,
+    name,
+    endpointUrl,
+    apiKey,
+    extraConfigJson,
+    enabled,
+    isConnected,
+    lastVerifiedAt,
+    lastError,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is SpeechProviderConnRow &&
+          other.id == this.id &&
+          other.workspaceId == this.workspaceId &&
+          other.kind == this.kind &&
+          other.name == this.name &&
+          other.endpointUrl == this.endpointUrl &&
+          other.apiKey == this.apiKey &&
+          other.extraConfigJson == this.extraConfigJson &&
+          other.enabled == this.enabled &&
+          other.isConnected == this.isConnected &&
+          other.lastVerifiedAt == this.lastVerifiedAt &&
+          other.lastError == this.lastError);
+}
+
+class SpeechProviderConnectionsCompanion
+    extends UpdateCompanion<SpeechProviderConnRow> {
+  final Value<String> id;
+  final Value<String> workspaceId;
+  final Value<String> kind;
+  final Value<String> name;
+  final Value<String> endpointUrl;
+  final Value<String> apiKey;
+  final Value<String> extraConfigJson;
+  final Value<bool> enabled;
+  final Value<bool> isConnected;
+  final Value<int?> lastVerifiedAt;
+  final Value<String?> lastError;
+  final Value<int> rowid;
+  const SpeechProviderConnectionsCompanion({
+    this.id = const Value.absent(),
+    this.workspaceId = const Value.absent(),
+    this.kind = const Value.absent(),
+    this.name = const Value.absent(),
+    this.endpointUrl = const Value.absent(),
+    this.apiKey = const Value.absent(),
+    this.extraConfigJson = const Value.absent(),
+    this.enabled = const Value.absent(),
+    this.isConnected = const Value.absent(),
+    this.lastVerifiedAt = const Value.absent(),
+    this.lastError = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  SpeechProviderConnectionsCompanion.insert({
+    required String id,
+    required String workspaceId,
+    required String kind,
+    required String name,
+    required String endpointUrl,
+    this.apiKey = const Value.absent(),
+    this.extraConfigJson = const Value.absent(),
+    this.enabled = const Value.absent(),
+    this.isConnected = const Value.absent(),
+    this.lastVerifiedAt = const Value.absent(),
+    this.lastError = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       workspaceId = Value(workspaceId),
+       kind = Value(kind),
+       name = Value(name),
+       endpointUrl = Value(endpointUrl);
+  static Insertable<SpeechProviderConnRow> custom({
+    Expression<String>? id,
+    Expression<String>? workspaceId,
+    Expression<String>? kind,
+    Expression<String>? name,
+    Expression<String>? endpointUrl,
+    Expression<String>? apiKey,
+    Expression<String>? extraConfigJson,
+    Expression<bool>? enabled,
+    Expression<bool>? isConnected,
+    Expression<int>? lastVerifiedAt,
+    Expression<String>? lastError,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (workspaceId != null) 'workspace_id': workspaceId,
+      if (kind != null) 'kind': kind,
+      if (name != null) 'name': name,
+      if (endpointUrl != null) 'endpoint_url': endpointUrl,
+      if (apiKey != null) 'api_key': apiKey,
+      if (extraConfigJson != null) 'extra_config_json': extraConfigJson,
+      if (enabled != null) 'enabled': enabled,
+      if (isConnected != null) 'is_connected': isConnected,
+      if (lastVerifiedAt != null) 'last_verified_at': lastVerifiedAt,
+      if (lastError != null) 'last_error': lastError,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  SpeechProviderConnectionsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? workspaceId,
+    Value<String>? kind,
+    Value<String>? name,
+    Value<String>? endpointUrl,
+    Value<String>? apiKey,
+    Value<String>? extraConfigJson,
+    Value<bool>? enabled,
+    Value<bool>? isConnected,
+    Value<int?>? lastVerifiedAt,
+    Value<String?>? lastError,
+    Value<int>? rowid,
+  }) {
+    return SpeechProviderConnectionsCompanion(
+      id: id ?? this.id,
+      workspaceId: workspaceId ?? this.workspaceId,
+      kind: kind ?? this.kind,
+      name: name ?? this.name,
+      endpointUrl: endpointUrl ?? this.endpointUrl,
+      apiKey: apiKey ?? this.apiKey,
+      extraConfigJson: extraConfigJson ?? this.extraConfigJson,
+      enabled: enabled ?? this.enabled,
+      isConnected: isConnected ?? this.isConnected,
+      lastVerifiedAt: lastVerifiedAt ?? this.lastVerifiedAt,
+      lastError: lastError ?? this.lastError,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (workspaceId.present) {
+      map['workspace_id'] = Variable<String>(workspaceId.value);
+    }
+    if (kind.present) {
+      map['kind'] = Variable<String>(kind.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (endpointUrl.present) {
+      map['endpoint_url'] = Variable<String>(endpointUrl.value);
+    }
+    if (apiKey.present) {
+      map['api_key'] = Variable<String>(apiKey.value);
+    }
+    if (extraConfigJson.present) {
+      map['extra_config_json'] = Variable<String>(extraConfigJson.value);
+    }
+    if (enabled.present) {
+      map['enabled'] = Variable<bool>(enabled.value);
+    }
+    if (isConnected.present) {
+      map['is_connected'] = Variable<bool>(isConnected.value);
+    }
+    if (lastVerifiedAt.present) {
+      map['last_verified_at'] = Variable<int>(lastVerifiedAt.value);
+    }
+    if (lastError.present) {
+      map['last_error'] = Variable<String>(lastError.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SpeechProviderConnectionsCompanion(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('kind: $kind, ')
+          ..write('name: $name, ')
+          ..write('endpointUrl: $endpointUrl, ')
+          ..write('apiKey: $apiKey, ')
+          ..write('extraConfigJson: $extraConfigJson, ')
+          ..write('enabled: $enabled, ')
+          ..write('isConnected: $isConnected, ')
+          ..write('lastVerifiedAt: $lastVerifiedAt, ')
+          ..write('lastError: $lastError, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $WorkspaceSpeechSettingsTableTable extends WorkspaceSpeechSettingsTable
+    with
+        TableInfo<
+          $WorkspaceSpeechSettingsTableTable,
+          WorkspaceSpeechSettingsRow
+        > {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $WorkspaceSpeechSettingsTableTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _workspaceIdMeta = const VerificationMeta(
+    'workspaceId',
+  );
+  @override
+  late final GeneratedColumn<String> workspaceId = GeneratedColumn<String>(
+    'workspace_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _defaultTtsConnectionIdMeta =
+      const VerificationMeta('defaultTtsConnectionId');
+  @override
+  late final GeneratedColumn<String> defaultTtsConnectionId =
+      GeneratedColumn<String>(
+        'default_tts_connection_id',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _defaultSttConnectionIdMeta =
+      const VerificationMeta('defaultSttConnectionId');
+  @override
+  late final GeneratedColumn<String> defaultSttConnectionId =
+      GeneratedColumn<String>(
+        'default_stt_connection_id',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _ttsVoiceIdMeta = const VerificationMeta(
+    'ttsVoiceId',
+  );
+  @override
+  late final GeneratedColumn<String> ttsVoiceId = GeneratedColumn<String>(
+    'tts_voice_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _ttsLanguageMeta = const VerificationMeta(
+    'ttsLanguage',
+  );
+  @override
+  late final GeneratedColumn<String> ttsLanguage = GeneratedColumn<String>(
+    'tts_language',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('en-US'),
+  );
+  static const VerificationMeta _ttsSpeedMeta = const VerificationMeta(
+    'ttsSpeed',
+  );
+  @override
+  late final GeneratedColumn<double> ttsSpeed = GeneratedColumn<double>(
+    'tts_speed',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1.0),
+  );
+  static const VerificationMeta _ttsPitchMeta = const VerificationMeta(
+    'ttsPitch',
+  );
+  @override
+  late final GeneratedColumn<double> ttsPitch = GeneratedColumn<double>(
+    'tts_pitch',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1.0),
+  );
+  static const VerificationMeta _ttsVolumeMeta = const VerificationMeta(
+    'ttsVolume',
+  );
+  @override
+  late final GeneratedColumn<double> ttsVolume = GeneratedColumn<double>(
+    'tts_volume',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1.0),
+  );
+  static const VerificationMeta _sttLanguageMeta = const VerificationMeta(
+    'sttLanguage',
+  );
+  @override
+  late final GeneratedColumn<String> sttLanguage = GeneratedColumn<String>(
+    'stt_language',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('en'),
+  );
+  static const VerificationMeta _sttAutoDetectMeta = const VerificationMeta(
+    'sttAutoDetect',
+  );
+  @override
+  late final GeneratedColumn<bool> sttAutoDetect = GeneratedColumn<bool>(
+    'stt_auto_detect',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("stt_auto_detect" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _sttMicrophoneIdMeta = const VerificationMeta(
+    'sttMicrophoneId',
+  );
+  @override
+  late final GeneratedColumn<String> sttMicrophoneId = GeneratedColumn<String>(
+    'stt_microphone_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _autoSpeakResponsesMeta =
+      const VerificationMeta('autoSpeakResponses');
+  @override
+  late final GeneratedColumn<bool> autoSpeakResponses = GeneratedColumn<bool>(
+    'auto_speak_responses',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("auto_speak_responses" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _continuousVoiceModeMeta =
+      const VerificationMeta('continuousVoiceMode');
+  @override
+  late final GeneratedColumn<bool> continuousVoiceMode = GeneratedColumn<bool>(
+    'continuous_voice_mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("continuous_voice_mode" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    workspaceId,
+    defaultTtsConnectionId,
+    defaultSttConnectionId,
+    ttsVoiceId,
+    ttsLanguage,
+    ttsSpeed,
+    ttsPitch,
+    ttsVolume,
+    sttLanguage,
+    sttAutoDetect,
+    sttMicrophoneId,
+    autoSpeakResponses,
+    continuousVoiceMode,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'workspace_speech_settings_table';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<WorkspaceSpeechSettingsRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('workspace_id')) {
+      context.handle(
+        _workspaceIdMeta,
+        workspaceId.isAcceptableOrUnknown(
+          data['workspace_id']!,
+          _workspaceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_workspaceIdMeta);
+    }
+    if (data.containsKey('default_tts_connection_id')) {
+      context.handle(
+        _defaultTtsConnectionIdMeta,
+        defaultTtsConnectionId.isAcceptableOrUnknown(
+          data['default_tts_connection_id']!,
+          _defaultTtsConnectionIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('default_stt_connection_id')) {
+      context.handle(
+        _defaultSttConnectionIdMeta,
+        defaultSttConnectionId.isAcceptableOrUnknown(
+          data['default_stt_connection_id']!,
+          _defaultSttConnectionIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('tts_voice_id')) {
+      context.handle(
+        _ttsVoiceIdMeta,
+        ttsVoiceId.isAcceptableOrUnknown(
+          data['tts_voice_id']!,
+          _ttsVoiceIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('tts_language')) {
+      context.handle(
+        _ttsLanguageMeta,
+        ttsLanguage.isAcceptableOrUnknown(
+          data['tts_language']!,
+          _ttsLanguageMeta,
+        ),
+      );
+    }
+    if (data.containsKey('tts_speed')) {
+      context.handle(
+        _ttsSpeedMeta,
+        ttsSpeed.isAcceptableOrUnknown(data['tts_speed']!, _ttsSpeedMeta),
+      );
+    }
+    if (data.containsKey('tts_pitch')) {
+      context.handle(
+        _ttsPitchMeta,
+        ttsPitch.isAcceptableOrUnknown(data['tts_pitch']!, _ttsPitchMeta),
+      );
+    }
+    if (data.containsKey('tts_volume')) {
+      context.handle(
+        _ttsVolumeMeta,
+        ttsVolume.isAcceptableOrUnknown(data['tts_volume']!, _ttsVolumeMeta),
+      );
+    }
+    if (data.containsKey('stt_language')) {
+      context.handle(
+        _sttLanguageMeta,
+        sttLanguage.isAcceptableOrUnknown(
+          data['stt_language']!,
+          _sttLanguageMeta,
+        ),
+      );
+    }
+    if (data.containsKey('stt_auto_detect')) {
+      context.handle(
+        _sttAutoDetectMeta,
+        sttAutoDetect.isAcceptableOrUnknown(
+          data['stt_auto_detect']!,
+          _sttAutoDetectMeta,
+        ),
+      );
+    }
+    if (data.containsKey('stt_microphone_id')) {
+      context.handle(
+        _sttMicrophoneIdMeta,
+        sttMicrophoneId.isAcceptableOrUnknown(
+          data['stt_microphone_id']!,
+          _sttMicrophoneIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('auto_speak_responses')) {
+      context.handle(
+        _autoSpeakResponsesMeta,
+        autoSpeakResponses.isAcceptableOrUnknown(
+          data['auto_speak_responses']!,
+          _autoSpeakResponsesMeta,
+        ),
+      );
+    }
+    if (data.containsKey('continuous_voice_mode')) {
+      context.handle(
+        _continuousVoiceModeMeta,
+        continuousVoiceMode.isAcceptableOrUnknown(
+          data['continuous_voice_mode']!,
+          _continuousVoiceModeMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {workspaceId};
+  @override
+  WorkspaceSpeechSettingsRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return WorkspaceSpeechSettingsRow(
+      workspaceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}workspace_id'],
+      )!,
+      defaultTtsConnectionId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}default_tts_connection_id'],
+      ),
+      defaultSttConnectionId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}default_stt_connection_id'],
+      ),
+      ttsVoiceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tts_voice_id'],
+      )!,
+      ttsLanguage: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tts_language'],
+      )!,
+      ttsSpeed: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}tts_speed'],
+      )!,
+      ttsPitch: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}tts_pitch'],
+      )!,
+      ttsVolume: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}tts_volume'],
+      )!,
+      sttLanguage: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}stt_language'],
+      )!,
+      sttAutoDetect: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}stt_auto_detect'],
+      )!,
+      sttMicrophoneId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}stt_microphone_id'],
+      )!,
+      autoSpeakResponses: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}auto_speak_responses'],
+      )!,
+      continuousVoiceMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}continuous_voice_mode'],
+      )!,
+    );
+  }
+
+  @override
+  $WorkspaceSpeechSettingsTableTable createAlias(String alias) {
+    return $WorkspaceSpeechSettingsTableTable(attachedDatabase, alias);
+  }
+}
+
+class WorkspaceSpeechSettingsRow extends DataClass
+    implements Insertable<WorkspaceSpeechSettingsRow> {
+  final String workspaceId;
+  final String? defaultTtsConnectionId;
+  final String? defaultSttConnectionId;
+  final String ttsVoiceId;
+  final String ttsLanguage;
+  final double ttsSpeed;
+  final double ttsPitch;
+  final double ttsVolume;
+  final String sttLanguage;
+  final bool sttAutoDetect;
+  final String sttMicrophoneId;
+  final bool autoSpeakResponses;
+  final bool continuousVoiceMode;
+  const WorkspaceSpeechSettingsRow({
+    required this.workspaceId,
+    this.defaultTtsConnectionId,
+    this.defaultSttConnectionId,
+    required this.ttsVoiceId,
+    required this.ttsLanguage,
+    required this.ttsSpeed,
+    required this.ttsPitch,
+    required this.ttsVolume,
+    required this.sttLanguage,
+    required this.sttAutoDetect,
+    required this.sttMicrophoneId,
+    required this.autoSpeakResponses,
+    required this.continuousVoiceMode,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['workspace_id'] = Variable<String>(workspaceId);
+    if (!nullToAbsent || defaultTtsConnectionId != null) {
+      map['default_tts_connection_id'] = Variable<String>(
+        defaultTtsConnectionId,
+      );
+    }
+    if (!nullToAbsent || defaultSttConnectionId != null) {
+      map['default_stt_connection_id'] = Variable<String>(
+        defaultSttConnectionId,
+      );
+    }
+    map['tts_voice_id'] = Variable<String>(ttsVoiceId);
+    map['tts_language'] = Variable<String>(ttsLanguage);
+    map['tts_speed'] = Variable<double>(ttsSpeed);
+    map['tts_pitch'] = Variable<double>(ttsPitch);
+    map['tts_volume'] = Variable<double>(ttsVolume);
+    map['stt_language'] = Variable<String>(sttLanguage);
+    map['stt_auto_detect'] = Variable<bool>(sttAutoDetect);
+    map['stt_microphone_id'] = Variable<String>(sttMicrophoneId);
+    map['auto_speak_responses'] = Variable<bool>(autoSpeakResponses);
+    map['continuous_voice_mode'] = Variable<bool>(continuousVoiceMode);
+    return map;
+  }
+
+  WorkspaceSpeechSettingsTableCompanion toCompanion(bool nullToAbsent) {
+    return WorkspaceSpeechSettingsTableCompanion(
+      workspaceId: Value(workspaceId),
+      defaultTtsConnectionId: defaultTtsConnectionId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(defaultTtsConnectionId),
+      defaultSttConnectionId: defaultSttConnectionId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(defaultSttConnectionId),
+      ttsVoiceId: Value(ttsVoiceId),
+      ttsLanguage: Value(ttsLanguage),
+      ttsSpeed: Value(ttsSpeed),
+      ttsPitch: Value(ttsPitch),
+      ttsVolume: Value(ttsVolume),
+      sttLanguage: Value(sttLanguage),
+      sttAutoDetect: Value(sttAutoDetect),
+      sttMicrophoneId: Value(sttMicrophoneId),
+      autoSpeakResponses: Value(autoSpeakResponses),
+      continuousVoiceMode: Value(continuousVoiceMode),
+    );
+  }
+
+  factory WorkspaceSpeechSettingsRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return WorkspaceSpeechSettingsRow(
+      workspaceId: serializer.fromJson<String>(json['workspaceId']),
+      defaultTtsConnectionId: serializer.fromJson<String?>(
+        json['defaultTtsConnectionId'],
+      ),
+      defaultSttConnectionId: serializer.fromJson<String?>(
+        json['defaultSttConnectionId'],
+      ),
+      ttsVoiceId: serializer.fromJson<String>(json['ttsVoiceId']),
+      ttsLanguage: serializer.fromJson<String>(json['ttsLanguage']),
+      ttsSpeed: serializer.fromJson<double>(json['ttsSpeed']),
+      ttsPitch: serializer.fromJson<double>(json['ttsPitch']),
+      ttsVolume: serializer.fromJson<double>(json['ttsVolume']),
+      sttLanguage: serializer.fromJson<String>(json['sttLanguage']),
+      sttAutoDetect: serializer.fromJson<bool>(json['sttAutoDetect']),
+      sttMicrophoneId: serializer.fromJson<String>(json['sttMicrophoneId']),
+      autoSpeakResponses: serializer.fromJson<bool>(json['autoSpeakResponses']),
+      continuousVoiceMode: serializer.fromJson<bool>(
+        json['continuousVoiceMode'],
+      ),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'workspaceId': serializer.toJson<String>(workspaceId),
+      'defaultTtsConnectionId': serializer.toJson<String?>(
+        defaultTtsConnectionId,
+      ),
+      'defaultSttConnectionId': serializer.toJson<String?>(
+        defaultSttConnectionId,
+      ),
+      'ttsVoiceId': serializer.toJson<String>(ttsVoiceId),
+      'ttsLanguage': serializer.toJson<String>(ttsLanguage),
+      'ttsSpeed': serializer.toJson<double>(ttsSpeed),
+      'ttsPitch': serializer.toJson<double>(ttsPitch),
+      'ttsVolume': serializer.toJson<double>(ttsVolume),
+      'sttLanguage': serializer.toJson<String>(sttLanguage),
+      'sttAutoDetect': serializer.toJson<bool>(sttAutoDetect),
+      'sttMicrophoneId': serializer.toJson<String>(sttMicrophoneId),
+      'autoSpeakResponses': serializer.toJson<bool>(autoSpeakResponses),
+      'continuousVoiceMode': serializer.toJson<bool>(continuousVoiceMode),
+    };
+  }
+
+  WorkspaceSpeechSettingsRow copyWith({
+    String? workspaceId,
+    Value<String?> defaultTtsConnectionId = const Value.absent(),
+    Value<String?> defaultSttConnectionId = const Value.absent(),
+    String? ttsVoiceId,
+    String? ttsLanguage,
+    double? ttsSpeed,
+    double? ttsPitch,
+    double? ttsVolume,
+    String? sttLanguage,
+    bool? sttAutoDetect,
+    String? sttMicrophoneId,
+    bool? autoSpeakResponses,
+    bool? continuousVoiceMode,
+  }) => WorkspaceSpeechSettingsRow(
+    workspaceId: workspaceId ?? this.workspaceId,
+    defaultTtsConnectionId: defaultTtsConnectionId.present
+        ? defaultTtsConnectionId.value
+        : this.defaultTtsConnectionId,
+    defaultSttConnectionId: defaultSttConnectionId.present
+        ? defaultSttConnectionId.value
+        : this.defaultSttConnectionId,
+    ttsVoiceId: ttsVoiceId ?? this.ttsVoiceId,
+    ttsLanguage: ttsLanguage ?? this.ttsLanguage,
+    ttsSpeed: ttsSpeed ?? this.ttsSpeed,
+    ttsPitch: ttsPitch ?? this.ttsPitch,
+    ttsVolume: ttsVolume ?? this.ttsVolume,
+    sttLanguage: sttLanguage ?? this.sttLanguage,
+    sttAutoDetect: sttAutoDetect ?? this.sttAutoDetect,
+    sttMicrophoneId: sttMicrophoneId ?? this.sttMicrophoneId,
+    autoSpeakResponses: autoSpeakResponses ?? this.autoSpeakResponses,
+    continuousVoiceMode: continuousVoiceMode ?? this.continuousVoiceMode,
+  );
+  WorkspaceSpeechSettingsRow copyWithCompanion(
+    WorkspaceSpeechSettingsTableCompanion data,
+  ) {
+    return WorkspaceSpeechSettingsRow(
+      workspaceId: data.workspaceId.present
+          ? data.workspaceId.value
+          : this.workspaceId,
+      defaultTtsConnectionId: data.defaultTtsConnectionId.present
+          ? data.defaultTtsConnectionId.value
+          : this.defaultTtsConnectionId,
+      defaultSttConnectionId: data.defaultSttConnectionId.present
+          ? data.defaultSttConnectionId.value
+          : this.defaultSttConnectionId,
+      ttsVoiceId: data.ttsVoiceId.present
+          ? data.ttsVoiceId.value
+          : this.ttsVoiceId,
+      ttsLanguage: data.ttsLanguage.present
+          ? data.ttsLanguage.value
+          : this.ttsLanguage,
+      ttsSpeed: data.ttsSpeed.present ? data.ttsSpeed.value : this.ttsSpeed,
+      ttsPitch: data.ttsPitch.present ? data.ttsPitch.value : this.ttsPitch,
+      ttsVolume: data.ttsVolume.present ? data.ttsVolume.value : this.ttsVolume,
+      sttLanguage: data.sttLanguage.present
+          ? data.sttLanguage.value
+          : this.sttLanguage,
+      sttAutoDetect: data.sttAutoDetect.present
+          ? data.sttAutoDetect.value
+          : this.sttAutoDetect,
+      sttMicrophoneId: data.sttMicrophoneId.present
+          ? data.sttMicrophoneId.value
+          : this.sttMicrophoneId,
+      autoSpeakResponses: data.autoSpeakResponses.present
+          ? data.autoSpeakResponses.value
+          : this.autoSpeakResponses,
+      continuousVoiceMode: data.continuousVoiceMode.present
+          ? data.continuousVoiceMode.value
+          : this.continuousVoiceMode,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WorkspaceSpeechSettingsRow(')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('defaultTtsConnectionId: $defaultTtsConnectionId, ')
+          ..write('defaultSttConnectionId: $defaultSttConnectionId, ')
+          ..write('ttsVoiceId: $ttsVoiceId, ')
+          ..write('ttsLanguage: $ttsLanguage, ')
+          ..write('ttsSpeed: $ttsSpeed, ')
+          ..write('ttsPitch: $ttsPitch, ')
+          ..write('ttsVolume: $ttsVolume, ')
+          ..write('sttLanguage: $sttLanguage, ')
+          ..write('sttAutoDetect: $sttAutoDetect, ')
+          ..write('sttMicrophoneId: $sttMicrophoneId, ')
+          ..write('autoSpeakResponses: $autoSpeakResponses, ')
+          ..write('continuousVoiceMode: $continuousVoiceMode')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    workspaceId,
+    defaultTtsConnectionId,
+    defaultSttConnectionId,
+    ttsVoiceId,
+    ttsLanguage,
+    ttsSpeed,
+    ttsPitch,
+    ttsVolume,
+    sttLanguage,
+    sttAutoDetect,
+    sttMicrophoneId,
+    autoSpeakResponses,
+    continuousVoiceMode,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is WorkspaceSpeechSettingsRow &&
+          other.workspaceId == this.workspaceId &&
+          other.defaultTtsConnectionId == this.defaultTtsConnectionId &&
+          other.defaultSttConnectionId == this.defaultSttConnectionId &&
+          other.ttsVoiceId == this.ttsVoiceId &&
+          other.ttsLanguage == this.ttsLanguage &&
+          other.ttsSpeed == this.ttsSpeed &&
+          other.ttsPitch == this.ttsPitch &&
+          other.ttsVolume == this.ttsVolume &&
+          other.sttLanguage == this.sttLanguage &&
+          other.sttAutoDetect == this.sttAutoDetect &&
+          other.sttMicrophoneId == this.sttMicrophoneId &&
+          other.autoSpeakResponses == this.autoSpeakResponses &&
+          other.continuousVoiceMode == this.continuousVoiceMode);
+}
+
+class WorkspaceSpeechSettingsTableCompanion
+    extends UpdateCompanion<WorkspaceSpeechSettingsRow> {
+  final Value<String> workspaceId;
+  final Value<String?> defaultTtsConnectionId;
+  final Value<String?> defaultSttConnectionId;
+  final Value<String> ttsVoiceId;
+  final Value<String> ttsLanguage;
+  final Value<double> ttsSpeed;
+  final Value<double> ttsPitch;
+  final Value<double> ttsVolume;
+  final Value<String> sttLanguage;
+  final Value<bool> sttAutoDetect;
+  final Value<String> sttMicrophoneId;
+  final Value<bool> autoSpeakResponses;
+  final Value<bool> continuousVoiceMode;
+  final Value<int> rowid;
+  const WorkspaceSpeechSettingsTableCompanion({
+    this.workspaceId = const Value.absent(),
+    this.defaultTtsConnectionId = const Value.absent(),
+    this.defaultSttConnectionId = const Value.absent(),
+    this.ttsVoiceId = const Value.absent(),
+    this.ttsLanguage = const Value.absent(),
+    this.ttsSpeed = const Value.absent(),
+    this.ttsPitch = const Value.absent(),
+    this.ttsVolume = const Value.absent(),
+    this.sttLanguage = const Value.absent(),
+    this.sttAutoDetect = const Value.absent(),
+    this.sttMicrophoneId = const Value.absent(),
+    this.autoSpeakResponses = const Value.absent(),
+    this.continuousVoiceMode = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  WorkspaceSpeechSettingsTableCompanion.insert({
+    required String workspaceId,
+    this.defaultTtsConnectionId = const Value.absent(),
+    this.defaultSttConnectionId = const Value.absent(),
+    this.ttsVoiceId = const Value.absent(),
+    this.ttsLanguage = const Value.absent(),
+    this.ttsSpeed = const Value.absent(),
+    this.ttsPitch = const Value.absent(),
+    this.ttsVolume = const Value.absent(),
+    this.sttLanguage = const Value.absent(),
+    this.sttAutoDetect = const Value.absent(),
+    this.sttMicrophoneId = const Value.absent(),
+    this.autoSpeakResponses = const Value.absent(),
+    this.continuousVoiceMode = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : workspaceId = Value(workspaceId);
+  static Insertable<WorkspaceSpeechSettingsRow> custom({
+    Expression<String>? workspaceId,
+    Expression<String>? defaultTtsConnectionId,
+    Expression<String>? defaultSttConnectionId,
+    Expression<String>? ttsVoiceId,
+    Expression<String>? ttsLanguage,
+    Expression<double>? ttsSpeed,
+    Expression<double>? ttsPitch,
+    Expression<double>? ttsVolume,
+    Expression<String>? sttLanguage,
+    Expression<bool>? sttAutoDetect,
+    Expression<String>? sttMicrophoneId,
+    Expression<bool>? autoSpeakResponses,
+    Expression<bool>? continuousVoiceMode,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (workspaceId != null) 'workspace_id': workspaceId,
+      if (defaultTtsConnectionId != null)
+        'default_tts_connection_id': defaultTtsConnectionId,
+      if (defaultSttConnectionId != null)
+        'default_stt_connection_id': defaultSttConnectionId,
+      if (ttsVoiceId != null) 'tts_voice_id': ttsVoiceId,
+      if (ttsLanguage != null) 'tts_language': ttsLanguage,
+      if (ttsSpeed != null) 'tts_speed': ttsSpeed,
+      if (ttsPitch != null) 'tts_pitch': ttsPitch,
+      if (ttsVolume != null) 'tts_volume': ttsVolume,
+      if (sttLanguage != null) 'stt_language': sttLanguage,
+      if (sttAutoDetect != null) 'stt_auto_detect': sttAutoDetect,
+      if (sttMicrophoneId != null) 'stt_microphone_id': sttMicrophoneId,
+      if (autoSpeakResponses != null)
+        'auto_speak_responses': autoSpeakResponses,
+      if (continuousVoiceMode != null)
+        'continuous_voice_mode': continuousVoiceMode,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  WorkspaceSpeechSettingsTableCompanion copyWith({
+    Value<String>? workspaceId,
+    Value<String?>? defaultTtsConnectionId,
+    Value<String?>? defaultSttConnectionId,
+    Value<String>? ttsVoiceId,
+    Value<String>? ttsLanguage,
+    Value<double>? ttsSpeed,
+    Value<double>? ttsPitch,
+    Value<double>? ttsVolume,
+    Value<String>? sttLanguage,
+    Value<bool>? sttAutoDetect,
+    Value<String>? sttMicrophoneId,
+    Value<bool>? autoSpeakResponses,
+    Value<bool>? continuousVoiceMode,
+    Value<int>? rowid,
+  }) {
+    return WorkspaceSpeechSettingsTableCompanion(
+      workspaceId: workspaceId ?? this.workspaceId,
+      defaultTtsConnectionId:
+          defaultTtsConnectionId ?? this.defaultTtsConnectionId,
+      defaultSttConnectionId:
+          defaultSttConnectionId ?? this.defaultSttConnectionId,
+      ttsVoiceId: ttsVoiceId ?? this.ttsVoiceId,
+      ttsLanguage: ttsLanguage ?? this.ttsLanguage,
+      ttsSpeed: ttsSpeed ?? this.ttsSpeed,
+      ttsPitch: ttsPitch ?? this.ttsPitch,
+      ttsVolume: ttsVolume ?? this.ttsVolume,
+      sttLanguage: sttLanguage ?? this.sttLanguage,
+      sttAutoDetect: sttAutoDetect ?? this.sttAutoDetect,
+      sttMicrophoneId: sttMicrophoneId ?? this.sttMicrophoneId,
+      autoSpeakResponses: autoSpeakResponses ?? this.autoSpeakResponses,
+      continuousVoiceMode: continuousVoiceMode ?? this.continuousVoiceMode,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (workspaceId.present) {
+      map['workspace_id'] = Variable<String>(workspaceId.value);
+    }
+    if (defaultTtsConnectionId.present) {
+      map['default_tts_connection_id'] = Variable<String>(
+        defaultTtsConnectionId.value,
+      );
+    }
+    if (defaultSttConnectionId.present) {
+      map['default_stt_connection_id'] = Variable<String>(
+        defaultSttConnectionId.value,
+      );
+    }
+    if (ttsVoiceId.present) {
+      map['tts_voice_id'] = Variable<String>(ttsVoiceId.value);
+    }
+    if (ttsLanguage.present) {
+      map['tts_language'] = Variable<String>(ttsLanguage.value);
+    }
+    if (ttsSpeed.present) {
+      map['tts_speed'] = Variable<double>(ttsSpeed.value);
+    }
+    if (ttsPitch.present) {
+      map['tts_pitch'] = Variable<double>(ttsPitch.value);
+    }
+    if (ttsVolume.present) {
+      map['tts_volume'] = Variable<double>(ttsVolume.value);
+    }
+    if (sttLanguage.present) {
+      map['stt_language'] = Variable<String>(sttLanguage.value);
+    }
+    if (sttAutoDetect.present) {
+      map['stt_auto_detect'] = Variable<bool>(sttAutoDetect.value);
+    }
+    if (sttMicrophoneId.present) {
+      map['stt_microphone_id'] = Variable<String>(sttMicrophoneId.value);
+    }
+    if (autoSpeakResponses.present) {
+      map['auto_speak_responses'] = Variable<bool>(autoSpeakResponses.value);
+    }
+    if (continuousVoiceMode.present) {
+      map['continuous_voice_mode'] = Variable<bool>(continuousVoiceMode.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WorkspaceSpeechSettingsTableCompanion(')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('defaultTtsConnectionId: $defaultTtsConnectionId, ')
+          ..write('defaultSttConnectionId: $defaultSttConnectionId, ')
+          ..write('ttsVoiceId: $ttsVoiceId, ')
+          ..write('ttsLanguage: $ttsLanguage, ')
+          ..write('ttsSpeed: $ttsSpeed, ')
+          ..write('ttsPitch: $ttsPitch, ')
+          ..write('ttsVolume: $ttsVolume, ')
+          ..write('sttLanguage: $sttLanguage, ')
+          ..write('sttAutoDetect: $sttAutoDetect, ')
+          ..write('sttMicrophoneId: $sttMicrophoneId, ')
+          ..write('autoSpeakResponses: $autoSpeakResponses, ')
+          ..write('continuousVoiceMode: $continuousVoiceMode, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -11881,6 +14867,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $ModelPlaygroundConversationsTable(this);
   late final $ModelPlaygroundMessagesTable modelPlaygroundMessages =
       $ModelPlaygroundMessagesTable(this);
+  late final $SpeechProviderConnectionsTable speechProviderConnections =
+      $SpeechProviderConnectionsTable(this);
+  late final $WorkspaceSpeechSettingsTableTable workspaceSpeechSettingsTable =
+      $WorkspaceSpeechSettingsTableTable(this);
   late final Index idxWorkspacesRecency = Index(
     'idx_workspaces_recency',
     'CREATE INDEX idx_workspaces_recency ON workspaces (last_used_at, id)',
@@ -11941,6 +14931,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'idx_pg_msg_conv',
     'CREATE INDEX idx_pg_msg_conv ON model_playground_messages (conversation_id)',
   );
+  late final Index idxSpeechConnWs = Index(
+    'idx_speech_conn_ws',
+    'CREATE INDEX idx_speech_conn_ws ON speech_provider_connections (workspace_id)',
+  );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -11966,6 +14960,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     workspaceModels,
     modelPlaygroundConversations,
     modelPlaygroundMessages,
+    speechProviderConnections,
+    workspaceSpeechSettingsTable,
     idxWorkspacesRecency,
     idxAgentsWorkspace,
     idxRelWorkspace,
@@ -11981,6 +14977,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     idxModelWs,
     idxPgConvWs,
     idxPgMsgConv,
+    idxSpeechConnWs,
   ];
 }
 
@@ -15144,6 +18141,10 @@ typedef $$AgentSkillsTableCreateCompanionBuilder =
       required String name,
       required String description,
       Value<bool> enabled,
+      Value<String> instructions,
+      Value<String> version,
+      Value<String> source,
+      Value<String> filesJson,
       Value<int> rowid,
     });
 typedef $$AgentSkillsTableUpdateCompanionBuilder =
@@ -15153,6 +18154,10 @@ typedef $$AgentSkillsTableUpdateCompanionBuilder =
       Value<String> name,
       Value<String> description,
       Value<bool> enabled,
+      Value<String> instructions,
+      Value<String> version,
+      Value<String> source,
+      Value<String> filesJson,
       Value<int> rowid,
     });
 
@@ -15187,6 +18192,26 @@ class $$AgentSkillsTableFilterComposer
 
   ColumnFilters<bool> get enabled => $composableBuilder(
     column: $table.enabled,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get instructions => $composableBuilder(
+    column: $table.instructions,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get version => $composableBuilder(
+    column: $table.version,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get filesJson => $composableBuilder(
+    column: $table.filesJson,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -15224,6 +18249,26 @@ class $$AgentSkillsTableOrderingComposer
     column: $table.enabled,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get instructions => $composableBuilder(
+    column: $table.instructions,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get version => $composableBuilder(
+    column: $table.version,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get filesJson => $composableBuilder(
+    column: $table.filesJson,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$AgentSkillsTableAnnotationComposer
@@ -15251,6 +18296,20 @@ class $$AgentSkillsTableAnnotationComposer
 
   GeneratedColumn<bool> get enabled =>
       $composableBuilder(column: $table.enabled, builder: (column) => column);
+
+  GeneratedColumn<String> get instructions => $composableBuilder(
+    column: $table.instructions,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get version =>
+      $composableBuilder(column: $table.version, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
+
+  GeneratedColumn<String> get filesJson =>
+      $composableBuilder(column: $table.filesJson, builder: (column) => column);
 }
 
 class $$AgentSkillsTableTableManager
@@ -15289,6 +18348,10 @@ class $$AgentSkillsTableTableManager
                 Value<String> name = const Value.absent(),
                 Value<String> description = const Value.absent(),
                 Value<bool> enabled = const Value.absent(),
+                Value<String> instructions = const Value.absent(),
+                Value<String> version = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> filesJson = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentSkillsCompanion(
                 id: id,
@@ -15296,6 +18359,10 @@ class $$AgentSkillsTableTableManager
                 name: name,
                 description: description,
                 enabled: enabled,
+                instructions: instructions,
+                version: version,
+                source: source,
+                filesJson: filesJson,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -15305,6 +18372,10 @@ class $$AgentSkillsTableTableManager
                 required String name,
                 required String description,
                 Value<bool> enabled = const Value.absent(),
+                Value<String> instructions = const Value.absent(),
+                Value<String> version = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> filesJson = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentSkillsCompanion.insert(
                 id: id,
@@ -15312,6 +18383,10 @@ class $$AgentSkillsTableTableManager
                 name: name,
                 description: description,
                 enabled: enabled,
+                instructions: instructions,
+                version: version,
+                source: source,
+                filesJson: filesJson,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -15355,6 +18430,10 @@ typedef $$AgentToolsTableCreateCompanionBuilder = AgentToolsCompanion Function({
   required String description,
   Value<bool> enabled,
   Value<String> permissionLevel,
+  Value<String> inputSchemaJson,
+  Value<String> source,
+  Value<String> configJson,
+  Value<String?> lastResult,
   Value<int> rowid,
 });
 typedef $$AgentToolsTableUpdateCompanionBuilder = AgentToolsCompanion Function({
@@ -15364,6 +18443,10 @@ typedef $$AgentToolsTableUpdateCompanionBuilder = AgentToolsCompanion Function({
   Value<String> description,
   Value<bool> enabled,
   Value<String> permissionLevel,
+  Value<String> inputSchemaJson,
+  Value<String> source,
+  Value<String> configJson,
+  Value<String?> lastResult,
   Value<int> rowid,
 });
 
@@ -15403,6 +18486,26 @@ class $$AgentToolsTableFilterComposer
 
   ColumnFilters<String> get permissionLevel => $composableBuilder(
     column: $table.permissionLevel,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get inputSchemaJson => $composableBuilder(
+    column: $table.inputSchemaJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get configJson => $composableBuilder(
+    column: $table.configJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastResult => $composableBuilder(
+    column: $table.lastResult,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -15445,6 +18548,26 @@ class $$AgentToolsTableOrderingComposer
     column: $table.permissionLevel,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get inputSchemaJson => $composableBuilder(
+    column: $table.inputSchemaJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get configJson => $composableBuilder(
+    column: $table.configJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastResult => $composableBuilder(
+    column: $table.lastResult,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$AgentToolsTableAnnotationComposer
@@ -15475,6 +18598,24 @@ class $$AgentToolsTableAnnotationComposer
 
   GeneratedColumn<String> get permissionLevel => $composableBuilder(
     column: $table.permissionLevel,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get inputSchemaJson => $composableBuilder(
+    column: $table.inputSchemaJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
+
+  GeneratedColumn<String> get configJson => $composableBuilder(
+    column: $table.configJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastResult => $composableBuilder(
+    column: $table.lastResult,
     builder: (column) => column,
   );
 }
@@ -15516,6 +18657,10 @@ class $$AgentToolsTableTableManager
                 Value<String> description = const Value.absent(),
                 Value<bool> enabled = const Value.absent(),
                 Value<String> permissionLevel = const Value.absent(),
+                Value<String> inputSchemaJson = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> configJson = const Value.absent(),
+                Value<String?> lastResult = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentToolsCompanion(
                 id: id,
@@ -15524,6 +18669,10 @@ class $$AgentToolsTableTableManager
                 description: description,
                 enabled: enabled,
                 permissionLevel: permissionLevel,
+                inputSchemaJson: inputSchemaJson,
+                source: source,
+                configJson: configJson,
+                lastResult: lastResult,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -15534,6 +18683,10 @@ class $$AgentToolsTableTableManager
                 required String description,
                 Value<bool> enabled = const Value.absent(),
                 Value<String> permissionLevel = const Value.absent(),
+                Value<String> inputSchemaJson = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> configJson = const Value.absent(),
+                Value<String?> lastResult = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentToolsCompanion.insert(
                 id: id,
@@ -15542,6 +18695,10 @@ class $$AgentToolsTableTableManager
                 description: description,
                 enabled: enabled,
                 permissionLevel: permissionLevel,
+                inputSchemaJson: inputSchemaJson,
+                source: source,
+                configJson: configJson,
+                lastResult: lastResult,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -15586,6 +18743,17 @@ typedef $$AgentMcpServersTableCreateCompanionBuilder =
       required String endpoint,
       Value<String> status,
       Value<String> toolsSummary,
+      Value<String> description,
+      Value<String> transport,
+      Value<String> argsJson,
+      Value<String> envJson,
+      Value<String> authHeader,
+      Value<bool> enabled,
+      Value<String> discoveredToolsJson,
+      Value<String> discoveredResourcesJson,
+      Value<String> discoveredPromptsJson,
+      Value<String?> lastError,
+      Value<int?> lastCheckedAt,
       Value<int> rowid,
     });
 typedef $$AgentMcpServersTableUpdateCompanionBuilder =
@@ -15596,6 +18764,17 @@ typedef $$AgentMcpServersTableUpdateCompanionBuilder =
       Value<String> endpoint,
       Value<String> status,
       Value<String> toolsSummary,
+      Value<String> description,
+      Value<String> transport,
+      Value<String> argsJson,
+      Value<String> envJson,
+      Value<String> authHeader,
+      Value<bool> enabled,
+      Value<String> discoveredToolsJson,
+      Value<String> discoveredResourcesJson,
+      Value<String> discoveredPromptsJson,
+      Value<String?> lastError,
+      Value<int?> lastCheckedAt,
       Value<int> rowid,
     });
 
@@ -15635,6 +18814,61 @@ class $$AgentMcpServersTableFilterComposer
 
   ColumnFilters<String> get toolsSummary => $composableBuilder(
     column: $table.toolsSummary,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get description => $composableBuilder(
+    column: $table.description,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get transport => $composableBuilder(
+    column: $table.transport,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get argsJson => $composableBuilder(
+    column: $table.argsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get envJson => $composableBuilder(
+    column: $table.envJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get authHeader => $composableBuilder(
+    column: $table.authHeader,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get enabled => $composableBuilder(
+    column: $table.enabled,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get discoveredToolsJson => $composableBuilder(
+    column: $table.discoveredToolsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get discoveredResourcesJson => $composableBuilder(
+    column: $table.discoveredResourcesJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get discoveredPromptsJson => $composableBuilder(
+    column: $table.discoveredPromptsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lastCheckedAt => $composableBuilder(
+    column: $table.lastCheckedAt,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -15677,6 +18911,61 @@ class $$AgentMcpServersTableOrderingComposer
     column: $table.toolsSummary,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get description => $composableBuilder(
+    column: $table.description,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get transport => $composableBuilder(
+    column: $table.transport,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get argsJson => $composableBuilder(
+    column: $table.argsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get envJson => $composableBuilder(
+    column: $table.envJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get authHeader => $composableBuilder(
+    column: $table.authHeader,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get enabled => $composableBuilder(
+    column: $table.enabled,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get discoveredToolsJson => $composableBuilder(
+    column: $table.discoveredToolsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get discoveredResourcesJson => $composableBuilder(
+    column: $table.discoveredResourcesJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get discoveredPromptsJson => $composableBuilder(
+    column: $table.discoveredPromptsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get lastCheckedAt => $composableBuilder(
+    column: $table.lastCheckedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$AgentMcpServersTableAnnotationComposer
@@ -15705,6 +18994,51 @@ class $$AgentMcpServersTableAnnotationComposer
 
   GeneratedColumn<String> get toolsSummary => $composableBuilder(
     column: $table.toolsSummary,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get description => $composableBuilder(
+    column: $table.description,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get transport =>
+      $composableBuilder(column: $table.transport, builder: (column) => column);
+
+  GeneratedColumn<String> get argsJson =>
+      $composableBuilder(column: $table.argsJson, builder: (column) => column);
+
+  GeneratedColumn<String> get envJson =>
+      $composableBuilder(column: $table.envJson, builder: (column) => column);
+
+  GeneratedColumn<String> get authHeader => $composableBuilder(
+    column: $table.authHeader,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get enabled =>
+      $composableBuilder(column: $table.enabled, builder: (column) => column);
+
+  GeneratedColumn<String> get discoveredToolsJson => $composableBuilder(
+    column: $table.discoveredToolsJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get discoveredResourcesJson => $composableBuilder(
+    column: $table.discoveredResourcesJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get discoveredPromptsJson => $composableBuilder(
+    column: $table.discoveredPromptsJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastError =>
+      $composableBuilder(column: $table.lastError, builder: (column) => column);
+
+  GeneratedColumn<int> get lastCheckedAt => $composableBuilder(
+    column: $table.lastCheckedAt,
     builder: (column) => column,
   );
 }
@@ -15752,6 +19086,17 @@ class $$AgentMcpServersTableTableManager
                 Value<String> endpoint = const Value.absent(),
                 Value<String> status = const Value.absent(),
                 Value<String> toolsSummary = const Value.absent(),
+                Value<String> description = const Value.absent(),
+                Value<String> transport = const Value.absent(),
+                Value<String> argsJson = const Value.absent(),
+                Value<String> envJson = const Value.absent(),
+                Value<String> authHeader = const Value.absent(),
+                Value<bool> enabled = const Value.absent(),
+                Value<String> discoveredToolsJson = const Value.absent(),
+                Value<String> discoveredResourcesJson = const Value.absent(),
+                Value<String> discoveredPromptsJson = const Value.absent(),
+                Value<String?> lastError = const Value.absent(),
+                Value<int?> lastCheckedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentMcpServersCompanion(
                 id: id,
@@ -15760,6 +19105,17 @@ class $$AgentMcpServersTableTableManager
                 endpoint: endpoint,
                 status: status,
                 toolsSummary: toolsSummary,
+                description: description,
+                transport: transport,
+                argsJson: argsJson,
+                envJson: envJson,
+                authHeader: authHeader,
+                enabled: enabled,
+                discoveredToolsJson: discoveredToolsJson,
+                discoveredResourcesJson: discoveredResourcesJson,
+                discoveredPromptsJson: discoveredPromptsJson,
+                lastError: lastError,
+                lastCheckedAt: lastCheckedAt,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -15770,6 +19126,17 @@ class $$AgentMcpServersTableTableManager
                 required String endpoint,
                 Value<String> status = const Value.absent(),
                 Value<String> toolsSummary = const Value.absent(),
+                Value<String> description = const Value.absent(),
+                Value<String> transport = const Value.absent(),
+                Value<String> argsJson = const Value.absent(),
+                Value<String> envJson = const Value.absent(),
+                Value<String> authHeader = const Value.absent(),
+                Value<bool> enabled = const Value.absent(),
+                Value<String> discoveredToolsJson = const Value.absent(),
+                Value<String> discoveredResourcesJson = const Value.absent(),
+                Value<String> discoveredPromptsJson = const Value.absent(),
+                Value<String?> lastError = const Value.absent(),
+                Value<int?> lastCheckedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentMcpServersCompanion.insert(
                 id: id,
@@ -15778,6 +19145,17 @@ class $$AgentMcpServersTableTableManager
                 endpoint: endpoint,
                 status: status,
                 toolsSummary: toolsSummary,
+                description: description,
+                transport: transport,
+                argsJson: argsJson,
+                envJson: envJson,
+                authHeader: authHeader,
+                enabled: enabled,
+                discoveredToolsJson: discoveredToolsJson,
+                discoveredResourcesJson: discoveredResourcesJson,
+                discoveredPromptsJson: discoveredPromptsJson,
+                lastError: lastError,
+                lastCheckedAt: lastCheckedAt,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -15822,6 +19200,9 @@ typedef $$AgentKnowledgeFilesTableCreateCompanionBuilder =
       required String sourceType,
       required String sizeLabel,
       Value<bool> indexed,
+      Value<String> filePath,
+      Value<String> contentExcerpt,
+      Value<String?> indexError,
       Value<int> rowid,
     });
 typedef $$AgentKnowledgeFilesTableUpdateCompanionBuilder =
@@ -15832,6 +19213,9 @@ typedef $$AgentKnowledgeFilesTableUpdateCompanionBuilder =
       Value<String> sourceType,
       Value<String> sizeLabel,
       Value<bool> indexed,
+      Value<String> filePath,
+      Value<String> contentExcerpt,
+      Value<String?> indexError,
       Value<int> rowid,
     });
 
@@ -15871,6 +19255,21 @@ class $$AgentKnowledgeFilesTableFilterComposer
 
   ColumnFilters<bool> get indexed => $composableBuilder(
     column: $table.indexed,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get filePath => $composableBuilder(
+    column: $table.filePath,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get contentExcerpt => $composableBuilder(
+    column: $table.contentExcerpt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get indexError => $composableBuilder(
+    column: $table.indexError,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -15913,6 +19312,21 @@ class $$AgentKnowledgeFilesTableOrderingComposer
     column: $table.indexed,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get filePath => $composableBuilder(
+    column: $table.filePath,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get contentExcerpt => $composableBuilder(
+    column: $table.contentExcerpt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get indexError => $composableBuilder(
+    column: $table.indexError,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$AgentKnowledgeFilesTableAnnotationComposer
@@ -15943,6 +19357,19 @@ class $$AgentKnowledgeFilesTableAnnotationComposer
 
   GeneratedColumn<bool> get indexed =>
       $composableBuilder(column: $table.indexed, builder: (column) => column);
+
+  GeneratedColumn<String> get filePath =>
+      $composableBuilder(column: $table.filePath, builder: (column) => column);
+
+  GeneratedColumn<String> get contentExcerpt => $composableBuilder(
+    column: $table.contentExcerpt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get indexError => $composableBuilder(
+    column: $table.indexError,
+    builder: (column) => column,
+  );
 }
 
 class $$AgentKnowledgeFilesTableTableManager
@@ -15994,6 +19421,9 @@ class $$AgentKnowledgeFilesTableTableManager
                 Value<String> sourceType = const Value.absent(),
                 Value<String> sizeLabel = const Value.absent(),
                 Value<bool> indexed = const Value.absent(),
+                Value<String> filePath = const Value.absent(),
+                Value<String> contentExcerpt = const Value.absent(),
+                Value<String?> indexError = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentKnowledgeFilesCompanion(
                 id: id,
@@ -16002,6 +19432,9 @@ class $$AgentKnowledgeFilesTableTableManager
                 sourceType: sourceType,
                 sizeLabel: sizeLabel,
                 indexed: indexed,
+                filePath: filePath,
+                contentExcerpt: contentExcerpt,
+                indexError: indexError,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -16012,6 +19445,9 @@ class $$AgentKnowledgeFilesTableTableManager
                 required String sourceType,
                 required String sizeLabel,
                 Value<bool> indexed = const Value.absent(),
+                Value<String> filePath = const Value.absent(),
+                Value<String> contentExcerpt = const Value.absent(),
+                Value<String?> indexError = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => AgentKnowledgeFilesCompanion.insert(
                 id: id,
@@ -16020,6 +19456,9 @@ class $$AgentKnowledgeFilesTableTableManager
                 sourceType: sourceType,
                 sizeLabel: sizeLabel,
                 indexed: indexed,
+                filePath: filePath,
+                contentExcerpt: contentExcerpt,
+                indexError: indexError,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -17018,6 +20457,8 @@ typedef $$WorkspaceModelsTableCreateCompanionBuilder =
       Value<String> manifestJson,
       Value<String> validationStatus,
       Value<String> validationNotes,
+      Value<String> inferenceStatus,
+      Value<String> inferenceNotes,
       Value<bool> metadataVerified,
       Value<int?> sizeBytes,
       Value<String> checksumSha256,
@@ -17045,6 +20486,8 @@ typedef $$WorkspaceModelsTableUpdateCompanionBuilder =
       Value<String> manifestJson,
       Value<String> validationStatus,
       Value<String> validationNotes,
+      Value<String> inferenceStatus,
+      Value<String> inferenceNotes,
       Value<bool> metadataVerified,
       Value<int?> sizeBytes,
       Value<String> checksumSha256,
@@ -17153,6 +20596,16 @@ class $$WorkspaceModelsTableFilterComposer
 
   ColumnFilters<String> get validationNotes => $composableBuilder(
     column: $table.validationNotes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get inferenceStatus => $composableBuilder(
+    column: $table.inferenceStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get inferenceNotes => $composableBuilder(
+    column: $table.inferenceNotes,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -17281,6 +20734,16 @@ class $$WorkspaceModelsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get inferenceStatus => $composableBuilder(
+    column: $table.inferenceStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get inferenceNotes => $composableBuilder(
+    column: $table.inferenceNotes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get metadataVerified => $composableBuilder(
     column: $table.metadataVerified,
     builder: (column) => ColumnOrderings(column),
@@ -17388,6 +20851,16 @@ class $$WorkspaceModelsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get inferenceStatus => $composableBuilder(
+    column: $table.inferenceStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get inferenceNotes => $composableBuilder(
+    column: $table.inferenceNotes,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<bool> get metadataVerified => $composableBuilder(
     column: $table.metadataVerified,
     builder: (column) => column,
@@ -17461,6 +20934,8 @@ class $$WorkspaceModelsTableTableManager
                 Value<String> manifestJson = const Value.absent(),
                 Value<String> validationStatus = const Value.absent(),
                 Value<String> validationNotes = const Value.absent(),
+                Value<String> inferenceStatus = const Value.absent(),
+                Value<String> inferenceNotes = const Value.absent(),
                 Value<bool> metadataVerified = const Value.absent(),
                 Value<int?> sizeBytes = const Value.absent(),
                 Value<String> checksumSha256 = const Value.absent(),
@@ -17486,6 +20961,8 @@ class $$WorkspaceModelsTableTableManager
                 manifestJson: manifestJson,
                 validationStatus: validationStatus,
                 validationNotes: validationNotes,
+                inferenceStatus: inferenceStatus,
+                inferenceNotes: inferenceNotes,
                 metadataVerified: metadataVerified,
                 sizeBytes: sizeBytes,
                 checksumSha256: checksumSha256,
@@ -17513,6 +20990,8 @@ class $$WorkspaceModelsTableTableManager
                 Value<String> manifestJson = const Value.absent(),
                 Value<String> validationStatus = const Value.absent(),
                 Value<String> validationNotes = const Value.absent(),
+                Value<String> inferenceStatus = const Value.absent(),
+                Value<String> inferenceNotes = const Value.absent(),
                 Value<bool> metadataVerified = const Value.absent(),
                 Value<int?> sizeBytes = const Value.absent(),
                 Value<String> checksumSha256 = const Value.absent(),
@@ -17538,6 +21017,8 @@ class $$WorkspaceModelsTableTableManager
                 manifestJson: manifestJson,
                 validationStatus: validationStatus,
                 validationNotes: validationNotes,
+                inferenceStatus: inferenceStatus,
+                inferenceNotes: inferenceNotes,
                 metadataVerified: metadataVerified,
                 sizeBytes: sizeBytes,
                 checksumSha256: checksumSha256,
@@ -17586,6 +21067,9 @@ typedef $$ModelPlaygroundConversationsTableCreateCompanionBuilder =
       required String title,
       Value<String> systemPrompt,
       Value<double> temperature,
+      Value<double> topP,
+      Value<int> maxTokens,
+      Value<String> reasoningEffort,
       required int updatedAt,
       Value<int> rowid,
     });
@@ -17597,6 +21081,9 @@ typedef $$ModelPlaygroundConversationsTableUpdateCompanionBuilder =
       Value<String> title,
       Value<String> systemPrompt,
       Value<double> temperature,
+      Value<double> topP,
+      Value<int> maxTokens,
+      Value<String> reasoningEffort,
       Value<int> updatedAt,
       Value<int> rowid,
     });
@@ -17637,6 +21124,21 @@ class $$ModelPlaygroundConversationsTableFilterComposer
 
   ColumnFilters<double> get temperature => $composableBuilder(
     column: $table.temperature,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get topP => $composableBuilder(
+    column: $table.topP,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get maxTokens => $composableBuilder(
+    column: $table.maxTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get reasoningEffort => $composableBuilder(
+    column: $table.reasoningEffort,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -17685,6 +21187,21 @@ class $$ModelPlaygroundConversationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<double> get topP => $composableBuilder(
+    column: $table.topP,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get maxTokens => $composableBuilder(
+    column: $table.maxTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get reasoningEffort => $composableBuilder(
+    column: $table.reasoningEffort,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get updatedAt => $composableBuilder(
     column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
@@ -17721,6 +21238,17 @@ class $$ModelPlaygroundConversationsTableAnnotationComposer
 
   GeneratedColumn<double> get temperature => $composableBuilder(
     column: $table.temperature,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get topP =>
+      $composableBuilder(column: $table.topP, builder: (column) => column);
+
+  GeneratedColumn<int> get maxTokens =>
+      $composableBuilder(column: $table.maxTokens, builder: (column) => column);
+
+  GeneratedColumn<String> get reasoningEffort => $composableBuilder(
+    column: $table.reasoningEffort,
     builder: (column) => column,
   );
 
@@ -17780,6 +21308,9 @@ class $$ModelPlaygroundConversationsTableTableManager
                 Value<String> title = const Value.absent(),
                 Value<String> systemPrompt = const Value.absent(),
                 Value<double> temperature = const Value.absent(),
+                Value<double> topP = const Value.absent(),
+                Value<int> maxTokens = const Value.absent(),
+                Value<String> reasoningEffort = const Value.absent(),
                 Value<int> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundConversationsCompanion(
@@ -17789,6 +21320,9 @@ class $$ModelPlaygroundConversationsTableTableManager
                 title: title,
                 systemPrompt: systemPrompt,
                 temperature: temperature,
+                topP: topP,
+                maxTokens: maxTokens,
+                reasoningEffort: reasoningEffort,
                 updatedAt: updatedAt,
                 rowid: rowid,
               ),
@@ -17800,6 +21334,9 @@ class $$ModelPlaygroundConversationsTableTableManager
                 required String title,
                 Value<String> systemPrompt = const Value.absent(),
                 Value<double> temperature = const Value.absent(),
+                Value<double> topP = const Value.absent(),
+                Value<int> maxTokens = const Value.absent(),
+                Value<String> reasoningEffort = const Value.absent(),
                 required int updatedAt,
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundConversationsCompanion.insert(
@@ -17809,6 +21346,9 @@ class $$ModelPlaygroundConversationsTableTableManager
                 title: title,
                 systemPrompt: systemPrompt,
                 temperature: temperature,
+                topP: topP,
+                maxTokens: maxTokens,
+                reasoningEffort: reasoningEffort,
                 updatedAt: updatedAt,
                 rowid: rowid,
               ),
@@ -17860,6 +21400,8 @@ typedef $$ModelPlaygroundMessagesTableCreateCompanionBuilder =
       required String role,
       required String content,
       Value<String> modelRef,
+      Value<String> attachmentsJson,
+      Value<String> reasoningText,
       required int createdAt,
       Value<int> rowid,
     });
@@ -17870,6 +21412,8 @@ typedef $$ModelPlaygroundMessagesTableUpdateCompanionBuilder =
       Value<String> role,
       Value<String> content,
       Value<String> modelRef,
+      Value<String> attachmentsJson,
+      Value<String> reasoningText,
       Value<int> createdAt,
       Value<int> rowid,
     });
@@ -17905,6 +21449,16 @@ class $$ModelPlaygroundMessagesTableFilterComposer
 
   ColumnFilters<String> get modelRef => $composableBuilder(
     column: $table.modelRef,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get attachmentsJson => $composableBuilder(
+    column: $table.attachmentsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get reasoningText => $composableBuilder(
+    column: $table.reasoningText,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -17948,6 +21502,16 @@ class $$ModelPlaygroundMessagesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get attachmentsJson => $composableBuilder(
+    column: $table.attachmentsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get reasoningText => $composableBuilder(
+    column: $table.reasoningText,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get createdAt => $composableBuilder(
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
@@ -17979,6 +21543,16 @@ class $$ModelPlaygroundMessagesTableAnnotationComposer
 
   GeneratedColumn<String> get modelRef =>
       $composableBuilder(column: $table.modelRef, builder: (column) => column);
+
+  GeneratedColumn<String> get attachmentsJson => $composableBuilder(
+    column: $table.attachmentsJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get reasoningText => $composableBuilder(
+    column: $table.reasoningText,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<int> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
@@ -18035,6 +21609,8 @@ class $$ModelPlaygroundMessagesTableTableManager
                 Value<String> role = const Value.absent(),
                 Value<String> content = const Value.absent(),
                 Value<String> modelRef = const Value.absent(),
+                Value<String> attachmentsJson = const Value.absent(),
+                Value<String> reasoningText = const Value.absent(),
                 Value<int> createdAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundMessagesCompanion(
@@ -18043,6 +21619,8 @@ class $$ModelPlaygroundMessagesTableTableManager
                 role: role,
                 content: content,
                 modelRef: modelRef,
+                attachmentsJson: attachmentsJson,
+                reasoningText: reasoningText,
                 createdAt: createdAt,
                 rowid: rowid,
               ),
@@ -18053,6 +21631,8 @@ class $$ModelPlaygroundMessagesTableTableManager
                 required String role,
                 required String content,
                 Value<String> modelRef = const Value.absent(),
+                Value<String> attachmentsJson = const Value.absent(),
+                Value<String> reasoningText = const Value.absent(),
                 required int createdAt,
                 Value<int> rowid = const Value.absent(),
               }) => ModelPlaygroundMessagesCompanion.insert(
@@ -18061,6 +21641,8 @@ class $$ModelPlaygroundMessagesTableTableManager
                 role: role,
                 content: content,
                 modelRef: modelRef,
+                attachmentsJson: attachmentsJson,
+                reasoningText: reasoningText,
                 createdAt: createdAt,
                 rowid: rowid,
               ),
@@ -18103,6 +21685,764 @@ typedef $$ModelPlaygroundMessagesTableProcessedTableManager =
         >,
       ),
       ModelPlaygroundMsgRow,
+      PrefetchHooks Function()
+    >;
+typedef $$SpeechProviderConnectionsTableCreateCompanionBuilder =
+    SpeechProviderConnectionsCompanion Function({
+      required String id,
+      required String workspaceId,
+      required String kind,
+      required String name,
+      required String endpointUrl,
+      Value<String> apiKey,
+      Value<String> extraConfigJson,
+      Value<bool> enabled,
+      Value<bool> isConnected,
+      Value<int?> lastVerifiedAt,
+      Value<String?> lastError,
+      Value<int> rowid,
+    });
+typedef $$SpeechProviderConnectionsTableUpdateCompanionBuilder =
+    SpeechProviderConnectionsCompanion Function({
+      Value<String> id,
+      Value<String> workspaceId,
+      Value<String> kind,
+      Value<String> name,
+      Value<String> endpointUrl,
+      Value<String> apiKey,
+      Value<String> extraConfigJson,
+      Value<bool> enabled,
+      Value<bool> isConnected,
+      Value<int?> lastVerifiedAt,
+      Value<String?> lastError,
+      Value<int> rowid,
+    });
+
+class $$SpeechProviderConnectionsTableFilterComposer
+    extends Composer<_$AppDatabase, $SpeechProviderConnectionsTable> {
+  $$SpeechProviderConnectionsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get endpointUrl => $composableBuilder(
+    column: $table.endpointUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get apiKey => $composableBuilder(
+    column: $table.apiKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get extraConfigJson => $composableBuilder(
+    column: $table.extraConfigJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get enabled => $composableBuilder(
+    column: $table.enabled,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isConnected => $composableBuilder(
+    column: $table.isConnected,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lastVerifiedAt => $composableBuilder(
+    column: $table.lastVerifiedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$SpeechProviderConnectionsTableOrderingComposer
+    extends Composer<_$AppDatabase, $SpeechProviderConnectionsTable> {
+  $$SpeechProviderConnectionsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get endpointUrl => $composableBuilder(
+    column: $table.endpointUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get apiKey => $composableBuilder(
+    column: $table.apiKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get extraConfigJson => $composableBuilder(
+    column: $table.extraConfigJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get enabled => $composableBuilder(
+    column: $table.enabled,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get isConnected => $composableBuilder(
+    column: $table.isConnected,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get lastVerifiedAt => $composableBuilder(
+    column: $table.lastVerifiedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$SpeechProviderConnectionsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $SpeechProviderConnectionsTable> {
+  $$SpeechProviderConnectionsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get kind =>
+      $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<String> get endpointUrl => $composableBuilder(
+    column: $table.endpointUrl,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get apiKey =>
+      $composableBuilder(column: $table.apiKey, builder: (column) => column);
+
+  GeneratedColumn<String> get extraConfigJson => $composableBuilder(
+    column: $table.extraConfigJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get enabled =>
+      $composableBuilder(column: $table.enabled, builder: (column) => column);
+
+  GeneratedColumn<bool> get isConnected => $composableBuilder(
+    column: $table.isConnected,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get lastVerifiedAt => $composableBuilder(
+    column: $table.lastVerifiedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastError =>
+      $composableBuilder(column: $table.lastError, builder: (column) => column);
+}
+
+class $$SpeechProviderConnectionsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $SpeechProviderConnectionsTable,
+          SpeechProviderConnRow,
+          $$SpeechProviderConnectionsTableFilterComposer,
+          $$SpeechProviderConnectionsTableOrderingComposer,
+          $$SpeechProviderConnectionsTableAnnotationComposer,
+          $$SpeechProviderConnectionsTableCreateCompanionBuilder,
+          $$SpeechProviderConnectionsTableUpdateCompanionBuilder,
+          (
+            SpeechProviderConnRow,
+            BaseReferences<
+              _$AppDatabase,
+              $SpeechProviderConnectionsTable,
+              SpeechProviderConnRow
+            >,
+          ),
+          SpeechProviderConnRow,
+          PrefetchHooks Function()
+        > {
+  $$SpeechProviderConnectionsTableTableManager(
+    _$AppDatabase db,
+    $SpeechProviderConnectionsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$SpeechProviderConnectionsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$SpeechProviderConnectionsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$SpeechProviderConnectionsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> workspaceId = const Value.absent(),
+                Value<String> kind = const Value.absent(),
+                Value<String> name = const Value.absent(),
+                Value<String> endpointUrl = const Value.absent(),
+                Value<String> apiKey = const Value.absent(),
+                Value<String> extraConfigJson = const Value.absent(),
+                Value<bool> enabled = const Value.absent(),
+                Value<bool> isConnected = const Value.absent(),
+                Value<int?> lastVerifiedAt = const Value.absent(),
+                Value<String?> lastError = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => SpeechProviderConnectionsCompanion(
+                id: id,
+                workspaceId: workspaceId,
+                kind: kind,
+                name: name,
+                endpointUrl: endpointUrl,
+                apiKey: apiKey,
+                extraConfigJson: extraConfigJson,
+                enabled: enabled,
+                isConnected: isConnected,
+                lastVerifiedAt: lastVerifiedAt,
+                lastError: lastError,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String workspaceId,
+                required String kind,
+                required String name,
+                required String endpointUrl,
+                Value<String> apiKey = const Value.absent(),
+                Value<String> extraConfigJson = const Value.absent(),
+                Value<bool> enabled = const Value.absent(),
+                Value<bool> isConnected = const Value.absent(),
+                Value<int?> lastVerifiedAt = const Value.absent(),
+                Value<String?> lastError = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => SpeechProviderConnectionsCompanion.insert(
+                id: id,
+                workspaceId: workspaceId,
+                kind: kind,
+                name: name,
+                endpointUrl: endpointUrl,
+                apiKey: apiKey,
+                extraConfigJson: extraConfigJson,
+                enabled: enabled,
+                isConnected: isConnected,
+                lastVerifiedAt: lastVerifiedAt,
+                lastError: lastError,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<
+                    $SpeechProviderConnectionsTable,
+                    SpeechProviderConnRow
+                  >(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $SpeechProviderConnectionsTable,
+                    SpeechProviderConnRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$SpeechProviderConnectionsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $SpeechProviderConnectionsTable,
+      SpeechProviderConnRow,
+      $$SpeechProviderConnectionsTableFilterComposer,
+      $$SpeechProviderConnectionsTableOrderingComposer,
+      $$SpeechProviderConnectionsTableAnnotationComposer,
+      $$SpeechProviderConnectionsTableCreateCompanionBuilder,
+      $$SpeechProviderConnectionsTableUpdateCompanionBuilder,
+      (
+        SpeechProviderConnRow,
+        BaseReferences<
+          _$AppDatabase,
+          $SpeechProviderConnectionsTable,
+          SpeechProviderConnRow
+        >,
+      ),
+      SpeechProviderConnRow,
+      PrefetchHooks Function()
+    >;
+typedef $$WorkspaceSpeechSettingsTableTableCreateCompanionBuilder =
+    WorkspaceSpeechSettingsTableCompanion Function({
+      required String workspaceId,
+      Value<String?> defaultTtsConnectionId,
+      Value<String?> defaultSttConnectionId,
+      Value<String> ttsVoiceId,
+      Value<String> ttsLanguage,
+      Value<double> ttsSpeed,
+      Value<double> ttsPitch,
+      Value<double> ttsVolume,
+      Value<String> sttLanguage,
+      Value<bool> sttAutoDetect,
+      Value<String> sttMicrophoneId,
+      Value<bool> autoSpeakResponses,
+      Value<bool> continuousVoiceMode,
+      Value<int> rowid,
+    });
+typedef $$WorkspaceSpeechSettingsTableTableUpdateCompanionBuilder =
+    WorkspaceSpeechSettingsTableCompanion Function({
+      Value<String> workspaceId,
+      Value<String?> defaultTtsConnectionId,
+      Value<String?> defaultSttConnectionId,
+      Value<String> ttsVoiceId,
+      Value<String> ttsLanguage,
+      Value<double> ttsSpeed,
+      Value<double> ttsPitch,
+      Value<double> ttsVolume,
+      Value<String> sttLanguage,
+      Value<bool> sttAutoDetect,
+      Value<String> sttMicrophoneId,
+      Value<bool> autoSpeakResponses,
+      Value<bool> continuousVoiceMode,
+      Value<int> rowid,
+    });
+
+class $$WorkspaceSpeechSettingsTableTableFilterComposer
+    extends Composer<_$AppDatabase, $WorkspaceSpeechSettingsTableTable> {
+  $$WorkspaceSpeechSettingsTableTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get defaultTtsConnectionId => $composableBuilder(
+    column: $table.defaultTtsConnectionId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get defaultSttConnectionId => $composableBuilder(
+    column: $table.defaultSttConnectionId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get ttsVoiceId => $composableBuilder(
+    column: $table.ttsVoiceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get ttsLanguage => $composableBuilder(
+    column: $table.ttsLanguage,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get ttsSpeed => $composableBuilder(
+    column: $table.ttsSpeed,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get ttsPitch => $composableBuilder(
+    column: $table.ttsPitch,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get ttsVolume => $composableBuilder(
+    column: $table.ttsVolume,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get sttLanguage => $composableBuilder(
+    column: $table.sttLanguage,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get sttAutoDetect => $composableBuilder(
+    column: $table.sttAutoDetect,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get sttMicrophoneId => $composableBuilder(
+    column: $table.sttMicrophoneId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get autoSpeakResponses => $composableBuilder(
+    column: $table.autoSpeakResponses,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get continuousVoiceMode => $composableBuilder(
+    column: $table.continuousVoiceMode,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$WorkspaceSpeechSettingsTableTableOrderingComposer
+    extends Composer<_$AppDatabase, $WorkspaceSpeechSettingsTableTable> {
+  $$WorkspaceSpeechSettingsTableTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get defaultTtsConnectionId => $composableBuilder(
+    column: $table.defaultTtsConnectionId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get defaultSttConnectionId => $composableBuilder(
+    column: $table.defaultSttConnectionId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get ttsVoiceId => $composableBuilder(
+    column: $table.ttsVoiceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get ttsLanguage => $composableBuilder(
+    column: $table.ttsLanguage,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get ttsSpeed => $composableBuilder(
+    column: $table.ttsSpeed,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get ttsPitch => $composableBuilder(
+    column: $table.ttsPitch,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get ttsVolume => $composableBuilder(
+    column: $table.ttsVolume,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get sttLanguage => $composableBuilder(
+    column: $table.sttLanguage,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get sttAutoDetect => $composableBuilder(
+    column: $table.sttAutoDetect,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get sttMicrophoneId => $composableBuilder(
+    column: $table.sttMicrophoneId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get autoSpeakResponses => $composableBuilder(
+    column: $table.autoSpeakResponses,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get continuousVoiceMode => $composableBuilder(
+    column: $table.continuousVoiceMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$WorkspaceSpeechSettingsTableTableAnnotationComposer
+    extends Composer<_$AppDatabase, $WorkspaceSpeechSettingsTableTable> {
+  $$WorkspaceSpeechSettingsTableTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get defaultTtsConnectionId => $composableBuilder(
+    column: $table.defaultTtsConnectionId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get defaultSttConnectionId => $composableBuilder(
+    column: $table.defaultSttConnectionId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get ttsVoiceId => $composableBuilder(
+    column: $table.ttsVoiceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get ttsLanguage => $composableBuilder(
+    column: $table.ttsLanguage,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get ttsSpeed =>
+      $composableBuilder(column: $table.ttsSpeed, builder: (column) => column);
+
+  GeneratedColumn<double> get ttsPitch =>
+      $composableBuilder(column: $table.ttsPitch, builder: (column) => column);
+
+  GeneratedColumn<double> get ttsVolume =>
+      $composableBuilder(column: $table.ttsVolume, builder: (column) => column);
+
+  GeneratedColumn<String> get sttLanguage => $composableBuilder(
+    column: $table.sttLanguage,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get sttAutoDetect => $composableBuilder(
+    column: $table.sttAutoDetect,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get sttMicrophoneId => $composableBuilder(
+    column: $table.sttMicrophoneId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get autoSpeakResponses => $composableBuilder(
+    column: $table.autoSpeakResponses,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get continuousVoiceMode => $composableBuilder(
+    column: $table.continuousVoiceMode,
+    builder: (column) => column,
+  );
+}
+
+class $$WorkspaceSpeechSettingsTableTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $WorkspaceSpeechSettingsTableTable,
+          WorkspaceSpeechSettingsRow,
+          $$WorkspaceSpeechSettingsTableTableFilterComposer,
+          $$WorkspaceSpeechSettingsTableTableOrderingComposer,
+          $$WorkspaceSpeechSettingsTableTableAnnotationComposer,
+          $$WorkspaceSpeechSettingsTableTableCreateCompanionBuilder,
+          $$WorkspaceSpeechSettingsTableTableUpdateCompanionBuilder,
+          (
+            WorkspaceSpeechSettingsRow,
+            BaseReferences<
+              _$AppDatabase,
+              $WorkspaceSpeechSettingsTableTable,
+              WorkspaceSpeechSettingsRow
+            >,
+          ),
+          WorkspaceSpeechSettingsRow,
+          PrefetchHooks Function()
+        > {
+  $$WorkspaceSpeechSettingsTableTableTableManager(
+    _$AppDatabase db,
+    $WorkspaceSpeechSettingsTableTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$WorkspaceSpeechSettingsTableTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$WorkspaceSpeechSettingsTableTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$WorkspaceSpeechSettingsTableTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> workspaceId = const Value.absent(),
+                Value<String?> defaultTtsConnectionId = const Value.absent(),
+                Value<String?> defaultSttConnectionId = const Value.absent(),
+                Value<String> ttsVoiceId = const Value.absent(),
+                Value<String> ttsLanguage = const Value.absent(),
+                Value<double> ttsSpeed = const Value.absent(),
+                Value<double> ttsPitch = const Value.absent(),
+                Value<double> ttsVolume = const Value.absent(),
+                Value<String> sttLanguage = const Value.absent(),
+                Value<bool> sttAutoDetect = const Value.absent(),
+                Value<String> sttMicrophoneId = const Value.absent(),
+                Value<bool> autoSpeakResponses = const Value.absent(),
+                Value<bool> continuousVoiceMode = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => WorkspaceSpeechSettingsTableCompanion(
+                workspaceId: workspaceId,
+                defaultTtsConnectionId: defaultTtsConnectionId,
+                defaultSttConnectionId: defaultSttConnectionId,
+                ttsVoiceId: ttsVoiceId,
+                ttsLanguage: ttsLanguage,
+                ttsSpeed: ttsSpeed,
+                ttsPitch: ttsPitch,
+                ttsVolume: ttsVolume,
+                sttLanguage: sttLanguage,
+                sttAutoDetect: sttAutoDetect,
+                sttMicrophoneId: sttMicrophoneId,
+                autoSpeakResponses: autoSpeakResponses,
+                continuousVoiceMode: continuousVoiceMode,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String workspaceId,
+                Value<String?> defaultTtsConnectionId = const Value.absent(),
+                Value<String?> defaultSttConnectionId = const Value.absent(),
+                Value<String> ttsVoiceId = const Value.absent(),
+                Value<String> ttsLanguage = const Value.absent(),
+                Value<double> ttsSpeed = const Value.absent(),
+                Value<double> ttsPitch = const Value.absent(),
+                Value<double> ttsVolume = const Value.absent(),
+                Value<String> sttLanguage = const Value.absent(),
+                Value<bool> sttAutoDetect = const Value.absent(),
+                Value<String> sttMicrophoneId = const Value.absent(),
+                Value<bool> autoSpeakResponses = const Value.absent(),
+                Value<bool> continuousVoiceMode = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => WorkspaceSpeechSettingsTableCompanion.insert(
+                workspaceId: workspaceId,
+                defaultTtsConnectionId: defaultTtsConnectionId,
+                defaultSttConnectionId: defaultSttConnectionId,
+                ttsVoiceId: ttsVoiceId,
+                ttsLanguage: ttsLanguage,
+                ttsSpeed: ttsSpeed,
+                ttsPitch: ttsPitch,
+                ttsVolume: ttsVolume,
+                sttLanguage: sttLanguage,
+                sttAutoDetect: sttAutoDetect,
+                sttMicrophoneId: sttMicrophoneId,
+                autoSpeakResponses: autoSpeakResponses,
+                continuousVoiceMode: continuousVoiceMode,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<
+                    $WorkspaceSpeechSettingsTableTable,
+                    WorkspaceSpeechSettingsRow
+                  >(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $WorkspaceSpeechSettingsTableTable,
+                    WorkspaceSpeechSettingsRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$WorkspaceSpeechSettingsTableTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $WorkspaceSpeechSettingsTableTable,
+      WorkspaceSpeechSettingsRow,
+      $$WorkspaceSpeechSettingsTableTableFilterComposer,
+      $$WorkspaceSpeechSettingsTableTableOrderingComposer,
+      $$WorkspaceSpeechSettingsTableTableAnnotationComposer,
+      $$WorkspaceSpeechSettingsTableTableCreateCompanionBuilder,
+      $$WorkspaceSpeechSettingsTableTableUpdateCompanionBuilder,
+      (
+        WorkspaceSpeechSettingsRow,
+        BaseReferences<
+          _$AppDatabase,
+          $WorkspaceSpeechSettingsTableTable,
+          WorkspaceSpeechSettingsRow
+        >,
+      ),
+      WorkspaceSpeechSettingsRow,
       PrefetchHooks Function()
     >;
 
@@ -18155,5 +22495,16 @@ class $AppDatabaseManager {
       $$ModelPlaygroundMessagesTableTableManager(
         _db,
         _db.modelPlaygroundMessages,
+      );
+  $$SpeechProviderConnectionsTableTableManager get speechProviderConnections =>
+      $$SpeechProviderConnectionsTableTableManager(
+        _db,
+        _db.speechProviderConnections,
+      );
+  $$WorkspaceSpeechSettingsTableTableTableManager
+  get workspaceSpeechSettingsTable =>
+      $$WorkspaceSpeechSettingsTableTableTableManager(
+        _db,
+        _db.workspaceSpeechSettingsTable,
       );
 }

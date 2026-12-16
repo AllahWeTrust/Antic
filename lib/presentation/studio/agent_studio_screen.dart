@@ -14,6 +14,7 @@ import '../../core/theme/antic_theme.dart';
 import '../../core/widgets/agent_icons.dart';
 import '../../core/widgets/antic_brand.dart';
 import '../../core/widgets/antic_button.dart';
+import '../../core/widgets/antic_confirm_dialog.dart';
 import '../../core/widgets/antic_panel.dart';
 import '../../core/widgets/antic_segmented.dart';
 import '../../core/widgets/deployment_style.dart';
@@ -330,6 +331,16 @@ class _StudioTopBar extends StatelessWidget {
                 color: Theme.of(context).colorScheme.primary,
               ),
             ),
+            IconButton(
+              key: const ValueKey('studio-app-settings'),
+              tooltip: 'App Settings',
+              onPressed: () => context.push(AppRoutes.settings),
+              icon: Icon(
+                Icons.settings_outlined,
+                size: 19,
+                color: AnticColors.textSecondary,
+              ),
+            ),
           ],
         ],
       ),
@@ -390,28 +401,13 @@ class _StudioBodyState extends State<_StudioBody> {
               Positioned.fill(child: _buildMainContent(context)),
               FloatingStudioSidebar(
                 dockSide: studio.sidebarDock,
+                edgeOffset: studio.sidebarEdgeOffset,
                 expanded: studio.sidebarExpanded,
                 activeSection: studio.activeSection,
                 containerSize: canvasBox.biggest,
                 onDockChanged: controller.setSidebarDock,
                 onToggleExpanded: controller.toggleSidebarExpanded,
                 onSectionSelected: controller.setSection,
-              ),
-              Positioned(
-                right: 10,
-                bottom: 8,
-                child: Tooltip(
-                  message: 'App Settings',
-                  child: IconButton(
-                    key: const ValueKey('studio-app-settings'),
-                    onPressed: () => context.push(AppRoutes.settings),
-                    icon: Icon(
-                      Icons.settings_outlined,
-                      size: 19,
-                      color: AnticColors.textSecondary,
-                    ),
-                  ),
-                ),
               ),
             ],
           ),
@@ -423,16 +419,17 @@ class _StudioBodyState extends State<_StudioBody> {
         final isHorizSidebar = studio.sidebarDock.isHorizontal;
         final sidebarMargin = rs.gap(12);
         final sidebarW = isHorizSidebar
-            ? (box.maxWidth - sidebarMargin * 2).clamp(44.0, 188.0)
+            ? (box.maxWidth - sidebarMargin * 2).clamp(44.0, 142.0)
             : rs.sp(52).clamp(44.0, 56.0);
         final sidebarH = isHorizSidebar
             ? rs.sp(48).clamp(42.0, 52.0)
-            : 186.0;
+            : 140.0;
         final sidebarOccupiedRect = EdgeDockResolver.sidebarRect(
           side: studio.sidebarDock,
           bounds: box.biggest,
           barW: sidebarW,
           barH: sidebarH,
+          edgeOffset: studio.sidebarEdgeOffset,
           margin: sidebarMargin,
           occupied: fixedChrome,
         );
@@ -746,7 +743,15 @@ class _StudioBodyState extends State<_StudioBody> {
           case ContextualAgentAction.duplicate:
             await controller.duplicateAgent(agent.id);
           case ContextualAgentAction.delete:
-            await controller.deleteAgent(agent.id);
+            final ok = await confirmAnticDelete(
+              context,
+              title: 'Delete Agent?',
+              message:
+                  'Permanently delete "${agent.name}" and its conversations, memory, and configuration?',
+            );
+            if (ok) {
+              await controller.deleteAgent(agent.id);
+            }
         }
       },
     );

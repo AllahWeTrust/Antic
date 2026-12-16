@@ -4,14 +4,21 @@ import '../domain/agent/agent_repository.dart';
 import '../domain/model/model_entities.dart';
 import '../domain/model/model_repository.dart';
 import '../domain/platform/native_file_picker.dart';
+import '../domain/platform/tts_service.dart';
+import '../domain/speech/speech_entities.dart';
+import '../domain/speech/speech_repository.dart';
 import '../domain/workspace/local_workspace_storage.dart';
 import '../domain/workspace/remote_workspace_gateway.dart';
 import '../domain/workspace/ssh_workspace_provisioner.dart';
 import '../domain/workspace/workspace_repository.dart';
+import '../infrastructure/agent/mcp_client_service.dart';
 import '../infrastructure/model/model_acquisition_service.dart';
 import '../infrastructure/model/model_provider_gateway.dart';
 import '../infrastructure/network/http_client.dart';
 import '../infrastructure/platform/file_selector_adapter.dart';
+import '../infrastructure/platform/platform_tts_service.dart';
+import '../infrastructure/speech/audio_io_services.dart';
+import '../infrastructure/speech/speech_gateway.dart';
 import 'workspace/workspace_service.dart';
 
 /// Ports bound by the composition root (`lib/app/bootstrap.dart`).
@@ -55,6 +62,40 @@ final modelAcquisitionServiceProvider = Provider<ModelAcquisitionService>(
 final modelProviderGatewayProvider = Provider<ModelProviderGateway>(
   (_) => ModelProviderGateway(createHttpClient()),
 );
+
+final mcpClientServiceProvider = Provider<McpClientService>(
+  (_) => McpClientService(createHttpClient()),
+);
+
+/// Reusable platform TTS service decoupled from LLM text-generation providers.
+final ttsServiceProvider = Provider<TtsService>((ref) {
+  final svc = PlatformTtsService();
+  ref.onDispose(svc.dispose);
+  return svc;
+});
+
+final speechRepositoryProvider = Provider<SpeechRepository>(
+  (_) => _InMemorySpeechRepository(),
+);
+
+final workspaceSpeechGatewayProvider = Provider<WorkspaceSpeechGateway>(
+  (ref) => WorkspaceSpeechGateway(
+    createHttpClient(),
+    ref.read(ttsServiceProvider),
+  ),
+);
+
+final speechAudioPlayerProvider = Provider<SpeechAudioPlayer>((ref) {
+  final player = SpeechAudioPlayer();
+  ref.onDispose(player.dispose);
+  return player;
+});
+
+final microphoneRecorderProvider = Provider<MicrophoneRecorderService>((ref) {
+  final rec = MicrophoneRecorderService();
+  ref.onDispose(rec.dispose);
+  return rec;
+});
 
 class _InMemoryModelRepository implements ModelRepository {
   final Map<String, ProviderConnection> _providers = {};
@@ -116,6 +157,35 @@ class _InMemoryModelRepository implements ModelRepository {
   Future<void> addPlaygroundMessage(ModelPlaygroundMessage message) async {
     (_msgs[message.conversationId] ??= []).add(message);
   }
+}
+
+class _InMemorySpeechRepository implements SpeechRepository {
+  final Map<String, SpeechProviderConnection> _conns = {};
+  final Map<String, WorkspaceSpeechSettings> _settings = {};
+
+  @override
+  Future<List<SpeechProviderConnection>> listConnections(
+    String workspaceId,
+  ) async => _conns.values
+      .where((c) => c.workspaceId == workspaceId)
+      .toList(growable: false);
+
+  @override
+  Future<void> saveConnection(SpeechProviderConnection connection) async =>
+      _conns[connection.id] = connection;
+
+  @override
+  Future<void> deleteConnection(String connectionId) async =>
+      _conns.remove(connectionId);
+
+  @override
+  Future<WorkspaceSpeechSettings> getSettings(String workspaceId) async =>
+      _settings[workspaceId] ??
+      WorkspaceSpeechSettings(workspaceId: workspaceId);
+
+  @override
+  Future<void> saveSettings(WorkspaceSpeechSettings settings) async =>
+      _settings[settings.workspaceId] = settings;
 }
 
 final workspaceServiceProvider = Provider<WorkspaceService>(

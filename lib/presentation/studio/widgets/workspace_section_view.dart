@@ -8,6 +8,7 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/workspace.dart';
+import 'voice_speech_settings_view.dart';
 
 /// Workspace-level management dashboard:
 /// - Identity, deployment & storage location
@@ -105,6 +106,8 @@ class WorkspaceSectionView extends ConsumerWidget {
                   ],
                 ),
               ),
+              const SizedBox(height: Gap.lg),
+              VoiceSpeechSettingsView(workspaceId: workspace.id),
             ],
           ),
         ),

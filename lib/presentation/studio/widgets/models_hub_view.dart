@@ -8,16 +8,16 @@ import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
-import '../../../core/widgets/provider_logo.dart';
-import '../../../domain/model/interaction_contract.dart';
 import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_types.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
-import '../../../infrastructure/model/provider_request_templates.dart';
-import 'request_inspector_dialog.dart';
+import 'inference_engine_config_panel.dart';
+import 'model_playground_view.dart';
+import 'universal_connector_view.dart';
 
 enum _ModelsSectionTab { local, cloud }
 
@@ -55,7 +55,7 @@ class _ModelsHubViewState extends ConsumerState<ModelsHubView> {
       children: [
         if (_playgroundModelId != null) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(76, Gap.md, Gap.lg, Gap.sm),
+            padding: const EdgeInsets.fromLTRB(Gap.md, Gap.sm, Gap.md, Gap.sm),
             child: Row(
               children: [
                 AnticButton(
@@ -78,21 +78,6 @@ class _ModelsHubViewState extends ConsumerState<ModelsHubView> {
                     ),
                   ),
                 ),
-                Tooltip(
-                  message: 'Inspect constructed model requests',
-                  child: AnticButton(
-                    key: const ValueKey('playground-request-inspector'),
-                    label: 'Request Inspector',
-                    icon: Icons.http_rounded,
-                    variant: AnticButtonVariant.outline,
-                    onPressed: () => showRequestInspectorDialog(
-                      context,
-                      records: ref
-                          .read(modelProviderGatewayProvider)
-                          .recentInspections,
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
@@ -102,7 +87,7 @@ class _ModelsHubViewState extends ConsumerState<ModelsHubView> {
           child: hub.isLoading
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
               : _playgroundModelId != null
-              ? _ModelPlaygroundTab(
+              ? ModelPlaygroundView(
                   workspace: widget.workspace,
                   hub: hub,
                   controller: ctrl,
@@ -123,9 +108,9 @@ class _ModelsHubViewState extends ConsumerState<ModelsHubView> {
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // 1. UNIFIED MODELS HUB (Card 1: Local | Cloud Switch; Card 2: All Models)
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 enum _AcquireMode { huggingFace, ollama, github, directUrl, localImport }
 
@@ -178,7 +163,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   OllamaModelInspection? _ollamaInspection;
   bool _ollamaLoading = false;
   String? _ollamaError;
-  bool _showOllamaEndpoint = false;
 
   // GitHub
   final _ghRepoCtrl = TextEditingController();
@@ -195,6 +179,25 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   void initState() {
     super.initState();
     _initDefaultDir();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ModelHubTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final pendingId = widget.hub.pendingInferenceConfigModelId;
+    if (pendingId != null &&
+        pendingId != oldWidget.hub.pendingInferenceConfigModelId &&
+        widget.hub.models.any((m) => m.id == pendingId)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.controller.dismissPendingInferenceConfig();
+        showInferenceEngineConfigDialog(
+          context: context,
+          workspaceId: widget.workspace.id,
+          modelId: pendingId,
+        );
+      });
+    }
   }
 
   Future<void> _initDefaultDir() async {
@@ -237,7 +240,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     try {
       final acq = ref.read(modelAcquisitionServiceProvider);
       if (q.contains('/')) {
-        // Direct repo ID entered — inspect its metadata and files immediately.
+        // Direct repo ID entered â€” inspect its metadata and files immediately.
         final results = await Future.wait([
           acq.listHuggingFaceFiles(
             q,
@@ -379,42 +382,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Host placement banner
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
-                ),
-                decoration: BoxDecoration(
-                  color: AnticColors.surfaceRaised,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AnticColors.hairline),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      isLocalWs ? Icons.computer_rounded : Icons.dns_outlined,
-                      size: 16,
-                      color: AnticColors.emerald,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        isLocalWs
-                            ? 'Local Workspace Host — downloaded model weights are saved directly on this machine.'
-                                '${_freeDiskBytes != null ? ' Available disk: ${(_freeDiskBytes! / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB.' : ''}'
-                            : 'Self-Hosted Workspace (${widget.workspace.location}) — model downloads target the workspace server, never this client machine.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AnticColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: Gap.lg),
-
               // 1. Acquire / Connect Model (Local | Cloud switch tied to this card)
               AnticPanel(
                 child: Column(
@@ -426,7 +393,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                           child: Text(
                             widget.activeTab == _ModelsSectionTab.local
                                 ? 'Local Models & Runtimes'
-                                : 'Cloud API Providers',
+                                : 'Universal AI API Connector',
                             style: const TextStyle(
                               fontSize: 15.5,
                               fontWeight: FontWeight.w600,
@@ -455,18 +422,37 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     ),
                     const SizedBox(height: 6),
                     if (widget.activeTab == _ModelsSectionTab.cloud)
-                      _ProvidersTab(
+                      UniversalConnectorView(
                         workspace: widget.workspace,
                         hub: widget.hub,
                         controller: widget.controller,
-                        embedded: true,
                       )
                     else ...[
-                      Text(
-                        'Pull models via Ollama, download GGUF/Safetensors/ONNX weights from Hugging Face, GitHub, or Direct URL, or import files from disk.',
-                        style: Theme.of(context).textTheme.bodySmall,
+                      Row(
+                        children: [
+                          Icon(
+                            isLocalWs
+                                ? Icons.computer_rounded
+                                : Icons.dns_outlined,
+                            size: 14,
+                            color: AnticColors.emerald,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              isLocalWs
+                                  ? 'Local Workspace Host â€” saved on this machine'
+                                      '${_freeDiskBytes != null ? ' Â· Available disk: ${(_freeDiskBytes! / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB' : ''}'
+                                  : 'Self-Hosted Workspace (${widget.workspace.location}) â€” downloads target the workspace server.',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AnticColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: Gap.md),
+                      const SizedBox(height: Gap.sm),
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
@@ -525,42 +511,35 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         const SizedBox(height: Gap.md),
                       ],
                       _buildAcquisitionBody(isLocalWs),
+                      ...() {
+                        final activeOrFailed = widget.hub.downloads
+                            .where(
+                              (t) =>
+                                  t.status.isActive ||
+                                  t.status == DownloadStatus.failed,
+                            )
+                            .toList(growable: false);
+                        if (activeOrFailed.isEmpty) return const <Widget>[];
+                        return [
+                          const SizedBox(height: Gap.md),
+                          for (final t in activeOrFailed)
+                            _DownloadTaskTile(
+                              task: t,
+                              onCancel: () =>
+                                  widget.controller.cancelDownload(t.id),
+                              onRetry: () => widget.controller.retryDownload(
+                                widget.workspace,
+                                t,
+                              ),
+                            ),
+                        ];
+                      }(),
                     ],
                   ],
                 ),
               ),
 
-              // 2. Active & Recent Downloads
-              if (widget.hub.downloads.isNotEmpty) ...[
-                const SizedBox(height: Gap.lg),
-                AnticPanel(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Text(
-                        'Downloads & Pulls',
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: Gap.md),
-                      for (final t in widget.hub.downloads)
-                        _DownloadTaskTile(
-                          task: t,
-                          onCancel: () =>
-                              widget.controller.cancelDownload(t.id),
-                          onRetry: () => widget.controller.retryDownload(
-                            widget.workspace,
-                            t,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-
-              // 3. Registered Workspace Models
+              // 2. Registered Workspace Models
               const SizedBox(height: Gap.lg),
               AnticPanel(
                 child: Column(
@@ -603,9 +582,25 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                             return _RegisteredModelTile(
                               model: m,
                               onPrompt: () => widget.onOpenPlayground(m.id),
+                              onConfigureEngine: () =>
+                                  showInferenceEngineConfigDialog(
+                                    context: context,
+                                    workspaceId: widget.workspace.id,
+                                    modelId: m.id,
+                                  ),
                               onInspect: () => _showModelDetailsDialog(m),
-                              onDelete: () =>
-                                  widget.controller.deleteModel(m.id),
+                              onDelete: () async {
+                                final ok = await confirmAnticDelete(
+                                  context,
+                                  title: 'Unregister Model?',
+                                  message:
+                                      'Remove "${m.name}" from this workspace registry? Local files on disk will be kept (use Model Details to delete files).',
+                                  confirmLabel: 'Unregister',
+                                );
+                                if (ok) {
+                                  await widget.controller.deleteModel(m.id);
+                                }
+                              },
                             );
                           },
                         ),
@@ -675,7 +670,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   contentPadding: EdgeInsets.zero,
                   title: Text(r.repoId),
                   subtitle: Text(
-                    '${r.pipelineTag.isEmpty ? 'Model' : r.pipelineTag} · ${r.downloads} downloads',
+                    '${r.pipelineTag.isEmpty ? 'Model' : r.pipelineTag} Â· ${r.downloads} downloads',
                   ),
                   trailing: AnticButton(
                     label: 'Files',
@@ -774,9 +769,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   ),
                   subtitle: Text(
                     '${f.isCompanion ? 'Config / Tokenizer' : f.format.label}'
-                    '${f.quantization.isEmpty ? '' : ' · ${f.quantization}'}'
-                    ' · ${f.formattedSize}'
-                    '${f.sha256.isEmpty ? '' : ' · SHA-256 verified'}',
+                    '${f.quantization.isEmpty ? '' : ' Â· ${f.quantization}'}'
+                    ' Â· ${f.formattedSize}'
+                    '${f.sha256.isEmpty ? '' : ' Â· SHA-256 verified'}',
                   ),
                   trailing: AnticButton(
                     label: 'Download',
@@ -832,35 +827,16 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Text(
-                  'Native Ollama pull (storage managed internally by Ollama)',
-                  style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
-                ),
-                const Spacer(),
-                TextButton(
-                  onPressed: () => setState(
-                    () => _showOllamaEndpoint = !_showOllamaEndpoint,
-                  ),
-                  child: Text(
-                    _showOllamaEndpoint ? 'Hide endpoint' : 'Endpoint',
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                ),
-              ],
-            ),
-            if (_showOllamaEndpoint) ...[
-              const SizedBox(height: 4),
-              TextField(
-                controller: _ollamaEndpointCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Ollama host endpoint',
-                  hintText: 'http://127.0.0.1:11434',
-                ),
+            const SizedBox(height: Gap.sm),
+            TextField(
+              controller: _ollamaEndpointCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Ollama host endpoint',
+                hintText: 'http://127.0.0.1:11434',
+                helperText:
+                    'Native Ollama pull (storage managed internally by Ollama).',
               ),
-            ],
+            ),
             if (_ollamaError != null) ...[
               const SizedBox(height: Gap.sm),
               InlineMessage.error(_ollamaError!),
@@ -903,9 +879,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   ),
                   subtitle: Text(
                     '${v.formattedSize}'
-                    '${v.quantization.isEmpty ? '' : ' · ${v.quantization}'}'
-                    '${v.alreadyInstalled ? ' · Already in Ollama' : ''}'
-                    '${v.digest.isNotEmpty ? ' · ${v.digest.substring(0, v.digest.length.clamp(0, 19))}' : ''}',
+                    '${v.quantization.isEmpty ? '' : ' Â· ${v.quantization}'}'
+                    '${v.alreadyInstalled ? ' Â· Already in Ollama' : ''}'
+                    '${v.digest.isNotEmpty ? ' Â· ${v.digest.substring(0, v.digest.length.clamp(0, 19))}' : ''}',
                   ),
                   trailing: AnticButton(
                     label: v.alreadyInstalled ? 'Sync & Register' : 'Pull',
@@ -959,7 +935,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 title: Text(a.name),
-                subtitle: Text('${a.format.label} · ${a.formattedSize}'),
+                subtitle: Text('${a.format.label} Â· ${a.formattedSize}'),
                 trailing: AnticButton(
                   label: 'Download',
                   icon: Icons.download_rounded,
@@ -1239,7 +1215,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                           _metaRow('License', model.license),
                         _metaRow(
                           'Format',
-                          '${model.format.label}${model.quantization.isEmpty ? '' : ' · ${model.quantization}'}',
+                          '${model.format.label}${model.quantization.isEmpty ? '' : ' Â· ${model.quantization}'}',
                         ),
                         _metaRow('Size', model.formattedSize),
                         if (model.localPath.isNotEmpty)
@@ -1265,7 +1241,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                           ),
                           for (final f in manifest.take(12))
                             Text(
-                              '• $f',
+                              'â€¢ $f',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: AnticColors.textMuted,
@@ -1321,99 +1297,17 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     BuildContext dialogCtx,
     WorkspaceModel model,
   ) {
-    final providers = widget.hub.providers;
-    final compatible = providers.where((p) {
-      return switch (model.format) {
-        ModelFormat.ollamaBlob => p.kind == ProviderKind.ollama,
-        ModelFormat.gguf =>
-          p.kind == ProviderKind.ollama ||
-              p.kind == ProviderKind.lmStudio ||
-              p.kind == ProviderKind.openaiCompatible ||
-              p.kind == ProviderKind.customEndpoint,
-        ModelFormat.safetensors || ModelFormat.onnx =>
-          p.kind == ProviderKind.openaiCompatible ||
-              p.kind == ProviderKind.customEndpoint,
-        ModelFormat.remoteApi => p.id == model.providerConnectionId,
-        ModelFormat.other => !p.kind.isHostedApi,
-      };
-    }).toList(growable: false);
-
-    final compatibilityNote = switch (model.format) {
-      ModelFormat.ollamaBlob =>
-        'Ollama-managed models run exclusively through an Ollama engine.',
-      ModelFormat.gguf =>
-        'Compatible with Ollama (creates its own managed representation without altering your file), LM Studio, or OpenAI-compatible local servers.',
-      ModelFormat.safetensors || ModelFormat.onnx =>
-        'Requires a compatible local inference server endpoint (Ollama does not natively execute raw ONNX/Safetensors files).',
-      ModelFormat.remoteApi =>
-        'Executed remotely by its connected Cloud API provider.',
-      ModelFormat.other =>
-        'Select a compatible inference engine once configured.',
-    };
-
-    final safeValue = compatible.any((p) => p.id == model.providerConnectionId)
-        ? model.providerConnectionId
-        : null;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          'Inference Engine (Post-Registration)',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: AnticColors.emerald,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          compatibilityNote,
-          style: TextStyle(fontSize: 11, color: AnticColors.textSecondary),
-        ),
-        const SizedBox(height: 6),
-        if (compatible.isEmpty)
-          Text(
-            'No compatible engine connection configured yet. Add one under Cloud / Providers.',
-            style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
-          )
-        else
-          DropdownButtonFormField<String?>(
-            isExpanded: true,
-            initialValue: safeValue,
-            dropdownColor: AnticColors.obsidian,
-            decoration: const InputDecoration(labelText: 'Assigned engine'),
-            items: [
-              const DropdownMenuItem<String?>(
-                value: null,
-                child: Text('Unassigned (configure later)'),
-              ),
-              for (final p in compatible)
-                DropdownMenuItem<String?>(
-                  value: p.id,
-                  child: Row(
-                    children: [
-                      ProviderLogo(kind: p.kind, size: 15),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '${p.name} (${p.kind.label})',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-            onChanged: (id) async {
-              await widget.controller.assignInferenceEngine(
-                model: model,
-                providerConnectionId: id,
-              );
-              if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
-            },
-          ),
-      ],
+    return Consumer(
+      builder: (context, ref, _) {
+        final hub = ref.watch(modelHubControllerProvider(widget.workspace.id));
+        final liveModel =
+            hub.models.where((m) => m.id == model.id).firstOrNull ?? model;
+        return InferenceEngineConfigPanel(
+          model: liveModel,
+          providers: hub.providers,
+          controller: widget.controller,
+        );
+      },
     );
   }
 
@@ -1515,8 +1409,8 @@ class _DownloadTaskTile extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               '${task.statusDetail}'
-              '${speedMb > 0.05 ? ' · ${speedMb.toStringAsFixed(1)} MB/s' : ''}'
-              '${eta != null ? ' · ETA ${eta}s' : ''}',
+              '${speedMb > 0.05 ? ' Â· ${speedMb.toStringAsFixed(1)} MB/s' : ''}'
+              '${eta != null ? ' Â· ETA ${eta}s' : ''}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
@@ -1534,12 +1428,14 @@ class _RegisteredModelTile extends StatelessWidget {
   const _RegisteredModelTile({
     required this.model,
     required this.onPrompt,
+    required this.onConfigureEngine,
     required this.onInspect,
     required this.onDelete,
   });
 
   final WorkspaceModel model;
   final VoidCallback onPrompt;
+  final VoidCallback onConfigureEngine;
   final VoidCallback onInspect;
   final VoidCallback onDelete;
 
@@ -1606,27 +1502,17 @@ class _RegisteredModelTile extends StatelessWidget {
                           style: TextStyle(fontSize: 10, color: badgeColor),
                         ),
                       ),
-                      if (model.validationStatus.isNotEmpty) ...[
-                        const SizedBox(width: 5),
-                        Text(
-                          model.validationStatus,
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: model.validationStatus == 'warnings'
-                                ? AnticColors.heritageGold
-                                : AnticColors.textMuted,
-                          ),
-                        ),
-                      ],
+                      const SizedBox(width: 6),
+                      InferenceStatusBadge(status: model.inferenceStatus),
                     ],
                   ),
                   const SizedBox(height: 2),
                   Text(
                     '${model.format.label}'
-                    '${model.quantization.isEmpty ? '' : ' · ${model.quantization}'}'
-                    ' · ${model.source.label}'
-                    '${model.sizeBytes != null ? ' · ${model.formattedSize}' : ''}'
-                    '${model.localPath.isNotEmpty ? ' · ${model.localPath}' : ''}',
+                    '${model.quantization.isEmpty ? '' : ' Â· ${model.quantization}'}'
+                    ' Â· ${model.source.label}'
+                    '${model.sizeBytes != null ? ' Â· ${model.formattedSize}' : ''}'
+                    '${model.localPath.isNotEmpty ? ' Â· ${model.localPath}' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall,
@@ -1642,6 +1528,18 @@ class _RegisteredModelTile extends StatelessWidget {
                 color: AnticColors.emerald,
               ),
               onPressed: onPrompt,
+            ),
+            IconButton(
+              key: ValueKey('configure-engine-${model.id}'),
+              tooltip: 'Configure inference engine',
+              icon: Icon(
+                Icons.tune_rounded,
+                size: 16,
+                color: model.inferenceStatus == InferenceConfigStatus.ready
+                    ? AnticColors.emerald
+                    : AnticColors.heritageGold,
+              ),
+              onPressed: onConfigureEngine,
             ),
             IconButton(
               tooltip: 'Inspect details & manage files',
@@ -1662,677 +1560,6 @@ class _RegisteredModelTile extends StatelessWidget {
               onPressed: onDelete,
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 2. MODEL PLAYGROUND TAB (Strictly isolated from Agent Conversations)
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _ModelPlaygroundTab extends StatefulWidget {
-  const _ModelPlaygroundTab({
-    required this.workspace,
-    required this.hub,
-    required this.controller,
-    this.initialModelId,
-  });
-
-  final Workspace workspace;
-  final ModelHubState hub;
-  final ModelHubController controller;
-  final String? initialModelId;
-
-  @override
-  State<_ModelPlaygroundTab> createState() => _ModelPlaygroundTabState();
-}
-
-class _ModelPlaygroundTabState extends State<_ModelPlaygroundTab> {
-  String? _selectedModelId;
-  final _draftCtrl = TextEditingController();
-  final _sysPromptCtrl = TextEditingController();
-  double _temperature = 0.7;
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedModelId = widget.initialModelId;
-  }
-
-  @override
-  void dispose() {
-    _draftCtrl.dispose();
-    _sysPromptCtrl.dispose();
-    super.dispose();
-  }
-
-  WorkspaceModel? get _activeModel {
-    if (widget.hub.models.isEmpty) return null;
-    return widget.hub.models
-            .where((m) => m.id == _selectedModelId)
-            .firstOrNull ??
-        widget.hub.models.first;
-  }
-
-  Future<void> _send() async {
-    final model = _activeModel;
-    final text = _draftCtrl.text.trim();
-    if (model == null || text.isEmpty) return;
-    _draftCtrl.clear();
-    await widget.controller.sendPlaygroundPrompt(
-      model: model,
-      prompt: text,
-      systemPrompt: _sysPromptCtrl.text,
-      temperature: _temperature,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final model = _activeModel;
-
-    return Padding(
-      padding: const EdgeInsets.only(left: 68),
-      child: Row(
-        children: [
-          // Playground conversation history (strictly Model-scoped)
-          Container(
-            width: 220,
-            color: AnticColors.surfaceInput,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(Gap.sm),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Model Chats',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      AnticButton(
-                        key: const ValueKey('playground-new-chat'),
-                        label: 'New',
-                        icon: Icons.add_rounded,
-                        variant: AnticButtonVariant.outline,
-                        onPressed: model == null
-                            ? null
-                            : () => widget.controller
-                                  .createPlaygroundConversation(
-                                    modelId: model.id,
-                                  ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: widget.hub.playgroundConversations.isEmpty
-                      ? Center(
-                          child: Text(
-                            'No Model Playground chats yet.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AnticColors.textMuted,
-                            ),
-                          ),
-                        )
-                      : ListView.builder(
-                          scrollCacheExtent: const ScrollCacheExtent.pixels(160),
-                          itemCount: widget.hub.playgroundConversations.length,
-                          itemBuilder: (context, i) {
-                            final c = widget.hub.playgroundConversations[i];
-                            final active =
-                                c.id == widget.hub.activePlaygroundConvId;
-                            return ListTile(
-                              dense: true,
-                              selected: active,
-                              title: Text(
-                                c.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              trailing: IconButton(
-                                icon: Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 15,
-                                  color: AnticColors.danger,
-                                ),
-                                onPressed: () => widget.controller
-                                    .deletePlaygroundConversation(c.id),
-                              ),
-                              onTap: () => widget.controller
-                                  .selectPlaygroundConversation(c.id),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          ),
-          const VerticalDivider(width: 1),
-          // Playground chat area
-          Expanded(
-            child: Column(
-              children: [
-                // Model & temperature bar
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Gap.md,
-                    vertical: 8,
-                  ),
-                  color: AnticColors.surfaceRaised,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: widget.hub.models.isEmpty
-                            ? Text(
-                                'Register or download a model in Model Hub or Providers first.',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: AnticColors.textMuted,
-                                ),
-                              )
-                            : DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                initialValue: model?.id,
-                                dropdownColor: AnticColors.obsidian,
-                                decoration: const InputDecoration(
-                                  labelText: 'Active Model',
-                                  contentPadding: EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                ),
-                                items: [
-                                  for (final m in widget.hub.models)
-                                    DropdownMenuItem(
-                                      value: m.id,
-                                      child: Text(
-                                        '${m.name} (${m.category.label})',
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                ],
-                                onChanged: (v) =>
-                                    setState(() => _selectedModelId = v),
-                              ),
-                      ),
-                      const SizedBox(width: Gap.md),
-                      SizedBox(
-                        width: 150,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Temp: ${_temperature.toStringAsFixed(1)}',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                            Slider(
-                              value: _temperature,
-                              min: 0,
-                              max: 1.5,
-                              onChanged: (v) =>
-                                  setState(() => _temperature = v),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                if (widget.hub.playgroundError != null)
-                  Padding(
-                    padding: const EdgeInsets.all(Gap.sm),
-                    child: InlineMessage.error(widget.hub.playgroundError!),
-                  ),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, paneBox) {
-                      final maxHumanW = (paneBox.maxWidth - Gap.lg * 2) * 0.77;
-                      final msgs = widget.hub.activePlaygroundMessages;
-                      if (msgs.isEmpty) {
-                        return Center(
-                          child: Text(
-                            'Direct human-to-model Playground. Conversations here stay isolated from Agent history.',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: AnticColors.textMuted,
-                            ),
-                          ),
-                        );
-                      }
-                      return ListView.builder(
-                        padding: const EdgeInsets.all(Gap.lg),
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(220),
-                        itemCount: msgs.length,
-                        itemBuilder: (context, i) {
-                          final m = msgs[i];
-                          if (m.role == 'user') {
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: maxHumanW,
-                                  ),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 9,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(12),
-                                      color: AnticColors.mutedEmerald
-                                          .withValues(alpha: 0.38),
-                                      border: Border.all(
-                                        color: AnticColors.emeraldLine,
-                                      ),
-                                    ),
-                                    child: Text(m.content),
-                                  ),
-                                ),
-                              ),
-                            );
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(10),
-                                color: AnticColors.surfaceRaised,
-                                border: Border.all(color: AnticColors.hairline),
-                              ),
-                              child: Text(m.content),
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.all(Gap.sm),
-                  decoration: BoxDecoration(
-                    color: AnticColors.surfaceRaised,
-                    border: Border(top: BorderSide(color: AnticColors.hairline)),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: const ValueKey('playground-input'),
-                          controller: _draftCtrl,
-                          enabled: model != null && !widget.hub.isSendingPlayground,
-                          onSubmitted: (_) => _send(),
-                          decoration: InputDecoration(
-                            hintText: model == null
-                                ? 'Select a model above first…'
-                                : 'Prompt ${model.name} directly…',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: Gap.sm),
-                      AnticButton(
-                        key: const ValueKey('playground-send'),
-                        label: 'Send',
-                        busy: widget.hub.isSendingPlayground,
-                        onPressed: model == null ? null : _send,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. PROVIDER CONNECTIONS TAB
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _ProvidersTab extends StatefulWidget {
-  const _ProvidersTab({
-    required this.workspace,
-    required this.hub,
-    required this.controller,
-    this.embedded = false,
-  });
-
-  final Workspace workspace;
-  final ModelHubState hub;
-  final ModelHubController controller;
-  final bool embedded;
-
-  @override
-  State<_ProvidersTab> createState() => _ProvidersTabState();
-}
-
-class _ProvidersTabState extends State<_ProvidersTab> {
-  ProviderKind _kind = ProviderKind.openai;
-  final _nameCtrl = TextEditingController();
-  final _endpointCtrl = TextEditingController(
-    text: ProviderKind.openai.defaultEndpoint,
-  );
-  final _apiKeyCtrl = TextEditingController();
-  final _manualModelCtrl = TextEditingController();
-  final Map<String, List<String>> _discoveredByProvider = {};
-  String? _verifyingId;
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _endpointCtrl.dispose();
-    _apiKeyCtrl.dispose();
-    _manualModelCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!widget.embedded) ...[
-          const Text(
-            'Connect Cloud Provider',
-            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 4),
-        ],
-        Text(
-          'Select a third-party API provider or any OpenAI-compatible endpoint. Credentials stay scoped to this workspace.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: Gap.md),
-        Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final k in const [
-                          ProviderKind.openai,
-                          ProviderKind.anthropic,
-                          ProviderKind.googleGemini,
-                          ProviderKind.openRouter,
-                          ProviderKind.openaiCompatible,
-                          ProviderKind.customEndpoint,
-                        ])
-                          InkWell(
-                            onTap: () => setState(() {
-                              _kind = k;
-                              _endpointCtrl.text = k.defaultEndpoint;
-                            }),
-                            borderRadius: BorderRadius.circular(10),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(10),
-                                color: _kind == k
-                                    ? AnticColors.emerald.withValues(alpha: 0.14)
-                                    : AnticColors.surfaceInput,
-                                border: Border.all(
-                                  color: _kind == k
-                                      ? AnticColors.emeraldLine
-                                      : AnticColors.hairline,
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  ProviderLogo(kind: k, size: 16),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    k.label,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: _kind == k
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
-                                      color: _kind == k
-                                          ? AnticColors.textPrimary
-                                          : AnticColors.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: Gap.sm),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _nameCtrl,
-                            decoration: InputDecoration(
-                              labelText: 'Connection label',
-                              hintText: _kind.label,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: Gap.sm),
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            controller: _endpointCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Endpoint URL',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: Gap.sm),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _apiKeyCtrl,
-                            obscureText: true,
-                            decoration: InputDecoration(
-                              labelText: _kind.requiresApiKey
-                                  ? 'API Key (required)'
-                                  : 'API Key (optional)',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: Gap.sm),
-                        AnticButton(
-                          key: const ValueKey('provider-save-btn'),
-                          label: 'Save Connection',
-                          onPressed: () async {
-                            await widget.controller.saveProvider(
-                              kind: _kind,
-                              name: _nameCtrl.text,
-                              endpointUrl: _endpointCtrl.text,
-                              apiKey: _apiKeyCtrl.text,
-                            );
-                            _nameCtrl.clear();
-                            _apiKeyCtrl.clear();
-                          },
-                        ),
-                      ],
-                    ),
-        if (widget.hub.providers.isNotEmpty) ...[
-          const SizedBox(height: Gap.lg),
-          const Divider(height: 1),
-          const SizedBox(height: Gap.md),
-          const Text(
-            'Configured Providers',
-            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: Gap.sm),
-          for (final p in widget.hub.providers)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: Gap.md),
-                          padding: const EdgeInsets.all(Gap.md),
-                          decoration: BoxDecoration(
-                            color: AnticColors.surfaceInput,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: AnticColors.hairline),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                children: [
-                                  ProviderLogo(
-                                    kind: p.kind,
-                                    size: 20,
-                                    color: p.isConnected
-                                        ? AnticColors.emerald
-                                        : AnticColors.textSecondary,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          '${p.name} · ${p.kind.label}',
-                                          style: const TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        Text(
-                                          p.endpointUrl,
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.bodySmall,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  AnticButton(
-                                    label: 'Verify',
-                                    variant: AnticButtonVariant.outline,
-                                    busy: _verifyingId == p.id,
-                                    onPressed: () async {
-                                      setState(() => _verifyingId = p.id);
-                                      final res = await widget.controller
-                                          .verifyProvider(p);
-                                      if (!mounted) return;
-                                      setState(() {
-                                        _verifyingId = null;
-                                        if (res.discoveredModels.isNotEmpty) {
-                                          _discoveredByProvider[p.id] =
-                                              res.discoveredModels;
-                                        }
-                                      });
-                                    },
-                                  ),
-                                  const SizedBox(width: 6),
-                                  IconButton(
-                                    icon: Icon(
-                                      Icons.delete_outline_rounded,
-                                      size: 17,
-                                      color: AnticColors.danger,
-                                    ),
-                                    onPressed: () =>
-                                        widget.controller.deleteProvider(p.id),
-                                  ),
-                                ],
-                              ),
-                              if (p.lastError != null) ...[
-                                const SizedBox(height: 6),
-                                InlineMessage.error(p.lastError!),
-                              ],
-                              const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _manualModelCtrl,
-                                      decoration: InputDecoration(
-                                        labelText:
-                                            'Register model ID for ${p.name}',
-                                        hintText: p.kind.isHostedApi
-                                            ? 'gpt-4.1 / claude-3.7-sonnet / gemini-2.5-pro'
-                                            : 'llama3.2:3b',
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: Gap.sm),
-                                  AnticButton(
-                                    label: 'Register',
-                                    variant: AnticButtonVariant.outline,
-                                    onPressed: () async {
-                                      if (_manualModelCtrl.text.trim().isEmpty) {
-                                        return;
-                                      }
-                                      await widget.controller
-                                          .registerRemoteModel(
-                                            provider: p,
-                                            modelIdentifier:
-                                                _manualModelCtrl.text,
-                                          );
-                                      _manualModelCtrl.clear();
-                                    },
-                                  ),
-                                ],
-                              ),
-                              if ((_discoveredByProvider[p.id] ?? const [])
-                                  .isNotEmpty) ...[
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final m in _discoveredByProvider[p.id]!
-                                        .take(12))
-                                      ActionChip(
-                                        avatar: const Icon(
-                                          Icons.add_rounded,
-                                          size: 14,
-                                        ),
-                                        label: Text(
-                                          m,
-                                          style: const TextStyle(fontSize: 11.5),
-                                        ),
-                                        onPressed: () => widget.controller
-                                            .registerRemoteModel(
-                                              provider: p,
-                                              modelIdentifier: m,
-                                            ),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-        ],
-      ],
-    );
-    if (widget.embedded) return content;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(76, Gap.lg, Gap.xxl, Gap.xxl),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
-          child: AnticPanel(child: content),
         ),
       ),
     );

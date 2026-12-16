@@ -295,6 +295,10 @@ class DriftAgentRepository implements AgentRepository {
               name: r.name,
               description: r.description,
               enabled: r.enabled,
+              instructions: r.instructions,
+              version: r.version,
+              source: r.source,
+              filesJson: r.filesJson,
             ),
           )
           .toList(growable: false),
@@ -307,6 +311,10 @@ class DriftAgentRepository implements AgentRepository {
               description: r.description,
               enabled: r.enabled,
               permissionLevel: r.permissionLevel,
+              inputSchemaJson: r.inputSchemaJson,
+              source: r.source,
+              configJson: r.configJson,
+              lastResult: r.lastResult,
             ),
           )
           .toList(growable: false),
@@ -319,6 +327,19 @@ class DriftAgentRepository implements AgentRepository {
               endpoint: r.endpoint,
               status: r.status,
               toolsSummary: r.toolsSummary,
+              description: r.description,
+              transport: r.transport,
+              argsJson: r.argsJson,
+              envJson: r.envJson,
+              authHeader: r.authHeader,
+              enabled: r.enabled,
+              discoveredToolsJson: r.discoveredToolsJson,
+              discoveredResourcesJson: r.discoveredResourcesJson,
+              discoveredPromptsJson: r.discoveredPromptsJson,
+              lastError: r.lastError,
+              lastCheckedAt: r.lastCheckedAt == null
+                  ? null
+                  : DateTime.fromMillisecondsSinceEpoch(r.lastCheckedAt!),
             ),
           )
           .toList(growable: false),
@@ -331,6 +352,9 @@ class DriftAgentRepository implements AgentRepository {
               sourceType: r.sourceType,
               sizeLabel: r.sizeLabel,
               indexed: r.indexed,
+              filePath: r.filePath,
+              contentExcerpt: r.contentExcerpt,
+              indexError: r.indexError,
             ),
           )
           .toList(growable: false),
@@ -498,6 +522,10 @@ class DriftAgentRepository implements AgentRepository {
           name: s.name,
           description: s.description,
           enabled: Value(s.enabled),
+          instructions: Value(s.instructions),
+          version: Value(s.version),
+          source: Value(s.source),
+          filesJson: Value(s.filesJson),
         ),
       );
 
@@ -516,6 +544,10 @@ class DriftAgentRepository implements AgentRepository {
           description: t.description,
           enabled: Value(t.enabled),
           permissionLevel: Value(t.permissionLevel),
+          inputSchemaJson: Value(t.inputSchemaJson),
+          source: Value(t.source),
+          configJson: Value(t.configJson),
+          lastResult: Value(t.lastResult),
         ),
       );
 
@@ -534,6 +566,17 @@ class DriftAgentRepository implements AgentRepository {
           endpoint: s.endpoint,
           status: Value(s.status),
           toolsSummary: Value(s.toolsSummary),
+          description: Value(s.description),
+          transport: Value(s.transport),
+          argsJson: Value(s.argsJson),
+          envJson: Value(s.envJson),
+          authHeader: Value(s.authHeader),
+          enabled: Value(s.enabled),
+          discoveredToolsJson: Value(s.discoveredToolsJson),
+          discoveredResourcesJson: Value(s.discoveredResourcesJson),
+          discoveredPromptsJson: Value(s.discoveredPromptsJson),
+          lastError: Value(s.lastError),
+          lastCheckedAt: Value(s.lastCheckedAt?.millisecondsSinceEpoch),
         ),
       );
 
@@ -553,6 +596,9 @@ class DriftAgentRepository implements AgentRepository {
           sourceType: f.sourceType,
           sizeLabel: f.sizeLabel,
           indexed: Value(f.indexed),
+          filePath: Value(f.filePath),
+          contentExcerpt: Value(f.contentExcerpt),
+          indexError: Value(f.indexError),
         ),
       );
 

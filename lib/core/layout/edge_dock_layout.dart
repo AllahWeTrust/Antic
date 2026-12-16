@@ -24,28 +24,43 @@ abstract final class EdgeDockResolver {
     ),
   ];
 
-  /// Computes the docked rect of [FloatingStudioSidebar] before collision shifting.
+  /// Computes the docked rect of [FloatingStudioSidebar] at [edgeOffset]
+  /// (`0.0..1.0` along the chosen [side]) before collision shifting.
   static Rect sidebarRect({
     required SidebarDockSide side,
     required Size bounds,
     required double barW,
     required double barH,
+    double edgeOffset = 0.0,
     double margin = 12,
     List<Rect> occupied = const [],
   }) {
     final maxLeft = math.max(margin, bounds.width - barW - margin);
     final maxTop = math.max(margin, bounds.height - barH - margin);
+    final t = edgeOffset.clamp(0.0, 1.0);
+    final availX = math.max(0.0, maxLeft - margin);
+    final availY = math.max(0.0, maxTop - margin);
     final desired = switch (side) {
-      SidebarDockSide.left => Rect.fromLTWH(margin, margin, barW, barH),
-      SidebarDockSide.right => Rect.fromLTWH(maxLeft, margin, barW, barH),
+      SidebarDockSide.left => Rect.fromLTWH(
+        margin,
+        margin + availY * t,
+        barW,
+        barH,
+      ),
+      SidebarDockSide.right => Rect.fromLTWH(
+        maxLeft,
+        margin + availY * t,
+        barW,
+        barH,
+      ),
       SidebarDockSide.top => Rect.fromLTWH(
-        ((bounds.width - barW) / 2).clamp(margin, maxLeft),
+        margin + availX * t,
         margin,
         barW,
         barH,
       ),
       SidebarDockSide.bottom => Rect.fromLTWH(
-        ((bounds.width - barW) / 2).clamp(margin, maxLeft),
+        margin + availX * t,
         maxTop,
         barW,
         barH,

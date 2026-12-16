@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
@@ -10,18 +12,23 @@ import '../../../application/agent/studio_controller.dart';
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
+import '../../../application/speech/workspace_speech_controller.dart';
 import '../../../core/layout/edge_dock_layout.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/agent_icons.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_repository.dart';
 import '../../../domain/agent/agent_types.dart';
 import '../../../domain/model/interaction_contract.dart';
 import '../../../domain/model/model_entities.dart';
+import '../../../infrastructure/platform/clipboard_image_service.dart';
+import 'agent_capability_sections.dart';
 import 'agent_config_sections.dart';
 import 'icon_picker_dialog.dart';
+import 'live_voice_bar.dart';
 import 'request_inspector_dialog.dart';
 
 /// Unified, IDE-inspector-grade Agent Panel combining:
@@ -1115,6 +1122,29 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   String? _activeConvId;
   List<AgentMessage> _messages = const [];
   final _draftCtrl = TextEditingController();
+  late final FocusNode _draftFocusNode = FocusNode(
+    onKeyEvent: (node, event) {
+      if (event is KeyDownEvent) {
+        if ((event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+            !HardwareKeyboard.instance.isShiftPressed) {
+          if (_showDelegateBar) {
+            _sendDelegation();
+          } else {
+            _sendMessage();
+          }
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.keyV &&
+            (HardwareKeyboard.instance.isControlPressed ||
+                HardwareKeyboard.instance.isMetaPressed)) {
+          _tryAttachClipboardImage();
+          return KeyEventResult.ignored;
+        }
+      }
+      return KeyEventResult.ignored;
+    },
+  );
   final _searchCtrl = TextEditingController();
   int _retentionLimit = 0; // 0 = Unlimited, 50, 200
   String? _delegateTargetId;
@@ -1154,6 +1184,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
 
   @override
   void dispose() {
+    _draftFocusNode.dispose();
     _draftCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -1187,13 +1218,59 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     });
   }
 
+  static String _deriveAgentChatTitle(String text) {
+    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return 'New Chat';
+    return clean.length > 36 ? '${clean.substring(0, 36)}…' : clean;
+  }
+
+  Future<void> _renameAgentConversationDialog(AgentConversation conv) async {
+    final ctrl = TextEditingController(text: conv.title);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnticColors.obsidian,
+        title: const Text('Rename Chat', style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+          decoration: const InputDecoration(labelText: 'Chat title'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          AnticButton(
+            label: 'Save',
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result != null && result.trim().isNotEmpty) {
+      await _repo.saveConversation(
+        AgentConversation(
+          id: conv.id,
+          agentId: conv.agentId,
+          title: result.trim(),
+          channel: conv.channel,
+          updatedAt: DateTime.now(),
+        ),
+      );
+      ref.invalidate(agentResourcesProvider(widget.agent.id));
+    }
+  }
+
   Future<void> _newConversation() async {
     final id = _uuid.v4();
     await _repo.saveConversation(
       AgentConversation(
         id: id,
         agentId: widget.agent.id,
-        title: 'Chat ${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}',
+        title: 'New Chat',
         channel: ConversationChannel.human,
         updatedAt: DateTime.now(),
       ),
@@ -1212,12 +1289,31 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         AgentConversation(
           id: convId,
           agentId: widget.agent.id,
-          title: text.length > 32 ? '${text.substring(0, 32)}…' : text,
+          title: _deriveAgentChatTitle(text),
           channel: ConversationChannel.human,
           updatedAt: DateTime.now(),
         ),
       );
       _activeConvId = convId;
+    } else if (_messages.isEmpty) {
+      // Auto-title the conversation from its very first message.
+      final res = await _repo.loadResources(widget.agent.id);
+      final existing = res.conversations
+          .where((c) => c.id == convId)
+          .firstOrNull;
+      if (existing != null &&
+          (existing.title.trim().toLowerCase() == 'new chat' ||
+              existing.title.startsWith('Chat '))) {
+        await _repo.saveConversation(
+          AgentConversation(
+            id: existing.id,
+            agentId: existing.agentId,
+            title: _deriveAgentChatTitle(text),
+            channel: existing.channel,
+            updatedAt: DateTime.now(),
+          ),
+        );
+      }
     }
     await _repo.addMessage(
       AgentMessage(
@@ -1302,14 +1398,37 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           )
           .toList(growable: false);
 
+      final fallbackModel = (res.brain.fallbackModelId != null
+              ? hub.models
+                  .where((m) => m.id == res.brain.fallbackModelId)
+                  .firstOrNull
+              : null) ??
+          (res.brain.fallbackModel.isNotEmpty
+              ? hub.models
+                  .where(
+                    (m) =>
+                        m.modelIdentifier == res.brain.fallbackModel ||
+                        m.name == res.brain.fallbackModel,
+                  )
+                  .firstOrNull
+              : null);
+      final fallbackProvider = fallbackModel?.providerConnectionId == null
+          ? null
+          : hub.providers
+              .where((p) => p.id == fallbackModel!.providerConnectionId)
+              .firstOrNull;
+
       final execLayer = AgentExecutionLayer(
         gateway: ref.read(modelProviderGatewayProvider),
         toolExecutor: BuiltinAgentToolExecutor(_repo),
+        repo: _repo,
       );
       final turn = await execLayer.runTurn(
         agent: widget.agent,
         model: matchedModel,
         provider: provider,
+        fallbackModel: fallbackModel,
+        fallbackProvider: fallbackProvider,
         resources: res,
         initialMessages: interactionMessages,
         reasoning: reasoningCfg,
@@ -1381,6 +1500,33 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         setState(() => _isSending = false);
       }
     }
+  }
+
+  Future<void> _tryAttachClipboardImage() async {
+    final path = await ClipboardImageService.readImageToTempFile();
+    if (path == null || !mounted) return;
+    final name = path.split(RegExp(r'[/\\]')).last;
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : 'png';
+    final bytes = await File(path).length();
+    final sizeLabel = bytes >= 1024 * 1024
+        ? '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+        : '${(bytes / 1024).toStringAsFixed(1)} KB';
+    await _repo.saveKnowledgeFile(
+      AgentKnowledgeFile(
+        id: _uuid.v4(),
+        agentId: widget.agent.id,
+        name: name,
+        sourceType: ext,
+        sizeLabel: sizeLabel,
+        indexed: false,
+      ),
+    );
+    if (!mounted) return;
+    ref.invalidate(agentResourcesProvider(widget.agent.id));
+    final prefix = _draftCtrl.text.trim();
+    _draftCtrl.text = prefix.isEmpty
+        ? '[Attached: $name] '
+        : '$prefix [Attached: $name]';
   }
 
   Future<void> _attachReference() async {
@@ -1722,31 +1868,49 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                           color: active
                               ? AnticColors.emerald.withValues(alpha: 0.14)
                               : Colors.transparent,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          child: Row(
                             children: [
-                              Text(
-                                c.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: active
-                                      ? AnticColors.textPrimary
-                                      : AnticColors.textSecondary,
-                                  fontWeight: active
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      c.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: active
+                                            ? AnticColors.textPrimary
+                                            : AnticColors.textSecondary,
+                                        fontWeight: active
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      isAgent ? 'Agent' : profileName,
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        color: isAgent
+                                            ? AnticColors.heritageGold
+                                            : AnticColors.softEmerald,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                isAgent ? 'Agent' : profileName,
-                                style: TextStyle(
-                                  fontSize: 9.5,
-                                  color: isAgent
-                                      ? AnticColors.heritageGold
-                                      : AnticColors.softEmerald,
+                              InkWell(
+                                onTap: () => _renameAgentConversationDialog(c),
+                                borderRadius: BorderRadius.circular(4),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: Icon(
+                                    Icons.edit_outlined,
+                                    size: 13,
+                                    color: AnticColors.textMuted,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1779,7 +1943,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     return LayoutBuilder(
       builder: (context, paneBox) {
         final maxHumanWidth = (paneBox.maxWidth - Gap.md * 2) * 0.77;
-        return ListView.builder(
+        return SelectionArea(
+          child: ListView.builder(
           padding: const EdgeInsets.all(Gap.md),
           scrollCacheExtent: const ScrollCacheExtent.pixels(220),
           itemCount: _messages.length + (showThinking ? 1 : 0),
@@ -1861,30 +2026,27 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               );
             }
 
-            // AI / Delegated / Error response: full width, left-aligned, no name header.
+            // AI response: borderless full-width; Error/Delegator keep subtle tinted box.
             return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.only(bottom: 14),
               child: Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  color: isError
-                      ? AnticColors.danger.withValues(alpha: 0.10)
-                      : isDelegator
-                      ? AnticColors.heritageGold.withValues(alpha: 0.10)
-                      : AnticColors.surfaceRaised,
-                  border: Border.all(
-                    color: isError
-                        ? AnticColors.danger.withValues(alpha: 0.50)
-                        : isDelegator
-                        ? AnticColors.heritageGold.withValues(alpha: 0.45)
-                        : AnticColors.hairline,
-                  ),
-                ),
+                padding: isError || isDelegator
+                    ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
+                    : const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                decoration: isError || isDelegator
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        color: isError
+                            ? AnticColors.danger.withValues(alpha: 0.10)
+                            : AnticColors.heritageGold.withValues(alpha: 0.10),
+                        border: Border.all(
+                          color: isError
+                              ? AnticColors.danger.withValues(alpha: 0.50)
+                              : AnticColors.heritageGold.withValues(alpha: 0.45),
+                        ),
+                      )
+                    : null,
                 child: isError
                     ? Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1910,17 +2072,121 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                           ),
                         ],
                       )
-                    : Text(
-                        m.content,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AnticColors.textPrimary,
-                          height: 1.45,
-                        ),
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            m.content,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AnticColors.textPrimary,
+                              height: 1.45,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Builder(
+                            builder: (context) {
+                              final sp = ref.watch(
+                                workspaceSpeechControllerProvider(
+                                  widget.workspaceId,
+                                ),
+                              );
+                              final spCtrl = ref.read(
+                                workspaceSpeechControllerProvider(
+                                  widget.workspaceId,
+                                ).notifier,
+                              );
+                              final isThis =
+                                  sp.activeSpeakingMessageId == m.id;
+                              final agentRes = ref
+                                  .watch(agentResourcesProvider(widget.agent.id))
+                                  .asData
+                                  ?.value;
+                              final modelLabel =
+                                  (agentRes?.brain.modelName ?? '').trim();
+                              return SelectionContainer.disabled(
+                                child: Row(
+                                  children: [
+                                    if (modelLabel.isNotEmpty) ...[
+                                      Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 11.5,
+                                        color: AnticColors.emerald,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        modelLabel,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: AnticColors.emerald,
+                                        ),
+                                      ),
+                                    ],
+                                    const Spacer(),
+                                    Tooltip(
+                                      message: 'Copy message',
+                                      child: InkWell(
+                                        onTap: () => Clipboard.setData(
+                                          ClipboardData(text: m.content),
+                                        ),
+                                        borderRadius: BorderRadius.circular(5),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(3),
+                                          child: Icon(
+                                            Icons.copy_rounded,
+                                            size: 13.5,
+                                            color: AnticColors.textMuted,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    if (isThis && sp.isSpeaking)
+                                    InkWell(
+                                      onTap: spCtrl.stopSpeaking,
+                                      borderRadius: BorderRadius.circular(5),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(3),
+                                        child: Icon(
+                                          Icons.stop_rounded,
+                                          size: 14,
+                                          color: AnticColors.danger,
+                                        ),
+                                      ),
+                                    )
+                                  else
+                                    Tooltip(
+                                      message:
+                                          'Read aloud (${sp.defaultTtsConnection?.name ?? 'TTS'})',
+                                      child: InkWell(
+                                        onTap: () => spCtrl.speakMessage(
+                                          messageId: m.id,
+                                          text: m.content,
+                                          agentId: widget.agent.id,
+                                        ),
+                                        borderRadius: BorderRadius.circular(5),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(3),
+                                          child: Icon(
+                                            Icons.volume_up_outlined,
+                                            size: 14,
+                                            color: AnticColors.textMuted,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ],
                       ),
               ),
             );
           },
+        ),
         );
       },
     );
@@ -2027,6 +2293,39 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   }
 
   Widget _buildComposer(AgentResourcesBundle res) {
+    final sp = ref.watch(workspaceSpeechControllerProvider(widget.workspaceId));
+    final spCtrl = ref.read(
+      workspaceSpeechControllerProvider(widget.workspaceId).notifier,
+    );
+    if (sp.isRecording) {
+      return Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: AnticColors.surfaceRaised,
+          border: Border(top: BorderSide(color: AnticColors.hairline)),
+        ),
+        child: LiveVoiceBar(
+          liveTranscript: sp.liveTranscript,
+          audioLevels: sp.audioLevels,
+          onCancel: spCtrl.cancelRecording,
+          onStop: () async {
+            final text = await spCtrl.stopAndTranscribe();
+            if (text != null && text.isNotEmpty && mounted) {
+              final cur = _draftCtrl.text.trim();
+              _draftCtrl.text = cur.isEmpty ? text : '$cur $text';
+            }
+          },
+          onSend: () async {
+            final text = await spCtrl.stopAndTranscribe();
+            if (text != null && text.isNotEmpty && mounted) {
+              final cur = _draftCtrl.text.trim();
+              _draftCtrl.text = cur.isEmpty ? text : '$cur $text';
+              await _sendMessage();
+            }
+          },
+        ),
+      );
+    }
     final reasoningOpts = _reasoningOptionsForModel(res.brain.modelName);
     final activeReasoning = reasoningOpts.contains(res.brain.reasoningMode)
         ? res.brain.reasoningMode
@@ -2053,6 +2352,60 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                 ),
               ),
             ),
+          ),
+          Builder(
+            builder: (context) {
+              final sp = ref.watch(
+                workspaceSpeechControllerProvider(widget.workspaceId),
+              );
+              final spCtrl = ref.read(
+                workspaceSpeechControllerProvider(widget.workspaceId).notifier,
+              );
+              return Tooltip(
+                message: sp.isRecording
+                    ? 'Stop recording & transcribe'
+                    : 'Voice input (Push-to-talk STT)',
+                child: InkWell(
+                  key: const ValueKey('agent-chat-mic'),
+                  onTap: sp.isTranscribing
+                      ? null
+                      : () async {
+                          if (sp.isRecording) {
+                            final text = await spCtrl.stopAndTranscribe();
+                            if (text != null && text.isNotEmpty && mounted) {
+                              final cur = _draftCtrl.text.trim();
+                              _draftCtrl.text =
+                                  cur.isEmpty ? text : '$cur $text';
+                            }
+                          } else {
+                            await spCtrl.startRecording();
+                          }
+                        },
+                  borderRadius: BorderRadius.circular(7),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: sp.isTranscribing
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: AnticColors.emerald,
+                            ),
+                          )
+                        : Icon(
+                            sp.isRecording
+                                ? Icons.stop_circle_rounded
+                                : Icons.mic_none_rounded,
+                            size: 16,
+                            color: sp.isRecording
+                                ? AnticColors.danger
+                                : AnticColors.textSecondary,
+                          ),
+                  ),
+                ),
+              );
+            },
           ),
           if (reasoningOpts.isNotEmpty && activeReasoning != null) ...[
             const SizedBox(width: 2),
@@ -2137,6 +2490,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             child: TextField(
               key: const ValueKey('panel-chat-input'),
               controller: _draftCtrl,
+              focusNode: _draftFocusNode,
+              minLines: 1,
+              maxLines: 4,
               style: const TextStyle(fontSize: 12.5),
               onSubmitted: (_) =>
                   _showDelegateBar ? _sendDelegation() : _sendMessage(),
@@ -2316,82 +2672,192 @@ class _AgentPanelConfigureTabState
   Widget build(BuildContext context) {
     final resAsync = ref.watch(agentResourcesProvider(widget.agent.id));
 
-    return Column(
-      children: [
-        // Compact wrapping internal section navigation strip
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          child: SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final s in _CfgSection.values)
-                  InkWell(
-                    key: ValueKey('cfg-tab-${s.name}'),
-                    onTap: () => setState(() => _section = s),
-                    borderRadius: BorderRadius.circular(AnticRadii.pill),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(AnticRadii.pill),
-                        color: s == _section
-                            ? AnticColors.emerald.withValues(alpha: 0.14)
-                            : Colors.transparent,
-                        border: Border.all(
-                          color: s == _section
-                              ? AnticColors.emeraldLine
-                              : AnticColors.hairline,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            s.icon,
-                            size: 12.5,
-                            color: s == _section
-                                ? AnticColors.emerald
-                                : AnticColors.textSecondary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            s.label,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: s == _section
-                                  ? FontWeight.w600
-                                  : FontWeight.w400,
-                              color: s == _section
-                                  ? AnticColors.textPrimary
-                                  : AnticColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: resAsync.when(
-            loading: () =>
-                const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-            error: (e, _) => Center(child: InlineMessage.error('$e')),
-            data: (res) => SingleChildScrollView(
+    return resAsync.when(
+      loading: () =>
+          const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      error: (e, _) => Center(child: InlineMessage.error('$e')),
+      data: (res) {
+        String? badgeFor(_CfgSection s) => switch (s) {
+          _CfgSection.memory =>
+            res.memories.isEmpty ? null : '${res.memories.length}',
+          _CfgSection.skills =>
+            res.skills.isEmpty ? null : '${res.skills.where((x) => x.enabled).length}',
+          _CfgSection.tools =>
+            res.tools.isEmpty ? null : '${res.tools.where((x) => x.enabled).length}',
+          _CfgSection.mcp =>
+            res.mcpServers.isEmpty ? null : '${res.mcpServers.length}',
+          _CfgSection.knowledge =>
+            res.knowledgeFiles.isEmpty ? null : '${res.knowledgeFiles.length}',
+          _CfgSection.activity =>
+            res.executionLogs.isEmpty ? null : '${res.executionLogs.length}',
+          _ => null,
+        };
+
+        const groups = [
+          ('IDENTITY', [_CfgSection.overview, _CfgSection.soul]),
+          ('INTELLIGENCE', [
+            _CfgSection.brain,
+            _CfgSection.memory,
+            _CfgSection.models,
+          ]),
+          ('CAPABILITIES', [
+            _CfgSection.skills,
+            _CfgSection.tools,
+            _CfgSection.mcp,
+            _CfgSection.knowledge,
+          ]),
+          ('GOVERNANCE', [_CfgSection.permissions, _CfgSection.activity]),
+        ];
+
+        return LayoutBuilder(
+          builder: (context, box) {
+            final compact = box.maxWidth < 500;
+            final content = SingleChildScrollView(
               padding: const EdgeInsets.all(Gap.md),
               child: _buildSectionBody(res),
-            ),
-          ),
-        ),
-      ],
+            );
+
+            if (compact) {
+              return Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    child: DropdownButtonFormField<_CfgSection>(
+                      isExpanded: true,
+                      initialValue: _section,
+                      dropdownColor: AnticColors.obsidian,
+                      decoration: const InputDecoration(
+                        labelText: 'Agent Section',
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                      ),
+                      items: [
+                        for (final s in _CfgSection.values)
+                          DropdownMenuItem(
+                            value: s,
+                            child: Row(
+                              children: [
+                                Icon(s.icon, size: 14),
+                                const SizedBox(width: 8),
+                                Text(s.label),
+                              ],
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _section = v);
+                      },
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(child: content),
+                ],
+              );
+            }
+
+            return Row(
+              children: [
+                Container(
+                  width: 158,
+                  color: AnticColors.surfaceInput,
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 6,
+                    ),
+                    children: [
+                      for (final (groupLabel, items) in groups) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+                          child: Text(
+                            groupLabel,
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                        ),
+                        for (final s in items)
+                          InkWell(
+                            key: ValueKey('cfg-tab-${s.name}'),
+                            onTap: () => setState(() => _section = s),
+                            borderRadius: BorderRadius.circular(7),
+                            child: Container(
+                              margin: const EdgeInsets.only(bottom: 1),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                color: s == _section
+                                    ? AnticColors.emerald.withValues(
+                                        alpha: 0.14,
+                                      )
+                                    : Colors.transparent,
+                                border: Border.all(
+                                  color: s == _section
+                                      ? AnticColors.emeraldLine
+                                      : Colors.transparent,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    s.icon,
+                                    size: 14,
+                                    color: s == _section
+                                        ? AnticColors.emerald
+                                        : AnticColors.textSecondary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      s.label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: s == _section
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                        color: s == _section
+                                            ? AnticColors.textPrimary
+                                            : AnticColors.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (badgeFor(s) != null)
+                                    Text(
+                                      badgeFor(s)!,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: s == _section
+                                            ? AnticColors.emerald
+                                            : AnticColors.textMuted,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 4),
+                      ],
+                    ],
+                  ),
+                ),
+                const VerticalDivider(width: 1),
+                Expanded(child: content),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
@@ -2424,6 +2890,12 @@ class _AgentPanelConfigureTabState
           _reload();
         },
         onDeleteItem: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Delete Memory?',
+            message: 'Permanently delete this memory record from the agent?',
+          );
+          if (!ok) return;
           await _repo.deleteMemory(id);
           _reload();
         },
@@ -2439,7 +2911,10 @@ class _AgentPanelConfigureTabState
       ),
       _CfgSection.models => () {
         final hub = ref.watch(modelHubControllerProvider(widget.workspaceId));
-        return AgentModelsSection(
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AgentModelsSection(
           key: ValueKey('models-${widget.agent.id}'),
           brain: res.brain,
           registeredModels: hub.models,
@@ -2523,161 +2998,88 @@ class _AgentPanelConfigureTabState
             }
           },
           onOpenModelsHub: widget.onOpenModelsHub,
+        ),
+            const SizedBox(height: Gap.md),
+            _buildAgentVoiceOverrideCard(),
+          ],
         );
       }(),
-      _CfgSection.skills => _CfgToggleList<AgentSkill>(
-        title: 'Skills',
-        emptyText: 'No skills installed.',
-        items: res.skills,
-        nameOf: (s) => s.name,
-        enabledOf: (s) => s.enabled,
-        onToggle: (s, v) async {
-          await _repo.saveSkill(
-            AgentSkill(
-              id: s.id,
-              agentId: s.agentId,
-              name: s.name,
-              description: s.description,
-              enabled: v,
-            ),
-          );
+      _CfgSection.skills => AgentSkillsSection(
+        key: ValueKey('skills-${widget.agent.id}'),
+        agentId: widget.agent.id,
+        skills: res.skills,
+        onSave: (s) async {
+          await _repo.saveSkill(s);
           _reload();
         },
-        onAdd: (name) async {
-          await _repo.saveSkill(
-            AgentSkill(
-              id: _uuid.v4(),
-              agentId: widget.agent.id,
-              name: name,
-              description: '',
-              enabled: true,
-            ),
+        onDelete: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Remove Skill?',
+            message: 'Remove this skill from "${widget.agent.name}"?',
           );
-          _reload();
-        },
-        onDelete: (s) async {
-          await _repo.deleteSkill(s.id);
+          if (!ok) return;
+          await _repo.deleteSkill(id);
           _reload();
         },
       ),
-      _CfgSection.tools => _CfgToggleList<AgentTool>(
-        title: 'Tools',
-        emptyText: 'No tools configured.',
-        items: res.tools,
-        nameOf: (t) => t.name,
-        enabledOf: (t) => t.enabled,
-        onToggle: (t, v) async {
-          await _repo.saveTool(
-            AgentTool(
-              id: t.id,
-              agentId: t.agentId,
-              name: t.name,
-              description: t.description,
-              enabled: v,
-              permissionLevel: t.permissionLevel,
-            ),
-          );
+      _CfgSection.tools => AgentToolsSection(
+        key: ValueKey('tools-${widget.agent.id}'),
+        agentId: widget.agent.id,
+        workspaceId: widget.workspaceId,
+        resources: res,
+        onSave: (t) async {
+          await _repo.saveTool(t);
           _reload();
         },
-        onAdd: (name) async {
-          await _repo.saveTool(
-            AgentTool(
-              id: _uuid.v4(),
-              agentId: widget.agent.id,
-              name: name,
-              description: '',
-              enabled: true,
-              permissionLevel: 'Standard',
-            ),
+        onDelete: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Remove Tool?',
+            message: 'Remove this tool from "${widget.agent.name}"?',
           );
-          _reload();
-        },
-        onDelete: (t) async {
-          await _repo.deleteTool(t.id);
+          if (!ok) return;
+          await _repo.deleteTool(id);
           _reload();
         },
       ),
-      _CfgSection.mcp => _CfgPairList<AgentMcpServer>(
-        title: 'MCP Servers',
-        emptyText: 'No MCP servers attached.',
-        field1Label: 'Server name',
-        field2Label: 'Endpoint',
-        items: res.mcpServers,
-        titleOf: (m) => m.name,
-        subtitleOf: (m) => '${m.endpoint} · ${m.status}',
-        onAdd: (name, endpoint) async {
-          await _repo.saveMcpServer(
-            AgentMcpServer(
-              id: _uuid.v4(),
-              agentId: widget.agent.id,
-              name: name,
-              endpoint: endpoint,
-              status: 'Not verified',
-              toolsSummary: '',
-            ),
-          );
+      _CfgSection.mcp => AgentMcpSection(
+        key: ValueKey('mcp-${widget.agent.id}'),
+        agentId: widget.agent.id,
+        servers: res.mcpServers,
+        onSave: (s) async {
+          await _repo.saveMcpServer(s);
           _reload();
         },
-        onDelete: (m) async {
-          await _repo.deleteMcpServer(m.id);
+        onDelete: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Delete MCP Server?',
+            message: 'Remove this MCP server from "${widget.agent.name}"?',
+          );
+          if (!ok) return;
+          await _repo.deleteMcpServer(id);
           _reload();
         },
       ),
-      _CfgSection.knowledge => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AnticButton(
-            label: 'Upload / Browse Files',
-            icon: Icons.upload_file_rounded,
-            variant: AnticButtonVariant.outline,
-            onPressed: () async {
-              final files = await ref
-                  .read(nativeFilePickerProvider)
-                  .pickFiles(allowMultiple: true);
-              if (files.isEmpty) return;
-              for (final f in files) {
-                await _repo.saveKnowledgeFile(
-                  AgentKnowledgeFile(
-                    id: _uuid.v4(),
-                    agentId: widget.agent.id,
-                    name: f.name,
-                    sourceType: f.extension,
-                    sizeLabel: f.formattedSize,
-                    indexed: false,
-                  ),
-                );
-              }
-              _reload();
-            },
-          ),
-          const SizedBox(height: Gap.md),
-          _CfgPairList<AgentKnowledgeFile>(
-            title: 'Knowledge & Files',
-            emptyText: 'No knowledge files attached.',
-            field1Label: 'Document name',
-            field2Label: 'Source type (e.g. Markdown)',
-            items: res.knowledgeFiles,
-            titleOf: (k) => k.name,
-            subtitleOf: (k) => '${k.sourceType} · ${k.sizeLabel}',
-            onAdd: (name, type) async {
-              await _repo.saveKnowledgeFile(
-                AgentKnowledgeFile(
-                  id: _uuid.v4(),
-                  agentId: widget.agent.id,
-                  name: name,
-                  sourceType: type.isEmpty ? 'Document' : type,
-                  sizeLabel: 'Local ref',
-                  indexed: false,
-                ),
-              );
-              _reload();
-            },
-            onDelete: (k) async {
-              await _repo.deleteKnowledgeFile(k.id);
-              _reload();
-            },
-          ),
-        ],
+      _CfgSection.knowledge => AgentKnowledgeSection(
+        key: ValueKey('knowledge-${widget.agent.id}'),
+        agentId: widget.agent.id,
+        files: res.knowledgeFiles,
+        onSave: (f) async {
+          await _repo.saveKnowledgeFile(f);
+          _reload();
+        },
+        onDelete: (id) async {
+          final ok = await confirmAnticDelete(
+            context,
+            title: 'Remove Knowledge File?',
+            message: 'Remove this knowledge reference from "${widget.agent.name}"?',
+          );
+          if (!ok) return;
+          await _repo.deleteKnowledgeFile(id);
+          _reload();
+        },
       ),
       _CfgSection.permissions => AgentPermissionsSection(
         permissions: res.permissions,
@@ -2691,6 +3093,176 @@ class _AgentPanelConfigureTabState
         allAgents: widget.allAgents,
       ),
     };
+  }
+
+  Widget _buildAgentVoiceOverrideCard() {
+    final sp = ref.watch(workspaceSpeechControllerProvider(widget.workspaceId));
+    final spCtrl = ref.read(
+      workspaceSpeechControllerProvider(widget.workspaceId).notifier,
+    );
+    final ttsConns = sp.connections
+        .where((c) => c.kind.supportsTts)
+        .toList(growable: false);
+    final ov = sp.agentOverrides[widget.agent.id];
+    final selectedConnId =
+        (ov?.ttsConnectionId != null &&
+            ttsConns.any((c) => c.id == ov!.ttsConnectionId))
+        ? ov!.ttsConnectionId
+        : null;
+    final activeConn = selectedConnId != null
+        ? ttsConns.where((c) => c.id == selectedConnId).firstOrNull
+        : sp.defaultTtsConnection;
+    final voices = activeConn == null
+        ? const <dynamic>[]
+        : (sp.discoveries[activeConn.id]?.voices ?? const []);
+
+    return Container(
+      padding: const EdgeInsets.all(Gap.md),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceInput,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.volume_up_rounded, size: 15, color: AnticColors.emerald),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Voice & Speech (Optional Agent Override)',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (sp.isSpeaking &&
+                  sp.activeSpeakingMessageId == 'agent-test-${widget.agent.id}')
+                TextButton(
+                  onPressed: spCtrl.stopSpeaking,
+                  child: const Text('Stop', style: TextStyle(fontSize: 11.5)),
+                )
+              else
+                TextButton(
+                  onPressed: activeConn == null
+                      ? null
+                      : () => spCtrl.speakMessage(
+                          messageId: 'agent-test-${widget.agent.id}',
+                          text: 'Hello, I am ${widget.agent.name}.',
+                          agentId: widget.agent.id,
+                        ),
+                  child: const Text(
+                    'Test Voice',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<String?>(
+            isExpanded: true,
+            initialValue: selectedConnId,
+            dropdownColor: AnticColors.obsidian,
+            decoration: const InputDecoration(
+              labelText: 'TTS Provider',
+              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            ),
+            items: [
+              DropdownMenuItem<String?>(
+                value: null,
+                child: Text(
+                  'Inherit Workspace Default (${sp.defaultTtsConnection?.name ?? 'None'})',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              for (final c in ttsConns)
+                DropdownMenuItem<String?>(
+                  value: c.id,
+                  child: Text(
+                    '${c.name} (${c.kind.isLocal ? 'Local' : 'Cloud'})',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+            ],
+            onChanged: (id) => spCtrl.setAgentVoiceOverride(
+              widget.agent.id,
+              AgentVoiceOverride(
+                ttsConnectionId: id,
+                voiceId: ov?.voiceId ?? '',
+                speed: ov?.speed,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (voices.isNotEmpty)
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue:
+                  (ov?.voiceId.isEmpty ?? true) ||
+                      !voices.any((v) => v.id == ov!.voiceId)
+                  ? ''
+                  : ov!.voiceId,
+              dropdownColor: AnticColors.obsidian,
+              decoration: const InputDecoration(
+                labelText: 'Voice',
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+              ),
+              items: [
+                const DropdownMenuItem<String>(
+                  value: '',
+                  child: Text(
+                    'Auto / Inherit Workspace Voice',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+                for (final v in voices)
+                  DropdownMenuItem<String>(
+                    value: v.id as String,
+                    child: Text(
+                      '${v.name}',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+              ],
+              onChanged: (v) => spCtrl.setAgentVoiceOverride(
+                widget.agent.id,
+                AgentVoiceOverride(
+                  ttsConnectionId: selectedConnId,
+                  voiceId: v ?? '',
+                  speed: ov?.speed,
+                ),
+              ),
+            )
+          else
+            TextFormField(
+              key: ValueKey('agent-voice-id-${widget.agent.id}'),
+              initialValue: ov?.voiceId ?? '',
+              style: const TextStyle(fontSize: 12),
+              decoration: const InputDecoration(
+                labelText: 'Voice ID override (blank = inherit / auto-detect)',
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+              ),
+              onChanged: (v) => spCtrl.setAgentVoiceOverride(
+                widget.agent.id,
+                AgentVoiceOverride(
+                  ttsConnectionId: selectedConnId,
+                  voiceId: v.trim(),
+                  speed: ov?.speed,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   Widget _buildOverview(AgentResourcesBundle res) {
@@ -2889,204 +3461,6 @@ class _MiniStat extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _CfgToggleList<T> extends StatefulWidget {
-  const _CfgToggleList({
-    required this.title,
-    required this.emptyText,
-    required this.items,
-    required this.nameOf,
-    required this.enabledOf,
-    required this.onToggle,
-    required this.onAdd,
-    required this.onDelete,
-  });
-
-  final String title;
-  final String emptyText;
-  final List<T> items;
-  final String Function(T) nameOf;
-  final bool Function(T) enabledOf;
-  final Future<void> Function(T, bool) onToggle;
-  final Future<void> Function(String) onAdd;
-  final Future<void> Function(T) onDelete;
-
-  @override
-  State<_CfgToggleList<T>> createState() => _CfgToggleListState<T>();
-}
-
-class _CfgToggleListState<T> extends State<_CfgToggleList<T>> {
-  final _name = TextEditingController();
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _name,
-                decoration: InputDecoration(
-                  labelText: 'Add ${widget.title.toLowerCase()}',
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            AnticButton(
-              label: 'Add',
-              onPressed: () async {
-                if (_name.text.trim().isEmpty) return;
-                await widget.onAdd(_name.text.trim());
-                _name.clear();
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        if (widget.items.isEmpty)
-          Text(
-            widget.emptyText,
-            style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
-          )
-        else
-          for (final item in widget.items)
-            Row(
-              children: [
-                Expanded(
-                  child: SwitchListTile.adaptive(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      widget.nameOf(item),
-                      style: const TextStyle(fontSize: 12.5),
-                    ),
-                    value: widget.enabledOf(item),
-                    onChanged: (v) => widget.onToggle(item, v),
-                  ),
-                ),
-                IconButton(
-                  icon: Icon(
-                    Icons.delete_outline_rounded,
-                    size: 16,
-                    color: AnticColors.danger,
-                  ),
-                  onPressed: () => widget.onDelete(item),
-                ),
-              ],
-            ),
-      ],
-    );
-  }
-}
-
-class _CfgPairList<T> extends StatefulWidget {
-  const _CfgPairList({
-    required this.title,
-    required this.emptyText,
-    required this.field1Label,
-    required this.field2Label,
-    required this.items,
-    required this.titleOf,
-    required this.subtitleOf,
-    required this.onAdd,
-    required this.onDelete,
-  });
-
-  final String title;
-  final String emptyText;
-  final String field1Label;
-  final String field2Label;
-  final List<T> items;
-  final String Function(T) titleOf;
-  final String Function(T) subtitleOf;
-  final Future<void> Function(String, String) onAdd;
-  final Future<void> Function(T) onDelete;
-
-  @override
-  State<_CfgPairList<T>> createState() => _CfgPairListState<T>();
-}
-
-class _CfgPairListState<T> extends State<_CfgPairList<T>> {
-  final _f1 = TextEditingController();
-  final _f2 = TextEditingController();
-
-  @override
-  void dispose() {
-    _f1.dispose();
-    _f2.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: _f1,
-          decoration: InputDecoration(labelText: widget.field1Label),
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _f2,
-                decoration: InputDecoration(labelText: widget.field2Label),
-              ),
-            ),
-            const SizedBox(width: 6),
-            AnticButton(
-              label: 'Add',
-              onPressed: () async {
-                if (_f1.text.trim().isEmpty) return;
-                await widget.onAdd(_f1.text.trim(), _f2.text.trim());
-                _f1.clear();
-                _f2.clear();
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        if (widget.items.isEmpty)
-          Text(
-            widget.emptyText,
-            style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
-          )
-        else
-          for (final item in widget.items)
-            ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                widget.titleOf(item),
-                style: const TextStyle(fontSize: 12.5),
-              ),
-              subtitle: Text(
-                widget.subtitleOf(item),
-                style: TextStyle(fontSize: 11, color: AnticColors.textSecondary),
-              ),
-              trailing: IconButton(
-                icon: Icon(
-                  Icons.delete_outline_rounded,
-                  size: 16,
-                  color: AnticColors.danger,
-                ),
-                onPressed: () => widget.onDelete(item),
-              ),
-            ),
-      ],
     );
   }
 }

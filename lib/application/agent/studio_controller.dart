@@ -224,6 +224,7 @@ class StudioState {
     this.thinkingAgentIds = const {},
     this.activeDelegations = const [],
     this.sidebarDock = SidebarDockSide.left,
+    this.sidebarEdgeOffset = 0.0,
     this.sidebarExpanded = false,
     this.inspectorOpen = false,
     this.activeSection = StudioSection.agentStudio,
@@ -252,6 +253,7 @@ class StudioState {
   final Set<String> thinkingAgentIds;
   final List<ActiveDelegation> activeDelegations;
   final SidebarDockSide sidebarDock;
+  final double sidebarEdgeOffset;
   final bool sidebarExpanded;
   final bool inspectorOpen;
   final StudioSection activeSection;
@@ -285,6 +287,7 @@ class StudioState {
     Set<String>? thinkingAgentIds,
     List<ActiveDelegation>? activeDelegations,
     SidebarDockSide? sidebarDock,
+    double? sidebarEdgeOffset,
     bool? sidebarExpanded,
     bool? inspectorOpen,
     StudioSection? activeSection,
@@ -312,6 +315,7 @@ class StudioState {
     thinkingAgentIds: thinkingAgentIds ?? this.thinkingAgentIds,
     activeDelegations: activeDelegations ?? this.activeDelegations,
     sidebarDock: sidebarDock ?? this.sidebarDock,
+    sidebarEdgeOffset: sidebarEdgeOffset ?? this.sidebarEdgeOffset,
     sidebarExpanded: sidebarExpanded ?? this.sidebarExpanded,
     inspectorOpen: inspectorOpen ?? this.inspectorOpen,
     activeSection: activeSection ?? this.activeSection,
@@ -415,6 +419,10 @@ class StudioController extends Notifier<StudioState> {
       final agents = await _syncHierarchyTypes(rawAgents);
       final rels = await _repo.listRelationships(workspaceId);
       final dockRaw = await _repo.readStudioPref(workspaceId, 'sidebar_dock');
+      final edgeOffsetRaw = await _repo.readStudioPref(
+        workspaceId,
+        'sidebar_edge_offset',
+      );
       final expRaw = await _repo.readStudioPref(
         workspaceId,
         'sidebar_expanded',
@@ -477,6 +485,8 @@ class StudioController extends Notifier<StudioState> {
             ? state.viewMode
             : HierarchyViewMode.fromWire(viewRaw),
         sidebarDock: SidebarDockSide.fromWire(dockRaw),
+        sidebarEdgeOffset:
+            double.tryParse(edgeOffsetRaw ?? '')?.clamp(0.0, 1.0) ?? 0.0,
         sidebarExpanded: expRaw == 'true',
         selectedAgentId: () => state.selectedAgentId ?? defaultSelected,
         isLoading: false,
@@ -699,9 +709,22 @@ class StudioController extends Notifier<StudioState> {
     state = state.copyWith(collapsedIds: next);
   }
 
-  Future<void> setSidebarDock(SidebarDockSide side) async {
-    state = state.copyWith(sidebarDock: side);
+  Future<void> setSidebarDock(
+    SidebarDockSide side, {
+    double? edgeOffset,
+  }) async {
+    final nextOffset =
+        (edgeOffset ?? state.sidebarEdgeOffset).clamp(0.0, 1.0);
+    state = state.copyWith(
+      sidebarDock: side,
+      sidebarEdgeOffset: nextOffset,
+    );
     await _repo.writeStudioPref(workspaceId, 'sidebar_dock', side.wireName);
+    await _repo.writeStudioPref(
+      workspaceId,
+      'sidebar_edge_offset',
+      nextOffset.toStringAsFixed(4),
+    );
   }
 
   Future<void> toggleSidebarExpanded() async {

@@ -8,6 +8,7 @@ import '../infrastructure/model/drift_model_repository.dart';
 import '../infrastructure/network/http_client.dart';
 import '../infrastructure/persistence/app_database.dart';
 import '../infrastructure/persistence/drift_app_prefs_store.dart';
+import '../infrastructure/speech/drift_speech_repository.dart';
 import '../infrastructure/workspace/demo_workspace_seeder.dart';
 import '../infrastructure/workspace/drift_workspace_repository.dart';
 import '../infrastructure/workspace/http_remote_workspace_gateway.dart';
@@ -22,6 +23,7 @@ Future<List<Override>> bootstrap() async {
   final repository = DriftWorkspaceRepository(db);
   final agentRepository = DriftAgentRepository(db);
   final modelRepository = DriftModelRepository(db);
+  final speechRepository = DriftSpeechRepository(db);
 
   try {
     await DemoWorkspaceSeeder(db, repository).run();
@@ -35,6 +37,7 @@ Future<List<Override>> bootstrap() async {
     workspaceRepositoryProvider.overrideWithValue(repository),
     agentRepositoryProvider.overrideWithValue(agentRepository),
     modelRepositoryProvider.overrideWithValue(modelRepository),
+    speechRepositoryProvider.overrideWithValue(speechRepository),
     localWorkspaceStorageProvider.overrideWithValue(
       createLocalWorkspaceStorage(),
     ),

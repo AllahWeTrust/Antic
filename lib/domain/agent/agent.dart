@@ -390,6 +390,10 @@ class AgentSkill {
     required this.name,
     required this.description,
     required this.enabled,
+    this.instructions = '',
+    this.version = '1.0.0',
+    this.source = 'Local',
+    this.filesJson = '[]',
   });
 
   final String id;
@@ -397,6 +401,30 @@ class AgentSkill {
   final String name;
   final String description;
   final bool enabled;
+  final String instructions;
+  final String version;
+  final String source;
+  final String filesJson;
+
+  AgentSkill copyWith({
+    String? name,
+    String? description,
+    bool? enabled,
+    String? instructions,
+    String? version,
+    String? source,
+    String? filesJson,
+  }) => AgentSkill(
+    id: id,
+    agentId: agentId,
+    name: name ?? this.name,
+    description: description ?? this.description,
+    enabled: enabled ?? this.enabled,
+    instructions: instructions ?? this.instructions,
+    version: version ?? this.version,
+    source: source ?? this.source,
+    filesJson: filesJson ?? this.filesJson,
+  );
 }
 
 class AgentTool {
@@ -407,6 +435,10 @@ class AgentTool {
     required this.description,
     required this.enabled,
     required this.permissionLevel,
+    this.inputSchemaJson = '{"type":"object","properties":{}}',
+    this.source = 'Builtin',
+    this.configJson = '{}',
+    this.lastResult,
   });
 
   final String id;
@@ -415,6 +447,32 @@ class AgentTool {
   final String description;
   final bool enabled;
   final String permissionLevel;
+  final String inputSchemaJson;
+  final String source;
+  final String configJson;
+  final String? lastResult;
+
+  AgentTool copyWith({
+    String? name,
+    String? description,
+    bool? enabled,
+    String? permissionLevel,
+    String? inputSchemaJson,
+    String? source,
+    String? configJson,
+    String? Function()? lastResult,
+  }) => AgentTool(
+    id: id,
+    agentId: agentId,
+    name: name ?? this.name,
+    description: description ?? this.description,
+    enabled: enabled ?? this.enabled,
+    permissionLevel: permissionLevel ?? this.permissionLevel,
+    inputSchemaJson: inputSchemaJson ?? this.inputSchemaJson,
+    source: source ?? this.source,
+    configJson: configJson ?? this.configJson,
+    lastResult: lastResult != null ? lastResult() : this.lastResult,
+  );
 }
 
 class AgentMcpServer {
@@ -425,6 +483,17 @@ class AgentMcpServer {
     required this.endpoint,
     required this.status,
     required this.toolsSummary,
+    this.description = '',
+    this.transport = 'streamable_http',
+    this.argsJson = '[]',
+    this.envJson = '{}',
+    this.authHeader = '',
+    this.enabled = true,
+    this.discoveredToolsJson = '[]',
+    this.discoveredResourcesJson = '[]',
+    this.discoveredPromptsJson = '[]',
+    this.lastError,
+    this.lastCheckedAt,
   });
 
   final String id;
@@ -433,6 +502,56 @@ class AgentMcpServer {
   final String endpoint;
   final String status;
   final String toolsSummary;
+  final String description;
+  final String transport; // 'streamable_http' | 'stdio'
+  final String argsJson;
+  final String envJson;
+  final String authHeader;
+  final bool enabled;
+  final String discoveredToolsJson;
+  final String discoveredResourcesJson;
+  final String discoveredPromptsJson;
+  final String? lastError;
+  final DateTime? lastCheckedAt;
+
+  AgentMcpServer copyWith({
+    String? name,
+    String? endpoint,
+    String? status,
+    String? toolsSummary,
+    String? description,
+    String? transport,
+    String? argsJson,
+    String? envJson,
+    String? authHeader,
+    bool? enabled,
+    String? discoveredToolsJson,
+    String? discoveredResourcesJson,
+    String? discoveredPromptsJson,
+    String? Function()? lastError,
+    DateTime? Function()? lastCheckedAt,
+  }) => AgentMcpServer(
+    id: id,
+    agentId: agentId,
+    name: name ?? this.name,
+    endpoint: endpoint ?? this.endpoint,
+    status: status ?? this.status,
+    toolsSummary: toolsSummary ?? this.toolsSummary,
+    description: description ?? this.description,
+    transport: transport ?? this.transport,
+    argsJson: argsJson ?? this.argsJson,
+    envJson: envJson ?? this.envJson,
+    authHeader: authHeader ?? this.authHeader,
+    enabled: enabled ?? this.enabled,
+    discoveredToolsJson: discoveredToolsJson ?? this.discoveredToolsJson,
+    discoveredResourcesJson:
+        discoveredResourcesJson ?? this.discoveredResourcesJson,
+    discoveredPromptsJson:
+        discoveredPromptsJson ?? this.discoveredPromptsJson,
+    lastError: lastError != null ? lastError() : this.lastError,
+    lastCheckedAt:
+        lastCheckedAt != null ? lastCheckedAt() : this.lastCheckedAt,
+  );
 }
 
 class AgentKnowledgeFile {
@@ -443,6 +562,9 @@ class AgentKnowledgeFile {
     required this.sourceType,
     required this.sizeLabel,
     required this.indexed,
+    this.filePath = '',
+    this.contentExcerpt = '',
+    this.indexError,
   });
 
   final String id;
@@ -451,6 +573,9 @@ class AgentKnowledgeFile {
   final String sourceType;
   final String sizeLabel;
   final bool indexed;
+  final String filePath;
+  final String contentExcerpt;
+  final String? indexError;
 }
 
 enum ExecutionType {

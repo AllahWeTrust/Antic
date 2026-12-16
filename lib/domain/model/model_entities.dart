@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../playground/playground_tools.dart';
 import 'interaction_contract.dart';
 import 'model_types.dart';
 
@@ -96,6 +97,9 @@ class WorkspaceModel {
     this.manifestJson = '[]',
     this.validationStatus = 'registered',
     this.validationNotes = '',
+    this.inferenceStatus = InferenceConfigStatus.notConfigured,
+    this.inferenceNotes = '',
+    this.capabilitiesJson = '[]',
     this.metadataVerified = false,
     this.sizeBytes,
     this.checksumSha256 = '',
@@ -121,6 +125,9 @@ class WorkspaceModel {
   final String manifestJson;
   final String validationStatus;
   final String validationNotes;
+  final InferenceConfigStatus inferenceStatus;
+  final String inferenceNotes;
+  final String capabilitiesJson;
   final bool metadataVerified;
   final int? sizeBytes;
   final String checksumSha256;
@@ -136,19 +143,24 @@ class WorkspaceModel {
     String? manifestJson,
     String? validationStatus,
     String? validationNotes,
+    InferenceConfigStatus? inferenceStatus,
+    String? inferenceNotes,
+    String? capabilitiesJson,
     bool? metadataVerified,
     int? sizeBytes,
+    String? quantization,
+    String? modelIdentifier,
     String? checksumSha256,
   }) => WorkspaceModel(
     id: id,
     workspaceId: workspaceId,
     name: name ?? this.name,
-    modelIdentifier: modelIdentifier,
+    modelIdentifier: modelIdentifier ?? this.modelIdentifier,
     variant: variant,
     category: category,
     source: source,
     format: format,
-    quantization: quantization,
+    quantization: quantization ?? this.quantization,
     providerConnectionId: providerConnectionId != null
         ? providerConnectionId()
         : this.providerConnectionId,
@@ -161,6 +173,9 @@ class WorkspaceModel {
     manifestJson: manifestJson ?? this.manifestJson,
     validationStatus: validationStatus ?? this.validationStatus,
     validationNotes: validationNotes ?? this.validationNotes,
+    inferenceStatus: inferenceStatus ?? this.inferenceStatus,
+    inferenceNotes: inferenceNotes ?? this.inferenceNotes,
+    capabilitiesJson: capabilitiesJson ?? this.capabilitiesJson,
     metadataVerified: metadataVerified ?? this.metadataVerified,
     sizeBytes: sizeBytes ?? this.sizeBytes,
     checksumSha256: checksumSha256 ?? this.checksumSha256,
@@ -201,7 +216,92 @@ class WorkspaceModel {
   };
 }
 
+enum PlaygroundAttachmentKind {
+  image('image', 'Image'),
+  document('document', 'Document'),
+  audio('audio', 'Audio');
+
+  const PlaygroundAttachmentKind(this.wireName, this.label);
+
+  final String wireName;
+  final String label;
+
+  static PlaygroundAttachmentKind fromWire(String? v) =>
+      PlaygroundAttachmentKind.values.firstWhere(
+        (e) => e.wireName == v,
+        orElse: () => PlaygroundAttachmentKind.document,
+      );
+}
+
+/// Persisted attachment reference attached to a Model Playground message.
+class PlaygroundAttachment {
+  const PlaygroundAttachment({
+    required this.id,
+    required this.name,
+    required this.path,
+    required this.mimeType,
+    required this.kind,
+    required this.sizeBytes,
+    this.extractedText = '',
+  });
+
+  final String id;
+  final String name;
+  final String path;
+  final String mimeType;
+  final PlaygroundAttachmentKind kind;
+  final int sizeBytes;
+  final String extractedText;
+
+  String get formattedSize {
+    if (sizeBytes < 1024) return '$sizeBytes B';
+    if (sizeBytes < 1024 * 1024) {
+      return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'path': path,
+    'mimeType': mimeType,
+    'kind': kind.wireName,
+    'sizeBytes': sizeBytes,
+    if (extractedText.isNotEmpty) 'extractedText': extractedText,
+  };
+
+  factory PlaygroundAttachment.fromJson(Map<String, dynamic> json) =>
+      PlaygroundAttachment(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        path: json['path']?.toString() ?? '',
+        mimeType: json['mimeType']?.toString() ?? 'application/octet-stream',
+        kind: PlaygroundAttachmentKind.fromWire(json['kind']?.toString()),
+        sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+        extractedText: json['extractedText']?.toString() ?? '',
+      );
+
+  static String encodeList(List<PlaygroundAttachment> list) =>
+      jsonEncode([for (final a in list) a.toJson()]);
+
+  static List<PlaygroundAttachment> decodeList(String raw) {
+    if (raw.trim().isEmpty || raw.trim() == '[]') return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return [
+          for (final item in decoded.whereType<Map<String, dynamic>>())
+            PlaygroundAttachment.fromJson(item),
+        ];
+      }
+    } catch (_) {}
+    return const [];
+  }
+}
+
 /// Direct human-to-model conversation owned exclusively by Model Playground.
+/// Supports switching models mid-conversation while preserving history & settings.
 /// Never duplicated into Agent Conversations.
 class ModelPlaygroundConversation {
   const ModelPlaygroundConversation({
@@ -211,6 +311,10 @@ class ModelPlaygroundConversation {
     required this.title,
     this.systemPrompt = '',
     this.temperature = 0.7,
+    this.topP = 0.95,
+    this.maxTokens = 2048,
+    this.reasoningEffort = '',
+    this.mode = PlaygroundMode.rawModel,
     required this.updatedAt,
   });
 
@@ -220,7 +324,35 @@ class ModelPlaygroundConversation {
   final String title;
   final String systemPrompt;
   final double temperature;
+  final double topP;
+  final int maxTokens;
+  final String reasoningEffort;
+  final PlaygroundMode mode;
   final DateTime updatedAt;
+
+  ModelPlaygroundConversation copyWith({
+    String? modelId,
+    String? title,
+    String? systemPrompt,
+    double? temperature,
+    double? topP,
+    int? maxTokens,
+    String? reasoningEffort,
+    PlaygroundMode? mode,
+    DateTime? updatedAt,
+  }) => ModelPlaygroundConversation(
+    id: id,
+    workspaceId: workspaceId,
+    modelId: modelId ?? this.modelId,
+    title: title ?? this.title,
+    systemPrompt: systemPrompt ?? this.systemPrompt,
+    temperature: temperature ?? this.temperature,
+    topP: topP ?? this.topP,
+    maxTokens: maxTokens ?? this.maxTokens,
+    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+    mode: mode ?? this.mode,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
 }
 
 class ModelPlaygroundMessage {
@@ -230,6 +362,9 @@ class ModelPlaygroundMessage {
     required this.role,
     required this.content,
     this.modelRef = '',
+    this.attachments = const [],
+    this.reasoningText = '',
+    this.toolEvents = const [],
     required this.createdAt,
   });
 
@@ -238,6 +373,9 @@ class ModelPlaygroundMessage {
   final String role;
   final String content;
   final String modelRef;
+  final List<PlaygroundAttachment> attachments;
+  final String reasoningText;
+  final List<PlaygroundToolExecutionRecord> toolEvents;
   final DateTime createdAt;
 }
 
