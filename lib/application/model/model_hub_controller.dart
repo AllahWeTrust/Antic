@@ -1208,6 +1208,243 @@ class ModelHubController extends Notifier<ModelHubState> {
     return ProviderKind.ollama.defaultEndpoint;
   }
 
+  Future<ProviderConnection> _ensureManagedRuntimeConnection({
+    List<ProviderConnection>? existing,
+  }) async {
+    final mgr = ref.read(managedRuntimeManagerProvider);
+    final list = existing ?? await _repo.listProviders(workspaceId);
+    final match = list
+        .where((p) => p.kind == ProviderKind.anticManagedRuntime)
+        .firstOrNull;
+    if (match != null) return match;
+
+    final created = ProviderConnection(
+      id: _uuid.v4(),
+      workspaceId: workspaceId,
+      kind: ProviderKind.anticManagedRuntime,
+      name: 'ANTIC Managed Runtime',
+      endpointUrl: mgr.state.endpointUrl,
+      isConnected: mgr.state.status == ManagedRuntimeStatus.runningHealthy,
+      lastVerifiedAt: DateTime.now(),
+    );
+    await _repo.saveProvider(created);
+    return created;
+  }
+
+  /// Acquires a multi-file Hugging Face repository (e.g. a Diffusers image
+  /// model like Z-Image-Turbo or FLUX.2 Klein) preserving its exact relative
+  /// folder layout (`model_index.json`, `transformer/*.safetensors`, `vae/*`,
+  /// `tokenizer/*`), and registers it as ONE unified model in the Workspace
+  /// Model Registry with verified modality capabilities and automatic
+  /// under-the-hood runtime association.
+  Future<WorkspaceModel?> acquireHuggingFaceRepository({
+    required Workspace workspace,
+    required String repoId,
+    required List<RemoteModelArtifact> files,
+    required String targetDirectory,
+    HfRepoMetadata? metadata,
+    String revision = 'main',
+    String? authToken,
+  }) async {
+    final cleanRepo = repoId.trim();
+    if (cleanRepo.isEmpty || files.isEmpty) return null;
+
+    final safeDirName = cleanRepo.replaceAll(RegExp(r'[^a-zA-Z0-9._\-]'), '__');
+    final repoDir = p.join(targetDirectory, safeDirName);
+    final displayName = cleanRepo.contains('/') ? cleanRepo.split('/').last : cleanRepo;
+    final totalBytes = files.fold<int>(0, (acc, f) => acc + f.sizeBytes);
+
+    final taskId = _uuid.v4();
+    final task = ModelDownloadTask(
+      id: taskId,
+      workspaceId: workspaceId,
+      source: ModelAcquisitionSource.huggingFace,
+      repoId: cleanRepo,
+      modelName: displayName,
+      variant: '${files.length} repository file(s)',
+      format: ModelFormat.safetensors,
+      quantization: metadata?.precision ?? '',
+      downloadUrl: files.first.downloadUrl,
+      targetDirectory: repoDir,
+      totalBytes: totalBytes,
+      statusDetail: 'Downloading 0/${files.length} files…',
+    );
+    state = state.copyWith(downloads: [task, ...state.downloads]);
+
+    final completer = Completer<WorkspaceModel?>();
+    _enqueueDownload(taskId, () async {
+      try {
+        var cumulativeBytes = 0;
+        final savedManifest = <String>[];
+        for (var idx = 0; idx < files.length; idx++) {
+          final f = files[idx];
+          final fileTask = ModelDownloadTask(
+            id: '$taskId-$idx',
+            workspaceId: workspaceId,
+            source: ModelAcquisitionSource.huggingFace,
+            repoId: cleanRepo,
+            modelName: displayName,
+            variant: f.path,
+            format: f.format,
+            quantization: f.quantization,
+            downloadUrl: f.downloadUrl,
+            targetDirectory: repoDir,
+            totalBytes: f.sizeBytes,
+            expectedSha256: f.sha256,
+          );
+          final saved = await _acq.downloadArtifact(
+            workspace: workspace,
+            task: fileTask,
+            authToken: authToken,
+            onUpdate: (fn) {
+              final updated = fn(fileTask);
+              _updateTask(
+                taskId,
+                (t) => t.copyWith(
+                  status: DownloadStatus.downloading,
+                  downloadedBytes: cumulativeBytes + updated.downloadedBytes,
+                  speedBytesPerSec: updated.speedBytesPerSec,
+                  statusDetail:
+                      'Downloading ${idx + 1}/${files.length}: ${f.name}',
+                ),
+              );
+            },
+          );
+          if (saved == null) {
+            throw Exception('Failed to download ${f.path} from $cleanRepo.');
+          }
+          cumulativeBytes += f.sizeBytes > 0 ? f.sizeBytes : (File(saved).existsSync() ? File(saved).lengthSync() : 0);
+          savedManifest.add(f.path);
+        }
+
+        _updateTask(
+          taskId,
+          (t) => t.copyWith(
+            status: DownloadStatus.completed,
+            downloadedBytes: totalBytes > 0 ? totalBytes : cumulativeBytes,
+            statusDetail: 'Acquired ${files.length} file(s).',
+          ),
+        );
+
+        final capProfile = metadata?.capabilityProfile ??
+            ModelCapabilityClassifier.classify(
+              repoOrIdentifier: cleanRepo,
+              pipelineTag: metadata?.pipelineTag ?? '',
+              pipelineClassName: metadata?.pipelineClassName ?? '',
+              architecture: metadata?.architecture ?? '',
+              tags: metadata?.tags ?? const [],
+              filePaths: savedManifest,
+            );
+        final modalityCaps = capProfile.toModalityCapabilities();
+        final isImageGen =
+            modalityCaps.contains(ModelModalityCapability.imageGeneration);
+        final linkedEngine =
+            isImageGen ? await _ensureManagedRuntimeConnection() : null;
+
+        final existing = state.models
+            .where(
+              (m) =>
+                  m.localPath == repoDir ||
+                  (m.sourceRepo.toLowerCase() == cleanRepo.toLowerCase() &&
+                      m.format == ModelFormat.safetensors),
+            )
+            .firstOrNull;
+        final modelId = existing?.id ?? _uuid.v4();
+        final registered = WorkspaceModel(
+          id: modelId,
+          workspaceId: workspaceId,
+          name: existing?.name ?? displayName,
+          modelIdentifier: cleanRepo,
+          variant: '${files.length} repository file(s)',
+          category: ModelCategory.localArtifact,
+          source: ModelAcquisitionSource.huggingFace,
+          format: ModelFormat.safetensors,
+          quantization: metadata?.precision ?? '',
+          sourceRepo: cleanRepo,
+          revision: metadata?.commitSha.isNotEmpty == true
+              ? metadata!.commitSha
+              : revision,
+          architecture: metadata?.pipelineClassName.isNotEmpty == true
+              ? metadata!.pipelineClassName
+              : (metadata?.architecture ?? ''),
+          parameterCount: metadata?.parameterCount ?? '',
+          license: metadata?.license ?? '',
+          localPath: repoDir,
+          manifestJson: jsonEncode(savedManifest),
+          capabilitiesJson: ModelModalityCapability.encodeSet(modalityCaps),
+          providerConnectionId: linkedEngine?.id,
+          validationStatus: 'verified',
+          validationNotes:
+              'Acquired complete repository (${files.length} file(s)) into $repoDir.',
+          inferenceStatus: InferenceConfigStatus.configurationRequired,
+          inferenceNotes: isImageGen
+              ? 'Associated with ANTIC Managed Runtime under the hood. Load or generate in Playground to mark Ready.'
+              : 'Repository acquired. Configure a compatible runtime to mark Ready.',
+          metadataVerified: metadata?.verified ?? false,
+          sizeBytes: cumulativeBytes > 0 ? cumulativeBytes : totalBytes,
+          createdAt: existing?.createdAt ?? DateTime.now(),
+        );
+        await _repo.saveModel(registered);
+        await _load();
+        completer.complete(registered);
+      } catch (e) {
+        _updateTask(
+          taskId,
+          (t) => t.copyWith(
+            status: DownloadStatus.failed,
+            errorMessage: () => '$e',
+          ),
+        );
+        completer.complete(null);
+      }
+    });
+    return completer.future;
+  }
+
+  /// Loads and validates an image-generation model in ANTIC's managed runtime
+  /// under the hood, updating its status honestly (Loading -> Ready / Error).
+  Future<WorkspaceModel> loadAndValidateImageModel(WorkspaceModel model) async {
+    final mgr = ref.read(managedRuntimeManagerProvider);
+    final conn = await _ensureManagedRuntimeConnection();
+    await _repo.saveModel(
+      model.copyWith(
+        providerConnectionId: () => conn.id,
+        inferenceStatus: InferenceConfigStatus.loading,
+        inferenceNotes: 'Loading model into ANTIC Managed Runtime…',
+      ),
+    );
+    await _load();
+    try {
+      await mgr.installOrReuse();
+      await mgr.start();
+      final targetPath =
+          model.localPath.isNotEmpty ? model.localPath : model.modelIdentifier;
+      await mgr.loadAndValidateModel(modelPath: targetPath);
+      final readyModel = model.copyWith(
+        providerConnectionId: () => conn.id,
+        inferenceStatus: InferenceConfigStatus.ready,
+        inferenceNotes:
+            'Loaded and verified on ANTIC Managed Runtime (${mgr.state.backend.label}).',
+      );
+      await _repo.saveModel(readyModel);
+      await _load();
+      return readyModel;
+    } catch (e) {
+      final errModel = model.copyWith(
+        providerConnectionId: () => conn.id,
+        inferenceStatus: InferenceConfigStatus.unavailable,
+        inferenceNotes: 'Failed to load model: ${e.toString().replaceFirst('Exception: ', '')}',
+      );
+      await _repo.saveModel(errModel);
+      await _load();
+      return errModel;
+    }
+  }
+
+  Future<void> unloadManagedRuntimeModel() async {
+    await ref.read(managedRuntimeManagerProvider).stop();
+  }
+
   Future<ProviderConnection> _ensureOllamaConnection(
     String endpointUrl, {
     List<ProviderConnection>? existing,
@@ -1485,6 +1722,7 @@ class ModelHubController extends Notifier<ModelHubState> {
     List<PlaygroundAttachment> attachments = const [],
     PlaygroundMode mode = PlaygroundMode.rawModel,
     String? workspaceRootPath,
+    PlaygroundImageParams? imageParams,
   }) async {
     final text = prompt.trim();
     if (text.isEmpty && attachments.isEmpty) return;
@@ -1556,6 +1794,172 @@ class ModelHubController extends Notifier<ModelHubState> {
         model.copyWith(providerConnectionId: () => provider!.id),
       );
       await _load();
+    }
+
+    // ── Image-Generation Chat Branch (Integrated directly in Model Playground) ──
+    final preCaps = ModelCapabilitiesResolver.resolve(
+      model,
+      connection: provider,
+    );
+    final isImageGenModel =
+        preCaps.supports(ModelModalityCapability.imageGeneration);
+    if (isImageGenModel) {
+      final updatedHistory = await _repo.listPlaygroundMessages(convId);
+      _playgroundCancels[convId]?.cancel('Superseded');
+      final cancelToken = CancelToken();
+      _playgroundCancels[convId] = cancelToken;
+
+      state = state.copyWith(
+        activePlaygroundMessages:
+            state.activePlaygroundConvId == convId ? updatedHistory : null,
+        sendingPlaygroundConvIds: {...state.sendingPlaygroundConvIds, convId},
+        unreadPlaygroundConvIds: {...state.unreadPlaygroundConvIds}
+          ..remove(convId),
+        streamingTextByConv: {
+          ...state.streamingTextByConv,
+          convId: 'Preparing image generation…',
+        },
+        streamingReasoningByConv: {...state.streamingReasoningByConv, convId: ''},
+        playgroundError: () => null,
+      );
+
+      try {
+        final params = imageParams ?? const PlaygroundImageParams();
+        final refImg = attachments
+            .where((a) => a.kind == PlaygroundAttachmentKind.image)
+            .firstOrNull;
+        final task = refImg != null
+            ? MediaGenerationTask.imageToImage
+            : MediaGenerationTask.textToImage;
+        final useComfy = provider?.kind == ProviderKind.comfyUi;
+        final rootPath = (workspaceRootPath != null &&
+                workspaceRootPath.trim().isNotEmpty)
+            ? workspaceRootPath.trim()
+            : Directory.systemTemp.path;
+
+        if (!useComfy) {
+          provider ??= await _ensureManagedRuntimeConnection();
+          final mgr = ref.read(managedRuntimeManagerProvider);
+          if (!mgr.state.status.isInstalled) {
+            _setConvStreamState(
+              convId,
+              text: 'Installing ANTIC Managed Runtime under the hood…',
+            );
+            await mgr.installOrReuse(cancelToken: cancelToken);
+          }
+        }
+
+        final targetModel =
+            model.localPath.isNotEmpty ? model.localPath : model.modelIdentifier;
+        final req = MediaGenerationRequest(
+          task: task,
+          backend: useComfy
+              ? MediaGenerationBackendKind.comfyUi
+              : MediaGenerationBackendKind.anticManagedDiffusers,
+          endpointUrl: provider?.endpointUrl ?? 'http://127.0.0.1:18420',
+          checkpointName: targetModel,
+          prompt: text,
+          negativePrompt: params.negativePrompt,
+          inputImagePath: refImg?.path,
+          width: params.width,
+          height: params.height,
+          steps: params.steps,
+          cfgScale: params.cfgScale,
+          seed: params.seed,
+          batchSize: params.batchSize,
+          denoiseStrength: params.denoiseStrength,
+          supportsNegativePrompt: params.supportsNegativePrompt,
+        );
+
+        final List<GeneratedMediaItem> outputs;
+        if (useComfy) {
+          final single = await ref.read(comfyUiMediaAdapterProvider).generate(
+                workspaceId: workspaceId,
+                workspaceRootPath: rootPath,
+                modelId: model.id,
+                request: req,
+                cancelToken: cancelToken,
+                onProgress: (prog) => _setConvStreamState(
+                  convId!,
+                  text: '${prog.stage} (${(prog.progress * 100).round()}%)',
+                ),
+              );
+          outputs = [single];
+        } else {
+          outputs = await ref.read(managedDiffusersMediaAdapterProvider).generate(
+                workspaceId: workspaceId,
+                workspaceRootPath: rootPath,
+                modelId: model.id,
+                request: req,
+                cancelToken: cancelToken,
+                onProgress: (prog) => _setConvStreamState(
+                  convId!,
+                  text: '${prog.stage} (${(prog.progress * 100).round()}%)',
+                ),
+              );
+        }
+
+        final genAttachments = <PlaygroundAttachment>[];
+        for (final item in outputs) {
+          await _repo.saveGeneratedMedia(item);
+          final f = File(item.filePath);
+          genAttachments.add(
+            PlaygroundAttachment(
+              id: item.id,
+              name: p.basename(item.filePath),
+              path: item.filePath,
+              kind: PlaygroundAttachmentKind.image,
+              mimeType: item.mimeType,
+              sizeBytes: await f.exists() ? await f.length() : 0,
+            ),
+          );
+        }
+
+        await _repo.addPlaygroundMessage(
+          ModelPlaygroundMessage(
+            id: _uuid.v4(),
+            conversationId: convId,
+            role: 'assistant',
+            content:
+                'Generated ${outputs.length} image${outputs.length == 1 ? '' : 's'} '
+                '(${params.width}×${params.height}, ${params.steps} steps'
+                '${params.seed != null ? ', seed ${params.seed}' : ''}).',
+            modelRef: model.name,
+            attachments: genAttachments,
+            createdAt: DateTime.now(),
+          ),
+        );
+
+        if (model.inferenceStatus != InferenceConfigStatus.ready) {
+          await _repo.saveModel(
+            model.copyWith(
+              providerConnectionId: () => provider?.id,
+              inferenceStatus: InferenceConfigStatus.ready,
+              inferenceNotes:
+                  'Verified via real image generation (${params.width}×${params.height}).',
+            ),
+          );
+          await _load();
+        }
+
+        final after = await _repo.listPlaygroundMessages(convId);
+        _clearConvStreamState(
+          convId,
+          markUnreadIfNotActive: true,
+          refreshedMessages: after,
+        );
+      } catch (e) {
+        if (cancelToken.isCancelled) {
+          _clearConvStreamState(convId, playgroundError: () => null);
+        } else {
+          await recordErrorReply(e.toString().replaceFirst('Exception: ', ''));
+        }
+      } finally {
+        if (_playgroundCancels[convId] == cancelToken) {
+          _playgroundCancels.remove(convId);
+        }
+      }
+      return;
     }
 
     if (provider == null) {
@@ -1813,20 +2217,18 @@ class ModelHubController extends Notifier<ModelHubState> {
         refreshedMessages: after,
       );
 
-      // Ask the active model itself to name (or refine) the conversation title
-      // on the first exchange and whenever the conversation evolves.
+      // Generate the conversation title ONCE after the first meaningful user
+      // message and assistant response, then keep it stable unless the user
+      // manually renames it.
       final convNow = state.playgroundConversations
           .where((c) => c.id == convId)
           .firstOrNull;
-      final assistantCount = after.where((m) => m.role == 'assistant').length;
-      final lowerPrompt = prompt.toLowerCase();
-      final userAskedForTitle =
-          lowerPrompt.contains('title') || lowerPrompt.contains('rename');
-      final shouldGenerateTitle = convNow != null &&
-          (_isDefaultChatTitle(convNow.title) ||
-              userAskedForTitle ||
-              (assistantCount > 0 && assistantCount % 3 == 0));
-      if (shouldGenerateTitle && finalText.isNotEmpty) {
+      final shouldGenerateTitle =
+          convNow != null &&
+          _isDefaultChatTitle(convNow.title) &&
+          text.length >= 3 &&
+          finalText.isNotEmpty;
+      if (shouldGenerateTitle) {
         unawaited(
           _generateTitleWithModel(
             convId: convId,

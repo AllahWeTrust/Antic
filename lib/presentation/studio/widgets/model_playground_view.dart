@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,6 +23,7 @@ import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_types.dart';
 import '../../../domain/platform/tts_service.dart';
 import '../../../domain/playground/playground_tools.dart';
+import '../../../domain/runtime/model_compatibility_registry.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/model/attachment_processor.dart';
@@ -90,6 +93,40 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   bool _showSettingsPopup = false;
   PlaygroundMode _mode = PlaygroundMode.rawModel;
 
+  // Model-adaptive image-generation settings (used ONLY when an image model is active)
+  String _imgAspect = '1:1 (1024×1024)';
+  int _imgSteps = 20;
+  double _imgCfg = 7.0;
+  int _imgBatchSize = 1;
+  double _imgDenoise = 0.75;
+  final _imgNegPromptCtrl = TextEditingController();
+  final _imgSeedCtrl = TextEditingController();
+
+  static const _imgAspectSizes = <String, (int, int)>{
+    '1:1 (1024×1024)': (1024, 1024),
+    '1:1 (512×512)': (512, 512),
+    '16:9 (1024×576)': (1024, 576),
+    '9:16 (576×1024)': (576, 1024),
+    '4:3 (768×576)': (768, 576),
+  };
+
+  void _syncImageDefaultsForModel(WorkspaceModel m) {
+    final spec = ModelCompatibilityRegistry.findByRepoOrId(
+      m.sourceRepo.isNotEmpty ? m.sourceRepo : m.modelIdentifier,
+    );
+    if (spec == null) {
+      _imgAspect = '1:1 (512×512)';
+      _imgSteps = 20;
+      _imgCfg = 7.0;
+      return;
+    }
+    _imgSteps = spec.defaultSteps;
+    _imgCfg = spec.defaultGuidanceScale;
+    _imgAspect = spec.defaultWidth >= 1024
+        ? '1:1 (1024×1024)'
+        : '1:1 (512×512)';
+  }
+
   // TTS state (decoupled from LLM generation settings)
   StreamSubscription<TtsPlaybackState>? _ttsSub;
   TtsPlaybackState _ttsState = const TtsPlaybackState();
@@ -126,7 +163,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   void didUpdateWidget(covariant ModelPlaygroundView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.hub.activePlaygroundConvId !=
-        widget.hub.activePlaygroundConvId) {
+            widget.hub.activePlaygroundConvId ||
+        (oldWidget.hub.models.isEmpty && widget.hub.models.isNotEmpty)) {
       _syncFromActiveConversation();
     }
   }
@@ -144,6 +182,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         _topP = caps.defaultTopP;
         _maxTokens = caps.defaultMaxTokens;
         _reasoningEffort = caps.defaultReasoningEffort;
+        _syncImageDefaultsForModel(model);
       }
       return;
     }
@@ -154,6 +193,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     _reasoningEffort = conv.reasoningEffort;
     _mode = conv.mode;
     _sysPromptCtrl.text = conv.systemPrompt;
+    final model = _activeModel;
+    if (model != null) _syncImageDefaultsForModel(model);
   }
 
   @override
@@ -162,6 +203,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     _draftFocusNode.dispose();
     _draftCtrl.dispose();
     _sysPromptCtrl.dispose();
+    _imgNegPromptCtrl.dispose();
+    _imgSeedCtrl.dispose();
     super.dispose();
   }
 
@@ -215,6 +258,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       _topP = caps.defaultTopP;
       _maxTokens = caps.defaultMaxTokens;
       _reasoningEffort = caps.defaultReasoningEffort;
+      _syncImageDefaultsForModel(nextModel);
     });
     unawaited(_persistSettings());
   }
@@ -328,6 +372,29 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
             widget.workspace.location.trim().isNotEmpty
         ? widget.workspace.location.trim()
         : null;
+    final caps = ModelCapabilitiesResolver.resolve(
+      model,
+      connection: _connectionFor(model),
+    );
+    final isImageModel = caps.supports(ModelModalityCapability.imageGeneration);
+    PlaygroundImageParams? imgParams;
+    if (isImageModel) {
+      final (w, h) = _imgAspectSizes[_imgAspect] ?? (1024, 1024);
+      final spec = ModelCompatibilityRegistry.findByRepoOrId(
+        model.sourceRepo.isNotEmpty ? model.sourceRepo : model.modelIdentifier,
+      );
+      imgParams = PlaygroundImageParams(
+        negativePrompt: _imgNegPromptCtrl.text.trim(),
+        width: w,
+        height: h,
+        steps: _imgSteps,
+        cfgScale: (spec?.supportsGuidanceScale ?? true) ? _imgCfg : 0.0,
+        seed: int.tryParse(_imgSeedCtrl.text.trim()),
+        batchSize: _imgBatchSize,
+        denoiseStrength: _imgDenoise,
+        supportsNegativePrompt: spec?.supportsNegativePrompt ?? true,
+      );
+    }
     await widget.controller.sendPlaygroundPrompt(
       model: model,
       prompt: text,
@@ -339,6 +406,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       attachments: toSend,
       mode: _mode,
       workspaceRootPath: wsRoot,
+      imageParams: imgParams,
     );
     if (!mounted) return;
     final speechState = ref.read(
@@ -397,10 +465,19 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
 
     final convs = widget.hub.playgroundConversations;
 
-    final isMediaModel =
-        caps.supports(ModelModalityCapability.imageGeneration) ||
-        caps.supports(ModelModalityCapability.textToVideo) ||
-        caps.supports(ModelModalityCapability.imageToVideo);
+    final isImageModel =
+        caps.supports(ModelModalityCapability.imageGeneration);
+    final isVideoOnlyModel =
+        !isImageModel &&
+        (caps.supports(ModelModalityCapability.textToVideo) ||
+            caps.supports(ModelModalityCapability.imageToVideo));
+    final activeImageSpec = model == null
+        ? null
+        : ModelCompatibilityRegistry.findByRepoOrId(
+            model.sourceRepo.isNotEmpty
+                ? model.sourceRepo
+                : model.modelIdentifier,
+          );
 
     return Column(
       children: [
@@ -431,7 +508,39 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ),
                 ),
               ),
-              if (!isMediaModel) ...[
+              if (isImageModel) ...[
+                Container(
+                  key: const ValueKey('pg-image-mode-badge'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AnticColors.emerald.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(AnticRadii.pill),
+                    border: Border.all(color: AnticColors.emeraldLine),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.image_outlined,
+                        size: 13,
+                        color: AnticColors.emerald,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Image Generation',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (!isVideoOnlyModel) ...[
                 const SizedBox(width: Gap.sm),
                 AnticSegmented<PlaygroundMode>(
                   keyPrefix: 'pg-mode',
@@ -498,7 +607,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         ),
         const Divider(height: 1),
         Expanded(
-          child: isMediaModel
+          child: isVideoOnlyModel
               ? MediaGenerationView(
                   workspace: widget.workspace,
                   hub: widget.hub,
@@ -932,7 +1041,9 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                   ),
                                   hintText: model == null
                                       ? 'Register a model in Model Hub first…'
-                                      : 'Ask ${model.name} anything…',
+                                      : isImageModel
+                                          ? 'Describe the image to generate with ${model.name}…'
+                                          : 'Ask ${model.name} anything…',
                                 ),
                               ),
                               const SizedBox(height: 4),
@@ -1013,7 +1124,18 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                                     ),
                                                   ),
                                                 ),
-                                                if (caps.supportsReasoning &&
+                                                if (isImageModel) ...[
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    '$_imgAspect · ${_imgSteps}st',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color:
+                                                          AnticColors.textMuted,
+                                                    ),
+                                                  ),
+                                                ] else if (caps
+                                                        .supportsReasoning &&
                                                     _reasoningEffort
                                                         .isNotEmpty &&
                                                     _reasoningEffort !=
@@ -1176,6 +1298,33 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                               allModels: widget.hub.models,
                               providers: widget.hub.providers,
                               capabilities: caps,
+                              isImageModel: isImageModel,
+                              imageSpec: activeImageSpec,
+                              imgAspect: _imgAspect,
+                              imgAspectOptions: _imgAspectSizes.keys.toList(),
+                              imgSteps: _imgSteps,
+                              imgCfg: _imgCfg,
+                              imgBatchSize: _imgBatchSize,
+                              imgDenoise: _imgDenoise,
+                              hasStagedReferenceImage: _stagedAttachments.any(
+                                (a) => a.kind == PlaygroundAttachmentKind.image,
+                              ),
+                              imgNegPromptCtrl: _imgNegPromptCtrl,
+                              imgSeedCtrl: _imgSeedCtrl,
+                              onImgAspectChanged: (v) =>
+                                  setState(() => _imgAspect = v),
+                              onImgStepsChanged: (v) =>
+                                  setState(() => _imgSteps = v),
+                              onImgCfgChanged: (v) =>
+                                  setState(() => _imgCfg = v),
+                              onImgBatchChanged: (v) =>
+                                  setState(() => _imgBatchSize = v),
+                              onImgDenoiseChanged: (v) =>
+                                  setState(() => _imgDenoise = v),
+                              onRandomizeSeed: () => setState(
+                                () => _imgSeedCtrl.text =
+                                    '${Random().nextInt(1 << 30)}',
+                              ),
                               temperature: _temperature,
                               reasoningEffort: _reasoningEffort,
                               onSelectModel: _switchModel,
@@ -1477,6 +1626,100 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
             ],
             const SizedBox(height: 6),
             RichMessageRenderer(content: m.content),
+            if (m.attachments
+                .any((a) => a.kind == PlaygroundAttachmentKind.image)) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final att in m.attachments.where(
+                    (a) => a.kind == PlaygroundAttachmentKind.image,
+                  ))
+                    Container(
+                      key: ValueKey('generated-img-${att.id}'),
+                      constraints: const BoxConstraints(maxWidth: 360),
+                      decoration: BoxDecoration(
+                        color: AnticColors.surfaceInput,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AnticColors.hairline),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ClipRRect(
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(9),
+                            ),
+                            child: !kIsWeb && File(att.path).existsSync()
+                                ? ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxHeight: 340,
+                                    ),
+                                    child: Image.file(
+                                      File(att.path),
+                                      fit: BoxFit.contain,
+                                    ),
+                                  )
+                                : Container(
+                                    height: 160,
+                                    alignment: Alignment.center,
+                                    child: Icon(
+                                      Icons.image_outlined,
+                                      size: 36,
+                                      color: AnticColors.emerald,
+                                    ),
+                                  ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 5,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    att.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: AnticColors.textMuted,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Save image as…',
+                                  constraints: const BoxConstraints(),
+                                  padding: const EdgeInsets.all(4),
+                                  icon: Icon(
+                                    Icons.download_rounded,
+                                    size: 15,
+                                    color: AnticColors.emerald,
+                                  ),
+                                  onPressed: () async {
+                                    if (kIsWeb ||
+                                        !File(att.path).existsSync()) {
+                                      return;
+                                    }
+                                    final loc = await getSaveLocation(
+                                      suggestedName: att.name,
+                                    );
+                                    if (loc != null && loc.path.isNotEmpty) {
+                                      await File(att.path).copy(loc.path);
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -1982,6 +2225,23 @@ class _BottomRightModelSettingsPopup extends StatefulWidget {
     required this.allModels,
     required this.providers,
     required this.capabilities,
+    this.isImageModel = false,
+    this.imageSpec,
+    this.imgAspect = '1:1 (1024×1024)',
+    this.imgAspectOptions = const ['1:1 (1024×1024)', '1:1 (512×512)'],
+    this.imgSteps = 20,
+    this.imgCfg = 7.0,
+    this.imgBatchSize = 1,
+    this.imgDenoise = 0.75,
+    this.hasStagedReferenceImage = false,
+    this.imgNegPromptCtrl,
+    this.imgSeedCtrl,
+    this.onImgAspectChanged,
+    this.onImgStepsChanged,
+    this.onImgCfgChanged,
+    this.onImgBatchChanged,
+    this.onImgDenoiseChanged,
+    this.onRandomizeSeed,
     required this.temperature,
     required this.reasoningEffort,
     required this.onSelectModel,
@@ -1996,6 +2256,23 @@ class _BottomRightModelSettingsPopup extends StatefulWidget {
   final List<WorkspaceModel> allModels;
   final List<ProviderConnection> providers;
   final ModelCapabilities capabilities;
+  final bool isImageModel;
+  final ModelCompatibilitySpec? imageSpec;
+  final String imgAspect;
+  final List<String> imgAspectOptions;
+  final int imgSteps;
+  final double imgCfg;
+  final int imgBatchSize;
+  final double imgDenoise;
+  final bool hasStagedReferenceImage;
+  final TextEditingController? imgNegPromptCtrl;
+  final TextEditingController? imgSeedCtrl;
+  final ValueChanged<String>? onImgAspectChanged;
+  final ValueChanged<int>? onImgStepsChanged;
+  final ValueChanged<double>? onImgCfgChanged;
+  final ValueChanged<int>? onImgBatchChanged;
+  final ValueChanged<double>? onImgDenoiseChanged;
+  final VoidCallback? onRandomizeSeed;
   final double temperature;
   final String reasoningEffort;
   final ValueChanged<WorkspaceModel> onSelectModel;
@@ -2201,34 +2478,217 @@ class _BottomRightModelSettingsPopupState
                 ),
               ),
               const Divider(height: 14),
-              Row(
-                children: [
-                  const Text('Temperature', style: TextStyle(fontSize: 11.5)),
-                  const SizedBox(width: 6),
-                  Text(
-                    '(default ${widget.capabilities.defaultTemperature.toStringAsFixed(2)})',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: AnticColors.textMuted,
-                    ),
+              if (widget.isImageModel) ...[
+                KeyedSubtree(
+                  key: const ValueKey('pg-image-controls'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Image Generation Settings',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue:
+                            widget.imgAspectOptions.contains(widget.imgAspect)
+                                ? widget.imgAspect
+                                : widget.imgAspectOptions.first,
+                        dropdownColor: AnticColors.obsidian,
+                        decoration: const InputDecoration(
+                          labelText: 'Aspect / Resolution',
+                          isDense: true,
+                        ),
+                        items: [
+                          for (final opt in widget.imgAspectOptions)
+                            DropdownMenuItem(
+                              value: opt,
+                              child: Text(
+                                opt,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) widget.onImgAspectChanged?.call(v);
+                        },
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Text('Steps', style: TextStyle(fontSize: 11.5)),
+                          const Spacer(),
+                          Text(
+                            '${widget.imgSteps}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AnticColors.emerald,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Slider(
+                        value: widget.imgSteps.toDouble().clamp(1, 60),
+                        min: 1,
+                        max: 60,
+                        divisions: 59,
+                        onChanged: (v) =>
+                            widget.onImgStepsChanged?.call(v.round()),
+                      ),
+                      if (widget.imageSpec?.supportsGuidanceScale ?? true) ...[
+                        Row(
+                          children: [
+                            const Text(
+                              'Guidance Scale',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            const Spacer(),
+                            Text(
+                              widget.imgCfg.toStringAsFixed(1),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AnticColors.emerald,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Slider(
+                          value: widget.imgCfg.clamp(0.0, 15.0),
+                          min: 0.0,
+                          max: 15.0,
+                          divisions: 30,
+                          onChanged: (v) => widget.onImgCfgChanged?.call(v),
+                        ),
+                      ],
+                      if (widget.imageSpec?.supportsNegativePrompt ?? true) ...[
+                        TextField(
+                          controller: widget.imgNegPromptCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Negative prompt',
+                            hintText: 'blurry, artifacts…',
+                            isDense: true,
+                          ),
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: widget.imgSeedCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Seed (random if blank)',
+                                isDense: true,
+                              ),
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Random seed',
+                            icon: Icon(
+                              Icons.casino_outlined,
+                              size: 16,
+                              color: AnticColors.emerald,
+                            ),
+                            onPressed: widget.onRandomizeSeed,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Text('Batch', style: TextStyle(fontSize: 11.5)),
+                          const Spacer(),
+                          Text(
+                            '${widget.imgBatchSize}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AnticColors.emerald,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Slider(
+                        value: widget.imgBatchSize.toDouble().clamp(1, 4),
+                        min: 1,
+                        max: 4,
+                        divisions: 3,
+                        onChanged: (v) =>
+                            widget.onImgBatchChanged?.call(v.round()),
+                      ),
+                      if (widget.hasStagedReferenceImage) ...[
+                        Row(
+                          children: [
+                            const Text(
+                              'Image-to-Image Strength',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            const Spacer(),
+                            Text(
+                              widget.imgDenoise.toStringAsFixed(2),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AnticColors.emerald,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Slider(
+                          value: widget.imgDenoise.clamp(0.1, 1.0),
+                          min: 0.1,
+                          max: 1.0,
+                          divisions: 18,
+                          onChanged: (v) =>
+                              widget.onImgDenoiseChanged?.call(v),
+                        ),
+                      ],
+                    ],
                   ),
-                  const Spacer(),
-                  Text(
-                    widget.temperature.toStringAsFixed(2),
-                    style: TextStyle(fontSize: 11.5, color: AnticColors.emerald),
-                  ),
-                ],
-              ),
-              Slider(
-                value: widget.temperature.clamp(
-                  0.0,
-                  widget.capabilities.maxTemperature,
                 ),
-                min: 0.0,
-                max: widget.capabilities.maxTemperature,
-                divisions: (widget.capabilities.maxTemperature * 20).round(),
-                onChanged: widget.onTemperatureChanged,
-              ),
+              ] else ...[
+                Row(
+                  children: [
+                    const Text('Temperature', style: TextStyle(fontSize: 11.5)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '(default ${widget.capabilities.defaultTemperature.toStringAsFixed(2)})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: AnticColors.textMuted,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      widget.temperature.toStringAsFixed(2),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AnticColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: widget.temperature.clamp(
+                    0.0,
+                    widget.capabilities.maxTemperature,
+                  ),
+                  min: 0.0,
+                  max: widget.capabilities.maxTemperature,
+                  divisions: (widget.capabilities.maxTemperature * 20).round(),
+                  onChanged: widget.onTemperatureChanged,
+                ),
+              ],
             ],
           ),
         ),
@@ -2272,15 +2732,19 @@ class _BottomRightModelSettingsPopupState
                       ),
                       child: Row(
                         children: [
-                          Text(
-                            'Thinking effort',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w500,
-                              color: AnticColors.textMuted,
+                          Expanded(
+                            child: Text(
+                              'Thinking effort',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: AnticColors.textMuted,
+                              ),
                             ),
                           ),
-                          const Spacer(),
+                          const SizedBox(width: 4),
                           Tooltip(
                             message:
                                 'Controls how deeply ${flyoutModel.name} reasons before answering.',

@@ -25,11 +25,15 @@ Future<List<Override>> bootstrap() async {
   final modelRepository = DriftModelRepository(db);
   final speechRepository = DriftSpeechRepository(db);
 
-  try {
-    await DemoWorkspaceSeeder(db, repository).run();
-  } catch (e, st) {
-    // Non-fatal: the list will surface persistence errors on its own.
-    debugPrint('Demo seeding failed: $e\n$st');
+  // Never seed mock workspaces by default. Only seed when explicitly opted-in
+  // for development/virtualization testing via --dart-define.
+  const seedDemo = bool.fromEnvironment('ANTIC_SEED_DEMO');
+  if (seedDemo || DemoWorkspaceSeeder.bulkCount > 0) {
+    try {
+      await DemoWorkspaceSeeder(db, repository).run();
+    } catch (e, st) {
+      debugPrint('Demo seeding failed: $e\n$st');
+    }
   }
 
   return [

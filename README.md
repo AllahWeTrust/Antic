@@ -8,161 +8,81 @@
   Build and manage agentic systems. Integrate, create, fine-tune, and train AI models.
 </p>
 
-<p align="center">
-  <a href="https://github.com/AllahWeTrust/Antic">
-    <img src="https://img.shields.io/badge/GitHub-AllahWeTrust%2FAntic-111827?logo=github&logoColor=white" alt="GitHub Repository" />
-  </a>
-  <img src="https://img.shields.io/badge/Flutter-3.x-02569B?logo=flutter&logoColor=white" alt="Flutter" />
-  <img src="https://img.shields.io/badge/Dart-%5E3.14.3-0175C2?logo=dart&logoColor=white" alt="Dart ^3.14.3" />
-  <img src="https://img.shields.io/badge/SQLite-Drift%20v12-003B57?logo=sqlite&logoColor=white" alt="Drift SQLite v12" />
-  <img src="https://img.shields.io/badge/State-Riverpod%203-10B981" alt="Riverpod 3" />
-</p>
+---
+
+**ANTIC** is a local-first, cross-platform AI workbench built with Flutter, Dart, Riverpod, and SQLite (Drift).
+
+Right now, working with AI locally means juggling half a dozen apps: one for Ollama, another for Hugging Face downloads, a separate server for image generation, terminal scripts for MCP servers, and scattered text files for agent prompts and memory. ANTIC puts all of that into a single desktop and web workspace that runs on your own machine or self-hosted server—with no cloud lock-in.
+
+> **Project status:** ANTIC is in active early development (`0.1.0`). Agent Studio, local & cloud model management, Model Playground (raw + agentic chat + image generation), MCP, and Voice/Speech work today. **Model Lab** (datasets, fine-tuning, training, evaluation, and quantization) is planned next.
 
 ---
 
-## Overview
+## What works today
 
-**ANTIC** is an open-source, local-first AI development environment built with Flutter, Dart, Riverpod, and Drift/SQLite. Instead of splitting agent design, model discovery, local inference runtimes, MCP tooling, multimodal generation, and model experimentation across separate tools, ANTIC brings them into one workspace you control on your own hardware or self-hosted server.
+### Workspaces
+- **Local workspaces** stored in any folder on your machine with a manifest file and local `media/` folder.
+- **Self-hosted workspaces** connected over HTTP/WebSocket so remote downloads stay on the server instead of your client.
+- **Shared host storage**: multiple local workspaces on the same machine share downloaded weights and local runtimes without duplicating gigabytes of files. Deleting a model from one workspace keeps the files on disk until no workspace references them.
+- Export and import workspace settings as JSON.
 
-This README reflects a direct audit of the codebase—clearly separating what is **implemented and working today**, what is **partial or experimental**, and what is **planned** for upcoming milestones (including Model Lab, fine-tuning, and training).
+### Agent Studio
+- **Visual agent hierarchies** in **Radial**, **Tree**, and **Graph** layouts with drag-and-drop node positioning and a 4-edge-dockable floating sidebar.
+- **Full per-agent workspace**:
+  - **Soul & Brain**: purpose, personality, system instructions, constraints, planning and execution settings.
+  - **Memory**: working, short-term, and long-term memory with search and automatic retrieval into context.
+  - **Skills, Tools & Permissions**: reusable skills, schema-checked tools, and explicit permission boundaries.
+  - **MCP (Model Context Protocol)**: connect `stdio` and Streamable HTTP MCP servers with live tool, resource, and prompt discovery.
+  - **Knowledge**: index local workspace files and folders per agent.
+  - **Chat**: talk directly to any configured agent with streaming, thinking traces, and rich Markdown rendering.
 
----
+### Model Hub & Unified Registry
+- **Browse Hugging Face inside the app**: live search with modality filters (Text, Image Gen, Image Edit, Audio TTS, Speech STT, Video, Multimodal, Embeddings), author, framework (`transformers`, `diffusers`, `gguf`, `onnx`), and sort controls.
+- **Pre-download inspection**: inspects `config.json`, `model_index.json`, commit SHA, precision, license, README excerpt, Input → Output capabilities, and warns when a repo is a LoRA/VAE/adapter rather than a standalone model.
+- **Multiple sources**: native **Ollama** pulls (keeping Ollama's own blob storage), **Hugging Face** (single files or full multi-file Diffusers repos with nested folders), **GitHub Releases**, **Direct URLs** (resumable + SHA-256), and **Local Import**.
+- **One clean registry**: groups related acquisitions (e.g. Ollama `qwen3.5:4b` and Hugging Face `Qwen/Qwen3.5-4B`) under one expandable model entry with modality filters (`All`, `Text`, `Image`, `Audio`, `Video`).
+- **Universal AI API Connector**: connect OpenAI, Anthropic, Google Gemini, OpenRouter, LM Studio, or any custom HTTP/SSE/NDJSON endpoint with configurable request/response mappings and OpenAPI import/export.
 
-## Feature Matrix (Codebase Audit)
+### Model Playground & In-Chat Image Generation
+- **Raw Model Mode**: clean, direct prompting with model-family default temperatures, model-native **Thinking effort** flyout (`Off` / `Low` / `Medium` / `High`), image/document/audio attachments (`Ctrl+V` clipboard paste works), and full conversation history.
+- **Agentic Mode**: gives the selected model workspace-jailed filesystem tools, PowerShell/shell command execution (with approval prompts for destructive commands), and explicit recall tools to search your past chats.
+- **Image generation right in chat**: select a local image model (e.g. Diffusers models like Z-Image Turbo or FLUX.2 Klein) and the chat adapts with model-specific controls (aspect/resolution, steps, guidance scale and negative prompt only when supported, seed, batch size, image-to-image reference strength) and renders generated PNGs inline with **Save As**.
+- **Background execution**: models keep thinking and streaming even when you switch chats or browse elsewhere in the app, with live spinners and unread dots in the sidebar.
+- **Rich rendering**: Markdown, tables, callouts, copyable code blocks, `antic-card` / `antic-chart` blocks, and scrollable, selectable, copyable Thinking traces.
 
-| Area | Status | What Exists Today / What Is Missing |
-|---|---|---|
-| **Workspaces (Local & Self-Hosted HTTP)** | Implemented | Local folders with manifests, bulk delete, virtualized workspace list, JSON settings import/export, and HTTP/WebSocket remote workspace discovery & connection. |
-| **SSH Self-Hosted Provisioning** | Stubbed | UI is separated under *Your Server → SSH*, but [`bootstrap.dart`](lib/app/bootstrap.dart) currently binds `UnimplementedSshWorkspaceProvisioner`. |
-| **Agent Studio & Agent Workspace** | Implemented | Interactive Radial, Tree, and Graph hierarchy views; floating 4-edge-dockable rail; full per-agent workspace (Overview, Soul, Brain, Memory, Models, Skills, Tools, MCP, Knowledge, Permissions, Chat). |
-| **Autonomous Multi-Agent Delegation** | Not Yet Implemented | Hierarchy roles and Brain delegation policies are persisted, and individual agents execute tools/MCP/memory, but live parent-to-child inter-agent task routing is not wired yet. |
-| **Model Hub & Unified Registry** | Implemented | Live Hugging Face browser + pre-download repo inspector, native Ollama pulls, GitHub Releases, Direct URL, Local Import, canonical model grouping, host-scoped deduplication, and reference-counted deletion. |
-| **Universal AI API Connector** | Implemented | Configurable endpoint, auth, headers, query params, JSON body templates, variable mapping, response/streaming/tool extraction, OpenAPI import/export, plus native OpenAI, Anthropic, Gemini, Ollama, and LM Studio adapters. |
-| **Model Playground (Raw & Agentic Mode)** | Implemented | Direct raw prompting + Agentic Mode (workspace-jailed filesystem, PowerShell/POSIX terminal with approval gates, 5 past-conversation recall tools), thinking effort flyout, attachments + `Ctrl+V` image paste, background per-conversation execution, and auto-titling. |
-| **Managed Local Runtime (PyTorch + Diffusers)** | Implemented (Image, Windows primary) | Automatic GPU/driver/CUDA detection (`nvidia-smi` + Windows CIM), isolated standalone Python 3.11 + pinned PyTorch/Diffusers worker (`trust_remote_code=False`), install/start/stop/update/repair/uninstall, and workspace image generation + optional ComfyUI adapter. |
-| **Video Generation** | Partial | Video repos (e.g. Wan 2.2, LTX-Video) are inspectable and classified as `Validation Pending`. Optional ComfyUI video workflow adapter is implemented; native managed Diffusers video generation is intentionally blocked until end-to-end pipeline validation passes. |
-| **Voice & Speech (STT / TTS)** | Implemented (Core); Partial (Extended) | Workspace-scoped provider directory with OS Native offline TTS/STT, Piper, Kokoro, eSpeak NG, whisper.cpp, faster-whisper, OpenAI, ElevenLabs, Google Cloud, Azure, Deepgram, and AssemblyAI implemented; Coqui/sherpa-onnx/Vosk/Cartesia/PlayHT/Speechmatics/Gladia configurable-unverified; Amazon Polly & Transcribe planned (AWS SigV4). |
-| **Model Lab (Create, Fine-Tune, Train, Evaluate)** | Planned | Not yet built: no dataset management, side-by-side evaluation/benchmarking, LoRA/SFT training orchestration, or GGUF/ONNX quantization/conversion/export yet. |
-| **Cross-Platform Native Parity** | Windows & Web primary | Flutter runners exist for `macos`, `linux`, `android`, and `ios`, while hardware probing, clipboard image paste, OS speech, and managed runtime execution are primarily tested on Windows (plus Web UI). AMD GPU native acceleration on Windows currently falls back to CPU. |
+### Managed Local Runtime (No Manual Python or ComfyUI Needed)
+- Automatically detects your OS, RAM, disk, NVIDIA driver, and supported CUDA version (`nvidia-smi` + Windows CIM) without blindly installing broken CUDA builds.
+- Installs an isolated standalone Python 3.11 + pinned PyTorch + Hugging Face Diffusers runtime under ANTIC's app data folder (`trust_remote_code=False`), with Start/Stop, Update, Repair, Diagnostics, and Uninstall (never touching your model weights).
+- Optional external **ComfyUI** server support is also included.
 
----
-
-## Core Design Principles
-
-1. **Canonical model identity ≠ acquisition source** — Ollama `qwen3.5:4b` and Hugging Face `Qwen/Qwen3.5-4B` group under one canonical identity (`Qwen 3.5 4B`) while preserving separate formats, quantizations, revisions, checksums, and storage paths.
-2. **Acquisition ≠ inference** — Downloading weights does not mark a model `Ready`; readiness requires a real inference check through a compatible runtime.
-3. **Model weights ≠ inference runtimes** — Uninstalling or repairing a runtime never deletes downloaded model files or Ollama blobs.
-4. **Understanding ≠ generation** — Vision-language (`Text + Image → Text`) and video-understanding (`Text + Video → Text`) models are never classified as image or video generators.
-5. **Agent memory ≠ conversation retrieval** — Private agent memory (working, short-term, long-term) stays isolated from workspace-level historical conversation recall tools.
-6. **Raw Model Mode ≠ Agentic Mode** — Raw mode sends no tools, no agent persona, and no automatic memory; Agentic mode enables permission-gated tools and multi-step execution.
-7. **Workspace state ≠ shared host infrastructure** — Workspaces own agents, model references, conversations, generated media, and permissions; local workspaces on the same host share physical model libraries and managed runtimes without duplicating multi-GB files.
-
----
-
-## What's Implemented Today
-
-### 1. Agent Studio & Agent Workspace
-- **Hierarchy Canvas** ([`hierarchy_canvas.dart`](lib/presentation/studio/widgets/hierarchy_canvas.dart), [`hierarchy_layouts.dart`](lib/presentation/studio/layouts/hierarchy_layouts.dart)): Switch between **Radial**, **Tree**, and **Graph** layouts with persistent node coordinates, contextual menus, and hierarchy-derived roles.
-- **Per-Agent Configuration** ([`agent_workspace_screen.dart`](lib/presentation/studio/agent_workspace_screen.dart), [`unified_agent_panel.dart`](lib/presentation/studio/widgets/unified_agent_panel.dart)):
-  - **Overview, Soul & Brain**: Identity, purpose, personality, system instructions, behavioral principles, constraints, and execution policies.
-  - **Memory**: Working, short-term, and long-term records with search, retention, and hybrid/recent/relevant/manual retrieval injected into requests.
-  - **Skills, Tools & Permissions**: Assignable skills, schema-validated tools (`read_agent_memory`, `save_agent_memory`, `list_knowledge_files`, plus discovered MCP tools), and permission enforcement via [`AgentExecutionLayer`](lib/application/agent/agent_execution_layer.dart).
-  - **MCP Client** ([`mcp_client_service.dart`](lib/infrastructure/agent/mcp_client_service.dart)): Connects to `stdio` and Streamable HTTP MCP servers with live tool, resource, and prompt discovery.
-  - **Knowledge** ([`knowledge_indexer.dart`](lib/infrastructure/agent/knowledge_indexer.dart)): Indexes local workspace files and folders into agent context.
-
-### 2. Model Hub, Discovery & Canonical Registry
-- **Live Hugging Face Browser & Deep Inspector** ([`model_acquisition_service.dart`](lib/infrastructure/model/model_acquisition_service.dart), [`models_hub_view.dart`](lib/presentation/studio/widgets/models_hub_view.dart)): Queries official `https://huggingface.co/api/models` with modality (`pipeline_tag`), author/org, framework (`transformers`, `diffusers`, `gguf`, `onnx`), and sort filters. Pre-download inspection reads commit `sha`, `config.json`, `model_index.json`, `safetensors` precision/parameters, `README.md` excerpts, Input→Output capabilities, and artifact roles (detecting LoRAs, VAEs, ControlNets, and tokenizer-only repos before downloading).
-- **Multi-Source Acquisition**: Native **Ollama** pulls (preserving Ollama-managed storage and automatic engine linking), **Hugging Face** (resumable + gated token support), **GitHub Releases** (blocking executable scripts), **Direct URL** (SHA-256 verification), and **Local Import** (in-place inspection without moving user files).
-- **Canonical Grouping & Shared Storage** ([`canonical_model.dart`](lib/domain/model/canonical_model.dart), [`model_blob_store.dart`](lib/domain/model/model_blob_store.dart)): Multi-source variants collapse under one expandable canonical model entry; host-scoped deduplication and reference-counted deletion protect shared weights across workspaces.
-
-### 3. Model Playground & Media Generation
-- **Raw Model vs. Agentic Mode** ([`model_playground_view.dart`](lib/presentation/studio/widgets/model_playground_view.dart), [`playground_tool_executor.dart`](lib/infrastructure/playground/playground_tool_executor.dart)): Toggle between clean raw prompting and tool-enabled Agentic Mode (workspace-jailed filesystem tools, PowerShell/POSIX `run_command` with approval dialogs and cancellation, and 5 explicit recall tools in [`ConversationRetrievalService`](lib/infrastructure/playground/conversation_retrieval_service.dart)).
-- **Chat UX**: Antigravity-style Thinking effort side-flyout (`Off` / `Low` / `Medium` / `High`), model-family default temperature, `Ctrl+V` clipboard image paste + document/audio attachments, per-conversation background execution with sidebar thinking spinners and unread indicators, model-generated conversation titles, and shared [`RichMessageRenderer`](lib/presentation/studio/widgets/rich_message_renderer.dart) (Markdown, tables, callouts, code blocks + copy, `antic-card`, `antic-chart`, and scrollable/selectable/copyable Thinking traces).
-- **Image Generation** ([`media_generation_view.dart`](lib/presentation/studio/widgets/media_generation_view.dart), [`managed_diffusers_adapter.dart`](lib/infrastructure/media/managed_diffusers_adapter.dart), [`comfyui_adapter.dart`](lib/infrastructure/media/comfyui_adapter.dart)): Text-to-image, image-to-image, image editing, seed, batch generation, progress, cancellation, and saving directly into `<workspace>/media/`.
-
-### 4. Managed Local Runtime & Universal AI API Connector
-- **Hardware Detection & Managed Runtime** ([`hardware_detector.dart`](lib/infrastructure/runtime/hardware_detector.dart), [`managed_runtime_manager.dart`](lib/infrastructure/runtime/managed_runtime_manager.dart), [`managed_runtime_worker_script.dart`](lib/infrastructure/runtime/managed_runtime_worker_script.dart)): Probes NVIDIA drivers/CUDA (`nvidia-smi`), Windows GPUs/RAM/disk, and provisions an isolated standalone Python 3.11 + pinned PyTorch/Diffusers loopback worker (`trust_remote_code=False`) with resumable `.part` downloads, shared wheel cache, health checks, repair, update, and uninstall.
-- **Universal AI API Connector** ([`universal_connector.dart`](lib/domain/model/universal_connector.dart), [`universal_connector_engine.dart`](lib/infrastructure/model/universal_connector_engine.dart)): Provider-independent connector for custom HTTP/SSE/NDJSON inference APIs with import/export (including OpenAPI specs), alongside native OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, and LM Studio adapters.
-
-### 5. Voice & Speech
-- **Unified Workspace Speech System** ([`speech_types.dart`](lib/domain/speech/speech_types.dart), [`speech_adapters.dart`](lib/infrastructure/speech/speech_adapters.dart), [`voice_speech_settings_view.dart`](lib/presentation/studio/widgets/voice_speech_settings_view.dart)): Workspace-scoped STT & TTS connections, real-time microphone recording bar ([`live_voice_bar.dart`](lib/presentation/studio/widgets/live_voice_bar.dart)), and automatic language detection ([`language_detector.dart`](lib/domain/speech/language_detector.dart)) for TTS playback.
+### Voice & Speech
+- Workspace-scoped **STT & TTS** directory supporting offline OS-native speech (Windows `System.Speech`, macOS `say`, Linux `espeak-ng`), Piper, Kokoro, eSpeak NG, whisper.cpp, faster-whisper, OpenAI, ElevenLabs, Google Cloud, Azure, Deepgram, and AssemblyAI.
+- Real-time microphone recording bar and automatic language detection for TTS playback.
 
 ---
 
-## What's Coming Next (Roadmap)
+## What's not built yet
 
-### Next Up (In Progress / Near-Term)
-- **Unified Model-First Registry Polish**: Ensuring every acquired local image, audio, and video model registers as a first-class workspace model alongside LLMs while keeping runtime infrastructure unobtrusive.
-- **Managed Diffusers Video Generation**: End-to-end validation of Diffusers video pipelines (such as Wan 2.2 and LTX-Video) with real video output verification.
-- **Live Multi-Agent Orchestration & Delegation**: Wiring parent-to-child agent delegation, inter-agent messaging, and multi-step hierarchy execution across Agent Studio nodes.
-- **SSH Self-Hosted Workspace Provisioning**: Replacing `UnimplementedSshWorkspaceProvisioner` with real SSH transport, key/password auth, and remote workspace bootstrapping.
-- **Checkpoint-Native Generation Defaults**: Reading `PARAMETER temperature` from Ollama `/api/show` and `generation_config.json` from Hugging Face repos rather than relying only on model-family defaults.
+Being upfront about what is still in progress or planned:
 
-### Planned Milestones (Model Lab & Training)
-- **Model Lab**: Dedicated experimentation workbench for side-by-side multi-model prompting, structured evaluation benchmarks, prompt/parameter sweeps, and capability inspection.
-- **Datasets & Fine-Tuning**: Dataset management, LoRA/QLoRA/SFT fine-tuning workflows, training progress & loss telemetry, and checkpoint evaluation.
-- **Model Creation, Conversion & Optimization**: Quantization (GGUF/GPTQ/AWQ/FP8), Safetensors-to-GGUF conversion, weight merging, and export pipelines.
-- **Expanded Hardware & Platform Support**: Full macOS (Metal/MPS) and Linux (CUDA/ROCm) managed runtime verification, AMD Windows GPU acceleration where officially supported, and AWS SigV4 support for Amazon Polly & Transcribe.
+- **Model Lab (Create, Fine-Tune, Train, Evaluate)**: dataset management, LoRA/QLoRA/SFT fine-tuning, side-by-side model evaluation/benchmarking, and GGUF/ONNX quantization & conversion are **planned**, not built yet.
+- **Managed Diffusers Video Generation**: video repos (e.g. Wan 2.2, LTX-Video) can be searched and inspected, and ComfyUI has a video workflow path, but native managed Diffusers video generation is disabled until end-to-end video validation passes.
+- **Autonomous Multi-Agent Delegation**: agents can be arranged in hierarchies and run tools individually, but live parent-to-child task delegation across nodes is not wired yet.
+- **SSH Workspace Provisioning**: the SSH tab exists in the UI, but the backend provisioner is currently a stub (`UnimplementedSshWorkspaceProvisioner`).
+- **AMD GPU Native Acceleration on Windows**: detected honestly and routed to CPU fallback instead of installing unsupported CUDA builds.
+- **AWS Speech Providers**: Amazon Polly and Amazon Transcribe are marked *Planned* (AWS SigV4 signing not implemented yet).
+- **Platform parity**: primarily developed and tested on **Windows** and **Web**. Flutter targets for macOS, Linux, Android, and iOS exist in the repo, but native hardware probing, clipboard paste, and runtime testing have not been verified end-to-end on those platforms yet.
 
 ---
 
-## Architecture
-
-Clean layered architecture under [`lib/`](lib/):
-
-```mermaid
-flowchart TD
-    P["Presentation (lib/presentation/)<br/>Onboarding · Agent Studio · Agent Workspace · Models Hub · Playground · Media Generation · Settings"]
-    A["Application (lib/application/)<br/>Riverpod Controllers & Services (Workspace, AgentStudio, ModelHub, Speech, ExecutionLayer)"]
-    D["Domain (lib/domain/)<br/>Pure Dart Entities, Canonical Models, Capability Classifier, Hardware Profile, Contracts & Ports"]
-    I["Infrastructure (lib/infrastructure/)<br/>Drift/SQLite v12 · Acquisition · Provider Gateway & Universal Connector · Tool Executor · MCP · Managed Runtime · Speech"]
-    H["Host & External Runtimes<br/>SQLite · Shared Model Library · Isolated Python/PyTorch Worker · Ollama · Hugging Face · ComfyUI · Cloud/Custom APIs"]
-
-    P --> A
-    A --> D
-    I --> D
-    A --> I
-    I --> H
-```
-
-- [`lib/app/`](lib/app/) — Composition root ([`bootstrap.dart`](lib/app/bootstrap.dart)), GoRouter routes ([`routes.dart`](lib/app/routes.dart)), app shell ([`app.dart`](lib/app/app.dart)).
-- [`lib/core/`](lib/core/) — Dynamic 4-color theme ([`antic_colors.dart`](lib/core/theme/antic_colors.dart)), 5-tier responsive scaling ([`screen_tier.dart`](lib/core/layout/screen_tier.dart)), edge-docking layout ([`edge_dock_layout.dart`](lib/core/layout/edge_dock_layout.dart)), reusable UI primitives.
-- [`lib/domain/`](lib/domain/) — Pure Dart domain layer with zero Flutter UI imports (`agent/`, `communication/`, `media/`, `model/`, `platform/`, `playground/`, `runtime/`, `speech/`, `workspace/`).
-- [`lib/application/`](lib/application/) — Riverpod providers ([`providers.dart`](lib/application/providers.dart)) and controllers.
-- [`lib/infrastructure/`](lib/infrastructure/) — Drift SQLite database ([`app_database.dart`](lib/infrastructure/persistence/app_database.dart), schema v12) and concrete adapters.
-- [`lib/presentation/`](lib/presentation/) — Feature screens and widgets.
-- [`test/`](test/) — Unit, integration, E2E, and widget tests across `application/`, `infrastructure/`, and `presentation/`.
-
----
-
-## Tech Stack
-
-Verified from [`pubspec.yaml`](pubspec.yaml):
-
-- **UI & Language**: Flutter 3.x, Dart SDK `^3.14.3`, `material_ui` (`^1.1.0`)
-- **State & Navigation**: `flutter_riverpod` (`^3.5.0`), `go_router` (`^18.2.0`)
-- **Persistence**: SQLite via `drift` (`^2.36.0`) and `drift_flutter` (`^0.3.1`), schema version 12
-- **Networking**: `dio` (`^5.11.1`), `web_socket_channel` (`^3.0.3`)
-- **Codegen & Utilities**: `freezed_annotation`, `json_annotation`, `crypto`, `file_selector`, `path_provider`, `path`, `uuid`
-- **Local & Remote AI Integrations**: Ollama HTTP API, Hugging Face Hub API, isolated Python 3.11 + PyTorch + Diffusers worker, ComfyUI HTTP API, MCP (`stdio` & Streamable HTTP), and Windows native hardware/clipboard/speech integration.
-
----
-
-## Screenshots
-
-> No screenshots are committed to the repository yet.
-> Add captures under `docs/screenshots/` and embed them here with relative Markdown links when ready.
-
----
-
-## Getting Started
+## Quick Start
 
 ### Prerequisites
 - [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.x (Dart `^3.14.3`)
-- **Windows desktop** *(primary target)*: Windows Developer Mode + Visual Studio **Desktop development with C++** workload
-- **Optional**: [Ollama](https://ollama.com/) running locally for Ollama Library models
+- **Windows desktop**: Developer Mode enabled + Visual Studio **Desktop development with C++** workload
+- **Optional**: [Ollama](https://ollama.com/) installed locally (`http://127.0.0.1:11434`)
 
-### Install, Generate & Run
+### Run locally
 
 ```bash
 git clone https://github.com/AllahWeTrust/Antic.git
@@ -172,33 +92,34 @@ dart run build_runner build
 flutter run -d windows
 ```
 
-### Test & Build
+### Test & build
 
 ```bash
 flutter analyze
 flutter test
 
-# Release builds
 flutter build windows --release
 flutter build web --release
 ```
 
-Pass `--dart-define=ANTIC_DEMO_BULK=500` to test workspace list virtualization with a large dataset.
+---
+
+## Project Layout
+
+```text
+lib/
+├── app/            # App entry, GoRouter routes, dependency bootstrap
+├── core/           # Dynamic 4-color theme, 5-tier responsive layout, shared UI widgets
+├── domain/         # Pure Dart models, capability classifiers, hardware & connector contracts
+├── application/    # Riverpod controllers (Workspaces, Agent Studio, Model Hub, Speech)
+├── infrastructure/ # Drift/SQLite v12 DB, Ollama/HF/MCP/Speech adapters, Managed Runtime
+└── presentation/   # Onboarding, Agent Studio, Agent Workspace, Models Hub, Playground, Settings
+```
 
 ---
 
-## Contributing
+## Contributing & License
 
-Issues, architectural discussions, and pull requests are welcome at [github.com/AllahWeTrust/Antic](https://github.com/AllahWeTrust/Antic).
+Issues and pull requests are welcome at [github.com/AllahWeTrust/Antic](https://github.com/AllahWeTrust/Antic). Keep `lib/domain/` free of Flutter imports, use `AnticColors` instead of hardcoded colors, and make sure `flutter analyze` and `flutter test` pass before opening a PR.
 
-- Keep `lib/domain/` free of Flutter UI imports.
-- Use `AnticColors` tokens—never hardcode UI colors.
-- Ensure `flutter analyze` reports 0 issues and `flutter test` passes before opening a PR.
-
----
-
-## License
-
-No root `LICENSE` file is currently committed to this repository; until one is added, all rights remain reserved by the repository owner.
-
-The bundled `Cinzel` font is licensed under the SIL Open Font License 1.1 ([`assets/fonts/Cinzel-OFL.txt`](assets/fonts/Cinzel-OFL.txt)).
+No root `LICENSE` file has been added yet. The bundled `Cinzel` font is licensed under the SIL Open Font License 1.1 ([`assets/fonts/Cinzel-OFL.txt`](assets/fonts/Cinzel-OFL.txt)).

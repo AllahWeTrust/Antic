@@ -116,6 +116,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   String _hfPipelineTag = '';
   String _hfLibrary = '';
   String _hfSort = 'downloads';
+  String _registryModalityFilter = 'all'; // all, text, image, audio, video
   List<RemoteRepoSummary> _hfRepos = const [];
   List<RemoteModelArtifact> _hfFiles = const [];
   final Set<String> _hfSelectedPaths = {};
@@ -570,6 +571,33 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         ),
                       ],
                     ),
+                    if (widget.hub.models.isNotEmpty) ...[
+                      const SizedBox(height: Gap.sm),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final (key, label) in const [
+                            ('all', 'All'),
+                            ('text', 'Text'),
+                            ('image', 'Image'),
+                            ('audio', 'Audio'),
+                            ('video', 'Video'),
+                          ])
+                            ChoiceChip(
+                              key: ValueKey('registry-filter-$key'),
+                              label: Text(
+                                label,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              selected: _registryModalityFilter == key,
+                              onSelected: (_) => setState(
+                                () => _registryModalityFilter = key,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: Gap.md),
                     if (widget.hub.models.isEmpty)
                       Text(
@@ -582,8 +610,32 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     else
                       Builder(
                         builder: (context) {
+                          final filteredModels = widget.hub.models.where((m) {
+                            if (_registryModalityFilter == 'all') return true;
+                            final cap = ModelCapabilityClassifier.classify(
+                              repoOrIdentifier: m.sourceRepo.isNotEmpty
+                                  ? m.sourceRepo
+                                  : m.modelIdentifier,
+                              architecture: m.architecture,
+                            );
+                            return switch (_registryModalityFilter) {
+                              'image' => cap.outputs.contains(
+                                  ModelOutputModality.image,
+                                ),
+                              'video' => cap.outputs.contains(
+                                  ModelOutputModality.video,
+                                ),
+                              'audio' => cap.outputs.contains(
+                                    ModelOutputModality.audio,
+                                  ) ||
+                                  cap.inputs.contains(ModelInputModality.audio),
+                              _ => cap.outputs.contains(
+                                  ModelOutputModality.text,
+                                ),
+                            };
+                          }).toList(growable: false);
                           final groups = CanonicalModelResolver
-                              .groupByCanonicalIdentity(widget.hub.models);
+                              .groupByCanonicalIdentity(filteredModels);
                           return ConstrainedBox(
                             constraints: const BoxConstraints(maxHeight: 400),
                             child: ListView.builder(
@@ -1045,17 +1097,39 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 ],
                 const SizedBox(height: 6),
               ],
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Repository files in ${_hfSelectedRepo ?? ''} (${_hfFiles.length}):',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                  Text(
+                    'Repository files in ${_hfSelectedRepo ?? ''} (${_hfFiles.length}):',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
+                  if (_hfMeta?.hasModelIndex == true ||
+                      _hfMeta?.capabilityProfile?.outputs.contains(
+                            ModelOutputModality.image,
+                          ) ==
+                          true)
+                    AnticButton(
+                      key: const ValueKey('hf-acquire-full-repo-btn'),
+                      label: 'Acquire Full Model (${_hfFiles.length} files)',
+                      icon: Icons.download_for_offline_outlined,
+                      onPressed: () {
+                        widget.controller.acquireHuggingFaceRepository(
+                          workspace: widget.workspace,
+                          repoId: _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
+                          files: _hfFiles,
+                          targetDirectory: _storageDirCtrl.text.trim(),
+                          metadata: _hfMeta,
+                          revision: _hfRevisionCtrl.text.trim(),
+                          authToken: _hfTokenCtrl.text.trim(),
+                        );
+                      },
+                    ),
                   if (_hfSelectedPaths.isNotEmpty)
                     AnticButton(
                       label: 'Download Selected (${_hfSelectedPaths.length})',
@@ -1064,26 +1138,40 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         final chosen = _hfFiles
                             .where((f) => _hfSelectedPaths.contains(f.path))
                             .toList(growable: false);
-                        for (final f in chosen) {
-                          widget.controller.startArtifactDownload(
+                        if (_hfMeta?.hasModelIndex == true ||
+                            chosen.length > 1) {
+                          widget.controller.acquireHuggingFaceRepository(
                             workspace: widget.workspace,
-                            source: ModelAcquisitionSource.huggingFace,
                             repoId: _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
-                            modelName: f.name,
-                            variant: f.name,
-                            format: f.format,
-                            quantization: f.quantization,
-                            downloadUrl: f.downloadUrl,
+                            files: chosen,
                             targetDirectory: _storageDirCtrl.text.trim(),
-                            totalBytes: f.sizeBytes,
-                            expectedSha256: f.sha256,
+                            metadata: _hfMeta,
                             revision: _hfRevisionCtrl.text.trim(),
-                            architecture: _hfMeta?.architecture ?? '',
-                            parameterCount: _hfMeta?.parameterCount ?? '',
-                            license: _hfMeta?.license ?? '',
-                            metadataVerified: _hfMeta?.verified ?? false,
                             authToken: _hfTokenCtrl.text.trim(),
                           );
+                        } else {
+                          for (final f in chosen) {
+                            widget.controller.startArtifactDownload(
+                              workspace: widget.workspace,
+                              source: ModelAcquisitionSource.huggingFace,
+                              repoId:
+                                  _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
+                              modelName: f.name,
+                              variant: f.path,
+                              format: f.format,
+                              quantization: f.quantization,
+                              downloadUrl: f.downloadUrl,
+                              targetDirectory: _storageDirCtrl.text.trim(),
+                              totalBytes: f.sizeBytes,
+                              expectedSha256: f.sha256,
+                              revision: _hfRevisionCtrl.text.trim(),
+                              architecture: _hfMeta?.architecture ?? '',
+                              parameterCount: _hfMeta?.parameterCount ?? '',
+                              license: _hfMeta?.license ?? '',
+                              metadataVerified: _hfMeta?.verified ?? false,
+                              authToken: _hfTokenCtrl.text.trim(),
+                            );
+                          }
                         }
                         setState(() => _hfSelectedPaths.clear());
                       },
