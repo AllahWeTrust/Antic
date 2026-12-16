@@ -643,13 +643,20 @@ class ModelAcquisitionService {
       final dir = Directory(task.targetDirectory);
       if (!dir.existsSync()) dir.createSync(recursive: true);
 
-      final fileName = _safeFileName(
-        task.variant.isNotEmpty
-            ? task.variant
-            : Uri.tryParse(task.downloadUrl)?.pathSegments.lastOrNull ??
-                  '${task.modelName}.bin',
-      );
-      final targetPath = p.join(dir.path, fileName);
+      final rawRel = task.variant.isNotEmpty
+          ? task.variant
+          : Uri.tryParse(task.downloadUrl)?.pathSegments.lastOrNull ??
+                '${task.modelName}.bin';
+      final safeSegments = rawRel
+          .replaceAll('\\', '/')
+          .split('/')
+          .where((s) => s.isNotEmpty && s != '.' && s != '..')
+          .map(_safeFileName)
+          .toList(growable: false);
+      final targetPath = safeSegments.isEmpty
+          ? p.join(dir.path, _safeFileName('${task.modelName}.bin'))
+          : p.joinAll([dir.path, ...safeSegments]);
+      await File(targetPath).parent.create(recursive: true);
       final partFile = File('$targetPath.part');
       final existingBytes = partFile.existsSync() ? partFile.lengthSync() : 0;
 

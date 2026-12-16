@@ -5,9 +5,11 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../../domain/media/media_generation.dart';
+import '../../domain/model/canonical_model.dart';
 import '../../domain/model/inference_compatibility.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_blob_store.dart';
@@ -28,6 +30,32 @@ import '../../infrastructure/model/model_acquisition_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
 import '../../infrastructure/playground/playground_tool_executor.dart';
 import '../providers.dart';
+
+/// Image-generation parameters supplied from Model Playground chat controls
+/// when an image-generation model is active.
+class PlaygroundImageParams {
+  const PlaygroundImageParams({
+    this.negativePrompt = '',
+    this.width = 1024,
+    this.height = 1024,
+    this.steps = 8,
+    this.cfgScale = 0.0,
+    this.seed,
+    this.batchSize = 1,
+    this.denoiseStrength = 0.75,
+    this.supportsNegativePrompt = true,
+  });
+
+  final String negativePrompt;
+  final int width;
+  final int height;
+  final int steps;
+  final double cfgScale;
+  final int? seed;
+  final int batchSize;
+  final double denoiseStrength;
+  final bool supportsNegativePrompt;
+}
 
 class ModelHubState {
   const ModelHubState({
@@ -1024,6 +1052,16 @@ class ModelHubController extends Notifier<ModelHubState> {
             .firstOrNull;
         final checksumOk = finalTask?.verifiedChecksum ?? false;
         final modelId = existing?.id ?? _uuid.v4();
+        final capProfile = ModelCapabilityClassifier.classify(
+          repoOrIdentifier: repoId.isNotEmpty ? repoId : modelName,
+          architecture: architecture,
+          filePaths: [variant.isNotEmpty ? variant : modelName],
+        );
+        final modalityCaps = capProfile.toModalityCapabilities();
+        final isImageGen =
+            modalityCaps.contains(ModelModalityCapability.imageGeneration);
+        final linkedEngine =
+            isImageGen ? await _ensureManagedRuntimeConnection() : null;
         await _repo.saveModel(
           WorkspaceModel(
             id: modelId,
@@ -1042,13 +1080,16 @@ class ModelHubController extends Notifier<ModelHubState> {
             license: license,
             localPath: savedPath,
             manifestJson: jsonEncode([variant.isNotEmpty ? variant : modelName]),
+            capabilitiesJson: ModelModalityCapability.encodeSet(modalityCaps),
+            providerConnectionId: linkedEngine?.id,
             validationStatus: checksumOk ? 'verified' : 'registered',
             validationNotes: checksumOk
-                ? 'SHA-256 checksum verified on disk. Configure an inference engine below.'
+                ? 'SHA-256 checksum verified on disk.'
                 : 'Artifact downloaded and registered (no remote SHA-256 provided).',
             inferenceStatus: InferenceConfigStatus.configurationRequired,
-            inferenceNotes:
-                'Configure a compatible local inference engine and run Test Inference.',
+            inferenceNotes: isImageGen
+                ? 'Associated with ANTIC Managed Runtime. Load or prompt to verify readiness.'
+                : 'Configure a compatible local inference engine and run Test Inference.',
             metadataVerified: metadataVerified || checksumOk,
             sizeBytes: finalTask?.downloadedBytes ?? totalBytes,
             checksumSha256: expectedSha256,
