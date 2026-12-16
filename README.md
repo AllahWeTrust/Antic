@@ -2,11 +2,10 @@
   <img src="assets/brand/antic_logo.png" alt="ANTIC Logo" width="136" />
 </p>
 
-<h1 align="center">ANTIC</h1>
+<h1 align="center">ANTIC — Open-Source AI Development Environment</h1>
 
 <p align="center">
-  <strong>An Open-Source AI Development &amp; Experimentation Environment</strong><br />
-  Build intelligence. Experiment with models. Create autonomous systems. Own your AI infrastructure.
+  Build and manage agentic systems. Integrate, create, fine-tune, and train AI models.
 </p>
 
 <p align="center">
