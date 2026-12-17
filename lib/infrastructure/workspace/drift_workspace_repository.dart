@@ -125,8 +125,18 @@ class DriftWorkspaceRepository implements WorkspaceRepository {
       );
 
   @override
-  Future<void> delete(String id) =>
-      (_db.delete(_db.workspaces)..where((t) => t.id.equals(id))).go();
+  Future<void> delete(String id) => _db.transaction(() async {
+    await (_db.delete(_db.workspaceModels)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.providerConnections)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.modelPlaygroundConversations)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.workspaces)..where((t) => t.id.equals(id))).go();
+  });
 
   Workspace _toEntity(WorkspaceRow r) => Workspace(
     id: r.id,

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../application/app_prefs_provider.dart';
 import '../core/theme/antic_colors.dart';
 import '../core/theme/antic_theme.dart';
+import '../core/widgets/antic_keyboard_scroll.dart';
 import '../presentation/onboarding/onboarding_screen.dart';
 import '../presentation/settings/app_settings_screen.dart';
 import '../presentation/studio/agent_studio_screen.dart';
@@ -74,6 +75,9 @@ class AnticApp extends ConsumerWidget {
       darkTheme: AnticTheme.fromPalette(prefs.darkPalette),
       themeMode: prefs.themeMode,
       routerConfig: ref.watch(routerProvider),
+      builder: (context, child) => AnticGlobalKeyboardScroll(
+        child: child ?? const SizedBox.shrink(),
+      ),
     );
   }
 }

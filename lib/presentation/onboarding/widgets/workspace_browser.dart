@@ -553,9 +553,9 @@ class _CenteredState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(Gap.lg),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(Gap.lg),
+      child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

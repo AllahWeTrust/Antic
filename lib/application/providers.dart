@@ -4,6 +4,7 @@ import '../domain/agent/agent_repository.dart';
 import '../domain/media/media_generation.dart';
 import '../domain/model/model_entities.dart';
 import '../domain/model/model_repository.dart';
+import '../domain/model/ollama_catalog.dart';
 import '../domain/platform/native_file_picker.dart';
 import '../domain/platform/tts_service.dart';
 import '../domain/runtime/managed_runtime.dart';
@@ -18,6 +19,7 @@ import '../infrastructure/media/comfyui_adapter.dart';
 import '../infrastructure/media/managed_diffusers_adapter.dart';
 import '../infrastructure/model/model_acquisition_service.dart';
 import '../infrastructure/model/model_provider_gateway.dart';
+import '../infrastructure/model/ollama_web_catalog_adapter.dart';
 import '../infrastructure/network/http_client.dart';
 import '../infrastructure/platform/file_selector_adapter.dart';
 import '../infrastructure/platform/platform_tts_service.dart';
@@ -62,8 +64,15 @@ final modelRepositoryProvider = Provider<ModelRepository>(
   (_) => _InMemoryModelRepository(),
 );
 
+final ollamaCatalogAdapterProvider = Provider<OllamaCatalogAdapter>(
+  (_) => OllamaWebCatalogAdapter(createHttpClient()),
+);
+
 final modelAcquisitionServiceProvider = Provider<ModelAcquisitionService>(
-  (_) => ModelAcquisitionService(createHttpClient()),
+  (ref) => ModelAcquisitionService(
+    createHttpClient(),
+    ollamaCatalog: ref.watch(ollamaCatalogAdapterProvider),
+  ),
 );
 
 final modelProviderGatewayProvider = Provider<ModelProviderGateway>(

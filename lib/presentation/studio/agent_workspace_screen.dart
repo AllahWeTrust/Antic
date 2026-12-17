@@ -13,6 +13,7 @@ import '../../core/theme/antic_theme.dart';
 import '../../core/widgets/agent_icons.dart';
 import '../../core/widgets/antic_button.dart';
 import '../../core/widgets/antic_confirm_dialog.dart';
+import '../../core/widgets/antic_keyboard_scroll.dart';
 import '../../core/widgets/antic_panel.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
@@ -212,12 +213,15 @@ class _AgentWorkspaceScreenState extends ConsumerState<AgentWorkspaceScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                   error: (e, _) => Center(child: InlineMessage.error('$e')),
-                  data: (res) => SingleChildScrollView(
-                    padding: EdgeInsets.all(rs.gap(20)),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 820),
-                        child: _buildTabBody(agent, res),
+                  data: (res) => AnticKeyboardScrollScope(
+                    builder: (context, scrollCtrl) => SingleChildScrollView(
+                      controller: scrollCtrl,
+                      padding: EdgeInsets.all(rs.gap(20)),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 820),
+                          child: _buildTabBody(agent, res),
+                        ),
                       ),
                     ),
                   ),

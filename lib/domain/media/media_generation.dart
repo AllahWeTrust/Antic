@@ -152,11 +152,15 @@ class MediaGenerationProgress {
     required this.stage,
     this.progress = 0.0,
     this.promptId = '',
+    this.previewPath,
+    this.previewStep = 0,
   });
 
   final String stage;
   final double progress;
   final String promptId;
+  final String? previewPath;
+  final int previewStep;
 }
 
 /// Persisted generated image or video asset saved inside workspace storage.

@@ -5,6 +5,7 @@ import '../../../application/agent/studio_controller.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/workspace.dart';
@@ -33,10 +34,12 @@ class WorkspaceSectionView extends ConsumerWidget {
     AnticColors.of(context);
     final hub = ref.watch(modelHubControllerProvider(workspace.id));
 
-    return Center(
-      child: SingleChildScrollView(
+    return AnticKeyboardScrollScope(
+      builder: (context, scrollCtrl) => SingleChildScrollView(
+        controller: scrollCtrl,
         padding: const EdgeInsets.all(Gap.xxl),
-        child: ConstrainedBox(
+        child: Center(
+          child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 740),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -117,6 +120,7 @@ class WorkspaceSectionView extends ConsumerWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }

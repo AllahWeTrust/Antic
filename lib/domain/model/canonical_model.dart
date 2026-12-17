@@ -85,6 +85,20 @@ class ModelCapabilityProfile {
   final bool verifiedFromMetadata;
   final String classificationReason;
 
+  ModelCapabilityProfile copyWith({
+    Set<ModelInputModality>? inputs,
+    Set<ModelOutputModality>? outputs,
+    ModelArtifactRole? artifactRole,
+    bool? verifiedFromMetadata,
+    String? classificationReason,
+  }) => ModelCapabilityProfile(
+    inputs: inputs ?? this.inputs,
+    outputs: outputs ?? this.outputs,
+    artifactRole: artifactRole ?? this.artifactRole,
+    verifiedFromMetadata: verifiedFromMetadata ?? this.verifiedFromMetadata,
+    classificationReason: classificationReason ?? this.classificationReason,
+  );
+
   bool get isMultimodal =>
       inputs.length > 1 ||
       outputs
@@ -180,12 +194,26 @@ class ModelCapabilityClassifier {
       return ModelArtifactRole.loraAdapter;
     }
 
-    if (lowerRepo.contains('-vae') ||
-        lowerRepo.endsWith('vae') ||
-        (lowerFiles.every(
-              (f) => f.contains('vae') || f.endsWith('.json') || f.endsWith('.md'),
-            ) &&
-            lowerFiles.any((f) => f.contains('vae')))) {
+    final hasFullPipeline =
+        pipelineClassName.isNotEmpty ||
+        lowerFiles.any(
+          (f) =>
+              f == 'model_index.json' ||
+              f.endsWith('/model_index.json') ||
+              f.startsWith('unet/') ||
+              f.startsWith('transformer/'),
+        );
+
+    if (!hasFullPipeline &&
+        (lowerRepo.contains('-vae') ||
+            lowerRepo.endsWith('vae') ||
+            (lowerFiles.every(
+                  (f) =>
+                      f.contains('vae') ||
+                      f.endsWith('.json') ||
+                      f.endsWith('.md'),
+                ) &&
+                lowerFiles.any((f) => f.contains('vae'))))) {
       return ModelArtifactRole.vaeComponent;
     }
 
@@ -199,7 +227,9 @@ class ModelCapabilityClassifier {
           f.endsWith('.gguf') ||
           f.endsWith('.onnx') ||
           f.endsWith('.bin') ||
-          f.endsWith('.pt'),
+          f.endsWith('.pt') ||
+          f.endsWith('.pth') ||
+          f.endsWith('.ckpt'),
     );
     if (filePaths.isNotEmpty && !hasWeights) {
       return ModelArtifactRole.tokenizerOnly;

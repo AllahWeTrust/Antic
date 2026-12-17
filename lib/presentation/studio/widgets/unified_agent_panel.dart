@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -19,18 +20,21 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/agent_icons.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_repository.dart';
 import '../../../domain/agent/agent_types.dart';
 import '../../../domain/model/interaction_contract.dart';
 import '../../../domain/model/model_entities.dart';
+import '../../../domain/model/model_specification.dart';
 import '../../../infrastructure/platform/clipboard_image_service.dart';
 import 'agent_capability_sections.dart';
 import 'agent_config_sections.dart';
 import 'icon_picker_dialog.dart';
 import 'live_voice_bar.dart';
+import 'model_info_panel.dart';
 import 'request_inspector_dialog.dart';
-import 'rich_message_renderer.dart';
+import 'shared_chat_widgets.dart';
 
 /// Unified, IDE-inspector-grade Agent Panel combining:
 /// - **Chat** tab (history, Mixed/Human/Agent filters, streaming indicator,
@@ -1122,6 +1126,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   bool _isSending = false;
   String? _activeConvId;
   List<AgentMessage> _messages = const [];
+  final ScrollController _messagesScrollCtrl = ScrollController();
+  final List<({String id, String prompt})> _queuedMessages = [];
+  bool _queueExpanded = true;
   final _draftCtrl = TextEditingController();
   late final FocusNode _draftFocusNode = FocusNode(
     onKeyEvent: (node, event) {
@@ -1172,6 +1179,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       setState(() {
         _activeConvId = null;
         _messages = const [];
+        _queuedMessages.clear();
         _isSending = false;
         _draftCtrl.clear();
         _delegateTargetId = null;
@@ -1185,6 +1193,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
 
   @override
   void dispose() {
+    _messagesScrollCtrl.dispose();
     _draftFocusNode.dispose();
     _draftCtrl.dispose();
     _searchCtrl.dispose();
@@ -1216,6 +1225,13 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     setState(() {
       _activeConvId = id;
       _messages = msgs;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_messagesScrollCtrl.hasClients) {
+        _messagesScrollCtrl.jumpTo(
+          _messagesScrollCtrl.position.maxScrollExtent,
+        );
+      }
     });
   }
 
@@ -1280,9 +1296,55 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     await _selectConversation(id);
   }
 
-  Future<void> _sendMessage() async {
-    final text = _draftCtrl.text.trim();
-    if (text.isEmpty || _isSending) return;
+  Future<void> _editQueuedAgentMessage(({String id, String prompt}) item) async {
+    final ctrl = TextEditingController(text: item.prompt);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnticColors.obsidian,
+        title: const Text('Edit Queued Message', style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 4,
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+          decoration: const InputDecoration(labelText: 'Prompt'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          AnticButton(
+            label: 'Save',
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result != null && result.trim().isNotEmpty && mounted) {
+      setState(() {
+        final idx = _queuedMessages.indexWhere((q) => q.id == item.id);
+        if (idx >= 0) {
+          _queuedMessages[idx] = (id: item.id, prompt: result.trim());
+        }
+      });
+    }
+  }
+
+  Future<void> _sendMessage({String? overridePrompt}) async {
+    final text = (overridePrompt ?? _draftCtrl.text).trim();
+    if (text.isEmpty) return;
+    if (_isSending) {
+      // Queue follow-up while agent is busy (Antigravity-style steering queue).
+      if (overridePrompt == null) _draftCtrl.clear();
+      setState(() {
+        _queuedMessages.add((id: _uuid.v4(), prompt: text));
+      });
+      return;
+    }
     var convId = _activeConvId;
     if (convId == null) {
       convId = _uuid.v4();
@@ -1436,7 +1498,11 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       );
       events.addAll(turn.timelineEvents);
 
-      final reply = turn.finalResponse.text;
+      final rawReply = turn.finalResponse.text;
+      final reasoning = turn.finalResponse.reasoningText.trim();
+      final reply = reasoning.isNotEmpty && !rawReply.contains('<think>')
+          ? '<think>$reasoning</think>\n$rawReply'
+          : rawReply;
       if (reply.isEmpty) {
         execStatus = ExecutionStatus.failed;
         events.add('Model returned an empty response');
@@ -1499,6 +1565,13 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       );
       if (mounted) {
         setState(() => _isSending = false);
+        if (_queuedMessages.isNotEmpty) {
+          final next = _queuedMessages.removeAt(0);
+          setState(() {});
+          unawaited(
+            Future.microtask(() => _sendMessage(overridePrompt: next.prompt)),
+          );
+        }
       }
     }
   }
@@ -1619,7 +1692,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             final showSidebar = _showHistory && !narrow;
             final chatColumn = Column(
               children: [
-                _buildChatToolbar(narrow),
+                _buildChatToolbar(narrow, res),
                 const Divider(height: 1),
                 Expanded(
                   child: Stack(
@@ -1688,8 +1761,26 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     );
   }
 
-  Widget _buildChatToolbar(bool narrow) {
+  Widget _buildChatToolbar(bool narrow, AgentResourcesBundle res) {
     final historyVisible = narrow ? _narrowHistoryOpen : _showHistory;
+    final hub = ref.watch(modelHubControllerProvider(widget.workspaceId));
+    final boundModel = (res.brain.primaryModelId != null
+            ? hub.models
+                .where((m) => m.id == res.brain.primaryModelId)
+                .firstOrNull
+            : null) ??
+        hub.models
+            .where(
+              (m) =>
+                  m.modelIdentifier == res.brain.modelName ||
+                  m.name == res.brain.modelName,
+            )
+            .firstOrNull;
+    final boundConn = boundModel?.providerConnectionId == null
+        ? null
+        : hub.providers
+            .where((p) => p.id == boundModel!.providerConnectionId)
+            .firstOrNull;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       color: AnticColors.surfaceInput,
@@ -1722,6 +1813,22 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               ),
           ],
           const Spacer(),
+          if (boundModel != null) ...[
+            _HeaderIconBtn(
+              key: const ValueKey('agent-chat-model-info'),
+              tooltip: ModelSpecificationResolver.resolve(
+                boundModel,
+                connection: boundConn,
+              ).shortHoverSummary,
+              icon: Icons.info_outline_rounded,
+              onTap: () => showModelInfoPanel(
+                context,
+                model: boundModel,
+                connection: boundConn,
+              ),
+            ),
+            const SizedBox(width: 2),
+          ],
           _HeaderIconBtn(
             key: const ValueKey('chat-request-inspector'),
             tooltip: 'Inspect Provider Requests',
@@ -1914,6 +2021,38 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                                   ),
                                 ),
                               ),
+                              InkWell(
+                                onTap: () async {
+                                  final ok = await confirmAnticDelete(
+                                    context,
+                                    title: 'Delete Chat?',
+                                    message:
+                                        'Delete "${c.title}" and all its messages?',
+                                    confirmLabel: 'Delete',
+                                  );
+                                  if (ok) {
+                                    await _repo.deleteConversation(c.id);
+                                    if (_activeConvId == c.id && mounted) {
+                                      setState(() {
+                                        _activeConvId = null;
+                                        _messages = const [];
+                                      });
+                                    }
+                                    ref.invalidate(
+                                      agentResourcesProvider(widget.agent.id),
+                                    );
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(4),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 13,
+                                    color: AnticColors.textMuted,
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -1950,11 +2089,14 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         final sidePad = paneBox.maxWidth >= 900
             ? ((paneBox.maxWidth - contentMaxW) / 2).clamp(Gap.md, 400.0)
             : Gap.md;
-        return SelectionArea(
-          child: ListView.builder(
-          padding: EdgeInsets.symmetric(horizontal: sidePad, vertical: Gap.md),
-          scrollCacheExtent: const ScrollCacheExtent.pixels(220),
-          itemCount: _messages.length + (showThinking ? 1 : 0),
+        return AnticKeyboardScrollScope(
+          controller: _messagesScrollCtrl,
+          builder: (context, scrollCtrl) => SelectionArea(
+            child: ListView.builder(
+              controller: scrollCtrl,
+              padding: EdgeInsets.symmetric(horizontal: sidePad, vertical: Gap.md),
+              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+              itemCount: _messages.length + (showThinking ? 1 : 0),
           itemBuilder: (context, i) {
             if (i == _messages.length) {
               return Align(
@@ -2079,19 +2221,11 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                           ),
                         ],
                       )
-                    : () {
-                        final split = splitThinkTags(m.content);
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (split.thinking.isNotEmpty) ...[
-                              AnticThinkingAccordion(
-                                thinkingText: split.thinking,
-                              ),
-                              const SizedBox(height: 4),
-                            ],
-                            RichMessageRenderer(content: split.body),
-                            const SizedBox(height: 4),
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          AnticAssistantReplyBody(content: m.content),
+                          const SizedBox(height: 4),
                           Builder(
                             builder: (context) {
                               final sp = ref.watch(
@@ -2188,11 +2322,11 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                             },
                           ),
                         ],
-                      );
-                    }(),
+                      ),
               ),
             );
           },
+        ),
         ),
         );
       },
@@ -2290,11 +2424,15 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         id.contains('opus-4')) {
       return const ['Off', 'Standard', 'Extended'];
     }
-    if (id.contains('gemini-2.5') || id.contains('thinking')) {
+    if (id.contains('gemini-2.5') ||
+        id.contains('gemini-3') ||
+        id.contains('qwen3') ||
+        id.contains('deepseek-r1') ||
+        id.contains('thinking')) {
       return const ['Off', 'Low', 'Medium', 'High'];
     }
-    if (id.contains('r1') || id.contains('qwq') || id.contains('reason')) {
-      return const ['Auto'];
+    if (id.contains('qwq') || id.contains('reason')) {
+      return const ['Off', 'Low', 'Medium', 'High'];
     }
     return const [];
   }
@@ -2343,8 +2481,51 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         color: AnticColors.surfaceRaised,
         border: Border(top: BorderSide(color: AnticColors.hairline)),
       ),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (_queuedMessages.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: AnticQueuedMessagesPanel(
+                items: [
+                  for (final q in _queuedMessages)
+                    AnticQueuedChatItem(id: q.id, prompt: q.prompt),
+                ],
+                expanded: _queueExpanded,
+                subtitle: 'Sends after agent finishes working',
+                onToggleExpanded: () =>
+                    setState(() => _queueExpanded = !_queueExpanded),
+                onReorder: (oldIdx, newIdx) {
+                  setState(() {
+                    final item = _queuedMessages.removeAt(oldIdx);
+                    _queuedMessages.insert(newIdx, item);
+                  });
+                },
+                onSteer: (msgId) {
+                  setState(() {
+                    final idx = _queuedMessages.indexWhere((q) => q.id == msgId);
+                    if (idx > 0) {
+                      final moved = _queuedMessages.removeAt(idx);
+                      _queuedMessages.insert(0, moved);
+                    }
+                  });
+                },
+                onEdit: (item) {
+                  final match = _queuedMessages
+                      .where((q) => q.id == item.id)
+                      .firstOrNull;
+                  if (match != null) _editQueuedAgentMessage(match);
+                },
+                onDelete: (msgId) => setState(
+                  () => _queuedMessages.removeWhere((q) => q.id == msgId),
+                ),
+              ),
+            ),
+          ],
+          Row(
+            children: [
           Tooltip(
             message: 'Attach file reference',
             child: InkWell(
@@ -2537,6 +2718,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             ),
           ),
         ],
+      ),
+      ],
       ),
     );
   }

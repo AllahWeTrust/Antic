@@ -171,12 +171,13 @@ class HardwareDetector {
       return const [];
     }
 
-    // Also query header output for CUDA Version: XX.X
+    // Also query header output for `CUDA Version: XX.X` or newer 600-series
+    // `CUDA UMD Version: XX.X`.
     var maxCuda = '';
     final headerRes = await _run('nvidia-smi', const []);
     if (headerRes.exitCode == 0) {
       final m = RegExp(
-        r'CUDA Version:\s*(\d+\.\d+)',
+        r'CUDA(?:\s+\w+)?\s+Version:\s*(\d+\.\d+)',
         caseSensitive: false,
       ).firstMatch(headerRes.stdout);
       if (m != null) maxCuda = m.group(1)!;

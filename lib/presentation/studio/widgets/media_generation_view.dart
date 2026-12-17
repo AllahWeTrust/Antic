@@ -10,6 +10,7 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../domain/media/media_generation.dart';
 import '../../../domain/runtime/managed_runtime.dart';
@@ -164,9 +165,11 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
     final showNegPrompt = selectedSpec?.supportsNegativePrompt ?? true;
     final showGuidance = selectedSpec?.supportsGuidanceScale ?? true;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(Gap.lg),
-      child: Center(
+    return AnticKeyboardScrollScope(
+      builder: (context, scrollCtrl) => SingleChildScrollView(
+        controller: scrollCtrl,
+        padding: const EdgeInsets.all(Gap.lg),
+        child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 920),
           child: Column(
@@ -756,6 +759,7 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

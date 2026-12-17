@@ -26,6 +26,10 @@ abstract interface class LocalWorkspaceStorage {
   /// after [to] is safely written.
   Future<void> move(String from, String to);
 
+  /// Returns `true` when [location] contains only ANTIC boilerplate
+  /// (`antic-workspace.json` and/or empty folders) with no user files or models.
+  Future<bool> isBoilerplateOnly(String location);
+
   /// Deletes the workspace folder at [location] from local storage.
   Future<void> delete(String location);
 }

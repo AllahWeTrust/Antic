@@ -16,14 +16,25 @@ import '../../../domain/model/model_types.dart';
 import '../../../domain/model/universal_connector.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/model/model_provider_gateway.dart';
-import '../../../infrastructure/model/provider_request_templates.dart';
-import '../../../infrastructure/model/universal_connector_engine.dart';
 
-enum _ConnectorTab { connection, request, response, models, test }
+enum _WireProtocolMode {
+  auto('Auto'),
+  openai('OpenAI-Compatible'),
+  anthropic('Anthropic'),
+  gemini('Gemini'),
+  custom('Custom');
 
-/// Provider-independent Universal AI API Connector workspace.
-/// Replaces hardcoded provider-button catalogs with one minimal, configurable
-/// 5-tab connector: Connection | Request | Response | Models | Test.
+  const _WireProtocolMode(this.label);
+  final String label;
+}
+
+/// Surgical, passe-partout Cloud AI API Connector.
+///
+/// Paste any endpoint URL + API key + model ID: ANTIC automatically forms the
+/// right wire request for OpenAI-compatible providers (OpenAI, OpenRouter,
+/// Groq, DeepSeek, Mistral, Together, xAI, vLLM, LiteLLM, etc.), Anthropic
+/// Messages, Google Gemini, or any custom HTTP/JSON/SSE endpoint via the
+/// optional Advanced override drawer.
 class UniversalConnectorView extends ConsumerStatefulWidget {
   const UniversalConnectorView({
     super.key,
@@ -43,96 +54,141 @@ class UniversalConnectorView extends ConsumerStatefulWidget {
 
 class _UniversalConnectorViewState
     extends ConsumerState<UniversalConnectorView> {
-  _ConnectorTab _tab = _ConnectorTab.connection;
   String? _editingConnId;
-  UniversalConnectorDefinition _def = const UniversalConnectorDefinition();
+  _WireProtocolMode _protocolMode = _WireProtocolMode.auto;
+  bool _showAdvanced = false;
+  bool _obscureKey = true;
 
-  // Connection tab
+  // Core passe-partout fields
+  final _urlCtrl = TextEditingController();
+  final _apiKeyCtrl = TextEditingController();
+  final _modelIdCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
-  final _baseUrlCtrl = TextEditingController();
+
+  // Advanced overrides (auto-populated from detected protocol)
+  UniversalConnectorDefinition _def = const UniversalConnectorDefinition();
   final _pathCtrl = TextEditingController(text: '/chat/completions');
   final _authFieldCtrl = TextEditingController(text: 'Authorization');
-  final _apiKeyCtrl = TextEditingController();
   final _headersCtrl = TextEditingController(
     text: 'Content-Type: application/json',
   );
   final _queryCtrl = TextEditingController();
-
-  // Request tab
   final _bodyTemplateCtrl = TextEditingController();
-  final _humanRoleCtrl = TextEditingController(text: 'user');
-  final _agentRoleCtrl = TextEditingController(text: 'assistant');
-  final _systemRoleCtrl = TextEditingController(text: 'system');
-
-  // Response tab
   final _textPathCtrl = TextEditingController();
   final _reasoningPathCtrl = TextEditingController();
-  final _toolCallsPathCtrl = TextEditingController();
-  final _finishPathCtrl = TextEditingController();
-  final _errorPathCtrl = TextEditingController();
-  final _inTokPathCtrl = TextEditingController();
-  final _outTokPathCtrl = TextEditingController();
   final _streamDeltaCtrl = TextEditingController();
-  final _streamDoneCtrl = TextEditingController();
-
-  // Models tab
   final _modelsPathCtrl = TextEditingController();
-  final _modelsListPathCtrl = TextEditingController();
-  final _modelIdFieldCtrl = TextEditingController();
-  final _manualModelCtrl = TextEditingController();
+
   List<String> _discoveredModels = const [];
   bool _discovering = false;
-
-  // Test tab
-  final _testModelCtrl = TextEditingController();
-  final _testPromptCtrl = TextEditingController(text: 'Reply with OK.');
-  bool _testStream = false;
   bool _testing = false;
   ConnectorDiagnosticResult? _diag;
-
   String? _notice;
   bool _noticeIsError = false;
 
   @override
   void initState() {
     super.initState();
-    _syncControllersFromDef(_def);
+    _applyProtocolTemplate(_WireProtocolMode.openai, overwriteUrl: false);
   }
 
   @override
   void dispose() {
+    _urlCtrl.dispose();
+    _apiKeyCtrl.dispose();
+    _modelIdCtrl.dispose();
     _nameCtrl.dispose();
-    _baseUrlCtrl.dispose();
     _pathCtrl.dispose();
     _authFieldCtrl.dispose();
-    _apiKeyCtrl.dispose();
     _headersCtrl.dispose();
     _queryCtrl.dispose();
     _bodyTemplateCtrl.dispose();
-    _humanRoleCtrl.dispose();
-    _agentRoleCtrl.dispose();
-    _systemRoleCtrl.dispose();
     _textPathCtrl.dispose();
     _reasoningPathCtrl.dispose();
-    _toolCallsPathCtrl.dispose();
-    _finishPathCtrl.dispose();
-    _errorPathCtrl.dispose();
-    _inTokPathCtrl.dispose();
-    _outTokPathCtrl.dispose();
     _streamDeltaCtrl.dispose();
-    _streamDoneCtrl.dispose();
     _modelsPathCtrl.dispose();
-    _modelsListPathCtrl.dispose();
-    _modelIdFieldCtrl.dispose();
-    _manualModelCtrl.dispose();
-    _testModelCtrl.dispose();
-    _testPromptCtrl.dispose();
     super.dispose();
   }
 
-  void _syncControllersFromDef(UniversalConnectorDefinition d) {
-    _nameCtrl.text = d.name;
-    _baseUrlCtrl.text = d.baseUrl;
+  /// Auto-detects the wire protocol from any pasted URL without requiring a
+  /// hardcoded list of every provider on earth.
+  _WireProtocolMode _detectProtocolFromUrl(String rawUrl) {
+    final lower = rawUrl.trim().toLowerCase();
+    if (lower.contains('anthropic.com') || lower.endsWith('/messages')) {
+      return _WireProtocolMode.anthropic;
+    }
+    if (lower.contains('generativelanguage.googleapis.com') ||
+        lower.contains(':generatecontent')) {
+      return _WireProtocolMode.gemini;
+    }
+    return _WireProtocolMode.openai;
+  }
+
+  /// Splits a pasted URL if the user included an explicit path like
+  /// `/chat/completions` or `/messages`.
+  (String baseUrl, String? explicitPath) _splitUrl(String raw) {
+    final s = raw.trim().replaceAll(RegExp(r'/+$'), '');
+    for (final suffix in ['/chat/completions', '/messages', '/responses']) {
+      if (s.toLowerCase().endsWith(suffix)) {
+        return (
+          s.substring(0, s.length - suffix.length),
+          suffix,
+        );
+      }
+    }
+    return (s, null);
+  }
+
+  String _inferNameFromUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    final host = (uri?.host ?? '').toLowerCase();
+    if (host.isEmpty) return 'Cloud API';
+    if (host.contains('openai.com')) return 'OpenAI';
+    if (host.contains('anthropic.com')) return 'Anthropic';
+    if (host.contains('googleapis.com')) return 'Google Gemini';
+    if (host.contains('openrouter.ai')) return 'OpenRouter';
+    if (host.contains('groq.com')) return 'Groq';
+    if (host.contains('deepseek.com')) return 'DeepSeek';
+    if (host.contains('mistral.ai')) return 'Mistral';
+    if (host.contains('x.ai')) return 'xAI';
+    if (host.contains('together.')) return 'Together AI';
+    if (host.contains('fireworks.ai')) return 'Fireworks AI';
+    if (host.contains('perplexity.ai')) return 'Perplexity';
+    final clean = host.replaceFirst(RegExp(r'^(api|www)\.'), '');
+    final first = clean.split('.').first;
+    return first.isEmpty
+        ? host
+        : '${first[0].toUpperCase()}${first.substring(1)}';
+  }
+
+  UniversalConnectorDefinition _templateForMode(_WireProtocolMode mode) {
+    return switch (mode) {
+      _WireProtocolMode.anthropic =>
+        UniversalConnectorBlueprints.all['Messages API (x-api-key)']!,
+      _WireProtocolMode.gemini =>
+        UniversalConnectorBlueprints.all['GenerateContent API (?key=)']!,
+      _WireProtocolMode.openai ||
+      _WireProtocolMode.auto ||
+      _WireProtocolMode.custom =>
+        UniversalConnectorBlueprints.all['Chat Completions (JSON / SSE)']!,
+    };
+  }
+
+  void _applyProtocolTemplate(
+    _WireProtocolMode mode, {
+    bool overwriteUrl = false,
+  }) {
+    final tpl = _templateForMode(mode);
+    _def = tpl.copyWith(
+      baseUrl: overwriteUrl ? tpl.baseUrl : _urlCtrl.text.trim(),
+      name: _nameCtrl.text.trim().isNotEmpty
+          ? _nameCtrl.text.trim()
+          : _inferNameFromUrl(_urlCtrl.text),
+    );
+    _syncAdvancedControllersFromDef(_def);
+  }
+
+  void _syncAdvancedControllersFromDef(UniversalConnectorDefinition d) {
     _pathCtrl.text = d.endpointPath;
     _authFieldCtrl.text = d.authFieldName;
     _headersCtrl.text = d.headers.entries
@@ -142,21 +198,24 @@ class _UniversalConnectorViewState
         .map((e) => '${e.key}=${e.value}')
         .join('\n');
     _bodyTemplateCtrl.text = d.bodyTemplateJson;
-    _humanRoleCtrl.text = d.humanRole;
-    _agentRoleCtrl.text = d.agentRole;
-    _systemRoleCtrl.text = d.systemRole;
     _textPathCtrl.text = d.textPath;
     _reasoningPathCtrl.text = d.reasoningPath;
-    _toolCallsPathCtrl.text = d.toolCallsPath;
-    _finishPathCtrl.text = d.finishReasonPath;
-    _errorPathCtrl.text = d.errorPath;
-    _inTokPathCtrl.text = d.inputTokensPath;
-    _outTokPathCtrl.text = d.outputTokensPath;
     _streamDeltaCtrl.text = d.streamTextDeltaPath;
-    _streamDoneCtrl.text = d.streamDoneSentinel;
     _modelsPathCtrl.text = d.modelsDiscoveryPath;
-    _modelsListPathCtrl.text = d.modelsListPath;
-    _modelIdFieldCtrl.text = d.modelIdField;
+  }
+
+  void _onUrlChanged(String val) {
+    if (_protocolMode == _WireProtocolMode.auto) {
+      final detected = _detectProtocolFromUrl(val);
+      final (base, explicitPath) = _splitUrl(val);
+      final tpl = _templateForMode(detected);
+      _def = tpl.copyWith(
+        baseUrl: base,
+        endpointPath: explicitPath ?? tpl.endpointPath,
+      );
+      _syncAdvancedControllersFromDef(_def);
+    }
+    setState(() {});
   }
 
   Map<String, String> _parseKv(String raw, String sep) {
@@ -171,40 +230,28 @@ class _UniversalConnectorViewState
     return out;
   }
 
-  UniversalConnectorDefinition _buildCurrentDef() => _def.copyWith(
-    name: _nameCtrl.text.trim().isEmpty
-        ? 'API Connector'
-        : _nameCtrl.text.trim(),
-    baseUrl: _baseUrlCtrl.text.trim(),
-    endpointPath: _pathCtrl.text.trim(),
-    authFieldName: _authFieldCtrl.text.trim(),
-    headers: _parseKv(_headersCtrl.text, ':'),
-    queryParams: _parseKv(_queryCtrl.text, '='),
-    bodyTemplateJson: _bodyTemplateCtrl.text,
-    humanRole: _humanRoleCtrl.text.trim().isEmpty
-        ? 'user'
-        : _humanRoleCtrl.text.trim(),
-    agentRole: _agentRoleCtrl.text.trim().isEmpty
-        ? 'assistant'
-        : _agentRoleCtrl.text.trim(),
-    systemRole: _systemRoleCtrl.text.trim().isEmpty
-        ? 'system'
-        : _systemRoleCtrl.text.trim(),
-    textPath: _textPathCtrl.text.trim(),
-    reasoningPath: _reasoningPathCtrl.text.trim(),
-    toolCallsPath: _toolCallsPathCtrl.text.trim(),
-    finishReasonPath: _finishPathCtrl.text.trim(),
-    errorPath: _errorPathCtrl.text.trim(),
-    inputTokensPath: _inTokPathCtrl.text.trim(),
-    outputTokensPath: _outTokPathCtrl.text.trim(),
-    streamTextDeltaPath: _streamDeltaCtrl.text.trim(),
-    streamDoneSentinel: _streamDoneCtrl.text.trim(),
-    modelsDiscoveryPath: _modelsPathCtrl.text.trim(),
-    modelsListPath: _modelsListPathCtrl.text.trim(),
-    modelIdField: _modelIdFieldCtrl.text.trim().isEmpty
-        ? 'id'
-        : _modelIdFieldCtrl.text.trim(),
-  );
+  UniversalConnectorDefinition _buildCurrentDef() {
+    final (baseUrl, explicitPath) = _splitUrl(_urlCtrl.text);
+    final resolvedName = _nameCtrl.text.trim().isNotEmpty
+        ? _nameCtrl.text.trim()
+        : _inferNameFromUrl(baseUrl);
+    final effectivePath = _pathCtrl.text.trim().isNotEmpty
+        ? _pathCtrl.text.trim()
+        : (explicitPath ?? _def.endpointPath);
+    return _def.copyWith(
+      name: resolvedName,
+      baseUrl: baseUrl,
+      endpointPath: effectivePath,
+      authFieldName: _authFieldCtrl.text.trim(),
+      headers: _parseKv(_headersCtrl.text, ':'),
+      queryParams: _parseKv(_queryCtrl.text, '='),
+      bodyTemplateJson: _bodyTemplateCtrl.text,
+      textPath: _textPathCtrl.text.trim(),
+      reasoningPath: _reasoningPathCtrl.text.trim(),
+      streamTextDeltaPath: _streamDeltaCtrl.text.trim(),
+      modelsDiscoveryPath: _modelsPathCtrl.text.trim(),
+    );
+  }
 
   ProviderConnection _previewConnection(UniversalConnectorDefinition d) =>
       ProviderConnection(
@@ -218,12 +265,12 @@ class _UniversalConnectorViewState
         templateConfigJson: jsonEncode(d.toJson()),
       );
 
-  Future<ProviderConnection?> _saveConnector() async {
+  Future<ProviderConnection?> _saveConnector({bool registerModel = true}) async {
     final d = _buildCurrentDef();
     if (d.baseUrl.isEmpty) {
       setState(() {
         _noticeIsError = true;
-        _notice = 'Base URL is required.';
+        _notice = 'Enter an endpoint URL first (e.g. https://api.openai.com/v1).';
       });
       return null;
     }
@@ -232,7 +279,7 @@ class _UniversalConnectorViewState
     } catch (e) {
       setState(() {
         _noticeIsError = true;
-        _notice = 'Invalid Request Body JSON: $e';
+        _notice = 'Invalid Request Body JSON in Advanced: $e';
       });
       return null;
     }
@@ -246,14 +293,80 @@ class _UniversalConnectorViewState
       requestTemplate: ProviderRequestTemplateKind.customTemplate,
       templateConfigJson: jsonEncode(d.toJson()),
     );
+
+    final modelId = _modelIdCtrl.text.trim();
+    if (registerModel && modelId.isNotEmpty) {
+      await widget.controller.registerRemoteModel(
+        provider: saved,
+        modelIdentifier: modelId,
+        displayName: modelId,
+      );
+    }
+
     if (!mounted) return saved;
     setState(() {
       _editingConnId = saved.id;
       _def = d;
       _noticeIsError = false;
-      _notice = 'Connector "${saved.name}" saved.';
+      _notice = registerModel && modelId.isNotEmpty
+          ? 'Connected "${saved.name}" and registered model "$modelId".'
+          : 'Connected "${saved.name}".';
     });
     return saved;
+  }
+
+  Future<void> _fetchModels() async {
+    final saved = await _saveConnector(registerModel: false);
+    if (saved == null) return;
+    setState(() => _discovering = true);
+    final res = await widget.controller.verifyProvider(saved);
+    if (!mounted) return;
+    setState(() {
+      _discovering = false;
+      _discoveredModels = res.discoveredModels;
+      _noticeIsError = !res.ok;
+      _notice = res.ok
+          ? (res.discoveredModels.isEmpty
+              ? 'Connected to "${saved.name}" (endpoint did not list models; type a Model ID manually).'
+              : 'Fetched ${res.discoveredModels.length} model(s) from "${saved.name}". Click any chip to add it.')
+          : res.message;
+    });
+  }
+
+  Future<void> _runLiveTest() async {
+    final d = _buildCurrentDef();
+    if (d.baseUrl.isEmpty) {
+      setState(() {
+        _noticeIsError = true;
+        _notice = 'Enter an endpoint URL first.';
+      });
+      return;
+    }
+    final modelId = _modelIdCtrl.text.trim();
+    if (modelId.isEmpty) {
+      setState(() {
+        _noticeIsError = true;
+        _notice = 'Enter or select a Model ID to test the request.';
+      });
+      return;
+    }
+    setState(() {
+      _testing = true;
+      _diag = null;
+      _notice = null;
+    });
+    final res = await ref.read(modelProviderGatewayProvider).runConnectorTest(
+          connection: _previewConnection(d),
+          def: d,
+          modelIdentifier: modelId,
+          prompt: 'Reply with OK.',
+          stream: false,
+        );
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      _diag = res;
+    });
   }
 
   void _loadConnectionForEdit(ProviderConnection conn) {
@@ -265,147 +378,30 @@ class _UniversalConnectorViewState
         );
     setState(() {
       _editingConnId = conn.id;
+      _protocolMode = _WireProtocolMode.custom;
       _def = parsed.copyWith(name: conn.name, baseUrl: conn.endpointUrl);
+      _urlCtrl.text = conn.endpointUrl;
       _apiKeyCtrl.text = conn.apiKey;
-      _syncControllersFromDef(_def);
+      _nameCtrl.text = conn.name;
+      _syncAdvancedControllersFromDef(_def);
       _discoveredModels = const [];
       _diag = null;
       _notice = null;
     });
   }
 
-  Future<void> _duplicateConnection(ProviderConnection conn) async {
-    final parsed =
-        UniversalConnectorDefinition.tryParse(conn.templateConfigJson) ??
-        UniversalConnectorDefinition(
-          name: conn.name,
-          baseUrl: conn.endpointUrl,
-        );
-    final dup = parsed.copyWith(name: '${conn.name} (Copy)');
-    await widget.controller.saveProvider(
-      kind: ProviderKind.customEndpoint,
-      name: dup.name,
-      endpointUrl: conn.endpointUrl,
-      apiKey: conn.apiKey,
-      requestTemplate: ProviderRequestTemplateKind.customTemplate,
-      templateConfigJson: jsonEncode(dup.toJson()),
-    );
-    if (mounted) {
-      setState(() {
-        _noticeIsError = false;
-        _notice = 'Duplicated "${conn.name}".';
-      });
-    }
-  }
-
-  Future<void> _openImportDialog() async {
-    final ctrl = TextEditingController();
-    String? err;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
-          backgroundColor: AnticColors.obsidian,
-          title: const Text('Import Connector JSON or OpenAPI Spec'),
-          content: SizedBox(
-            width: 520,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: ctrl,
-                  maxLines: 10,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-                  decoration: const InputDecoration(
-                    hintText:
-                        'Paste an exported ANTIC Connector JSON or OpenAPI 3.x JSON…',
-                  ),
-                ),
-                if (err != null) ...[
-                  const SizedBox(height: 8),
-                  InlineMessage.error(err!),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            AnticButton(
-              label: 'Cancel',
-              variant: AnticButtonVariant.ghost,
-              onPressed: () => Navigator.of(ctx).pop(),
-            ),
-            AnticButton(
-              label: 'Import',
-              onPressed: () {
-                try {
-                  final imported = UniversalConnectorImporter.importJson(
-                    ctrl.text,
-                  );
-                  setState(() {
-                    _editingConnId = null;
-                    _def = imported;
-                    _syncControllersFromDef(imported);
-                    _noticeIsError = false;
-                    _notice = 'Imported "${imported.name}". Review and Save.';
-                  });
-                  Navigator.of(ctx).pop();
-                } catch (e) {
-                  setModal(
-                    () => err = e.toString().replaceFirst('Exception: ', ''),
-                  );
-                }
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-    ctrl.dispose();
-  }
-
-  Future<void> _discoverModels() async {
-    final saved = await _saveConnector();
-    if (saved == null) return;
-    setState(() => _discovering = true);
-    final res = await widget.controller.verifyProvider(saved);
-    if (!mounted) return;
+  void _resetForm() {
     setState(() {
-      _discovering = false;
-      _discoveredModels = res.discoveredModels;
-      _noticeIsError = !res.ok;
-      _notice = res.message;
-    });
-  }
-
-  Future<void> _runLiveTest() async {
-    final d = _buildCurrentDef();
-    if (d.baseUrl.isEmpty) {
-      setState(() {
-        _noticeIsError = true;
-        _notice = 'Enter a Base URL in Connection first.';
-      });
-      return;
-    }
-    setState(() {
-      _testing = true;
+      _editingConnId = null;
+      _protocolMode = _WireProtocolMode.auto;
+      _urlCtrl.clear();
+      _apiKeyCtrl.clear();
+      _modelIdCtrl.clear();
+      _nameCtrl.clear();
+      _discoveredModels = const [];
       _diag = null;
-    });
-    final res = await ref.read(modelProviderGatewayProvider).runConnectorTest(
-          connection: _previewConnection(d),
-          def: d,
-          modelIdentifier: _testModelCtrl.text.trim().isEmpty
-              ? 'default-model'
-              : _testModelCtrl.text.trim(),
-          prompt: _testPromptCtrl.text.trim().isEmpty
-              ? 'Reply with OK.'
-              : _testPromptCtrl.text.trim(),
-          stream: _testStream,
-        );
-    if (!mounted) return;
-    setState(() {
-      _testing = false;
-      _diag = res;
+      _notice = null;
+      _applyProtocolTemplate(_WireProtocolMode.openai, overwriteUrl: false);
     });
   }
 
@@ -415,898 +411,621 @@ class _UniversalConnectorViewState
         .where(
           (p) =>
               p.kind != ProviderKind.ollama &&
-              p.kind != ProviderKind.lmStudio,
+              p.kind != ProviderKind.lmStudio &&
+              p.kind != ProviderKind.anticManagedRuntime &&
+              p.kind != ProviderKind.comfyUi,
         )
         .toList(growable: false);
+
+    final effectiveMode = _protocolMode == _WireProtocolMode.auto
+        ? _detectProtocolFromUrl(_urlCtrl.text)
+        : _protocolMode;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Top minimal toolbar (NO provider buttons — optional blueprints + Import/Export)
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        // Compact header + wire format badge
+        Row(
           children: [
-            PopupMenuButton<String>(
-              tooltip: 'Load optional reusable blueprint',
-              color: AnticColors.obsidian,
-              onSelected: (key) {
-                final bp = UniversalConnectorBlueprints.all[key];
-                if (bp == null) return;
-                setState(() {
-                  _editingConnId = null;
-                  _def = bp;
-                  _syncControllersFromDef(bp);
-                  _noticeIsError = false;
-                  _notice = 'Loaded blueprint "$key".';
-                });
-              },
-              itemBuilder: (_) => [
-                for (final k in UniversalConnectorBlueprints.all.keys)
-                  PopupMenuItem<String>(
-                    value: k,
-                    child: Text(k, style: const TextStyle(fontSize: 12)),
-                  ),
-              ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  color: AnticColors.surfaceInput,
-                  border: Border.all(color: AnticColors.hairline),
+            Expanded(
+              child: Text(
+                'Connect any cloud or remote AI API — OpenAI, Anthropic, Gemini, OpenRouter, Groq, DeepSeek, or custom HTTP.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: AnticColors.textSecondary,
                 ),
+              ),
+            ),
+            if (_editingConnId != null)
+              TextButton.icon(
+                icon: const Icon(Icons.add_rounded, size: 15),
+                label: const Text('New', style: TextStyle(fontSize: 12)),
+                onPressed: _resetForm,
+              ),
+          ],
+        ),
+        const SizedBox(height: Gap.sm),
+
+        // 1. Endpoint URL + Protocol Auto-Detect
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 3,
+              child: TextField(
+                key: const ValueKey('cloud-connector-url'),
+                controller: _urlCtrl,
+                onChanged: _onUrlChanged,
+                decoration: const InputDecoration(
+                  labelText: 'API Endpoint URL',
+                  hintText:
+                      'https://api.openai.com/v1 · api.anthropic.com/v1 · generativelanguage.googleapis.com/v1beta',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: Gap.sm),
+            SizedBox(
+              width: 175,
+              child: DropdownButtonFormField<_WireProtocolMode>(
+                key: const ValueKey('cloud-connector-protocol'),
+                initialValue: _protocolMode,
+                isExpanded: true,
+                dropdownColor: AnticColors.obsidian,
+                decoration: const InputDecoration(
+                  labelText: 'Request Format',
+                  isDense: true,
+                ),
+                items: [
+                  for (final m in _WireProtocolMode.values)
+                    DropdownMenuItem(
+                      value: m,
+                      child: Text(
+                        m == _WireProtocolMode.auto
+                            ? 'Auto (${effectiveMode.label})'
+                            : m.label,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _protocolMode = v;
+                    if (v != _WireProtocolMode.custom) {
+                      final target = v == _WireProtocolMode.auto
+                          ? _detectProtocolFromUrl(_urlCtrl.text)
+                          : v;
+                      _applyProtocolTemplate(target, overwriteUrl: false);
+                    } else {
+                      _showAdvanced = true;
+                    }
+                  });
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: Gap.sm),
+
+        // 2. API Key + Provider Name (optional)
+        Row(
+          children: [
+            Expanded(
+              flex: 3,
+              child: TextField(
+                key: const ValueKey('cloud-connector-key'),
+                controller: _apiKeyCtrl,
+                obscureText: _obscureKey,
+                decoration: InputDecoration(
+                  labelText: 'API Key',
+                  hintText: 'sk-… / sk-ant-… / AIza… (optional if keyless)',
+                  isDense: true,
+                  suffixIcon: IconButton(
+                    tooltip: _obscureKey ? 'Show key' : 'Hide key',
+                    icon: Icon(
+                      _obscureKey
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 16,
+                      color: AnticColors.textMuted,
+                    ),
+                    onPressed: () =>
+                        setState(() => _obscureKey = !_obscureKey),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: Gap.sm),
+            Expanded(
+              flex: 2,
+              child: TextField(
+                key: const ValueKey('cloud-connector-name'),
+                controller: _nameCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Display Name (optional)',
+                  hintText: _inferNameFromUrl(_urlCtrl.text),
+                  isDense: true,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: Gap.sm),
+
+        // 3. Model ID + Fetch Models
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('cloud-connector-model'),
+                controller: _modelIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Model ID',
+                  hintText: 'gpt-4o · claude-sonnet-4-20250514 · gemini-2.5-pro',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: Gap.sm),
+            AnticButton(
+              key: const ValueKey('cloud-connector-fetch-models'),
+              label: _discovering ? 'Fetching…' : 'Fetch Models',
+              icon: Icons.cloud_download_outlined,
+              variant: AnticButtonVariant.outline,
+              onPressed: _discovering ? null : _fetchModels,
+            ),
+          ],
+        ),
+
+        // Discovered models chips (click to select + register)
+        if (_discoveredModels.isNotEmpty) ...[
+          const SizedBox(height: Gap.sm),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 110),
+            child: SingleChildScrollView(
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final id in _discoveredModels.take(60))
+                    ActionChip(
+                      label: Text(id, style: const TextStyle(fontSize: 11)),
+                      onPressed: () async {
+                        setState(() => _modelIdCtrl.text = id);
+                        final conn = await _saveConnector(registerModel: true);
+                        if (conn != null && mounted) {
+                          setState(() {
+                            _noticeIsError = false;
+                            _notice = 'Added "$id" to Workspace Model Registry.';
+                          });
+                        }
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+
+        // Action Bar + Advanced toggle
+        const SizedBox(height: Gap.md),
+        Row(
+          children: [
+            InkWell(
+              key: const ValueKey('cloud-connector-advanced-toggle'),
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => setState(() => _showAdvanced = !_showAdvanced),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      Icons.auto_fix_high_outlined,
-                      size: 14,
-                      color: AnticColors.emerald,
+                      _showAdvanced
+                          ? Icons.expand_less_rounded
+                          : Icons.tune_rounded,
+                      size: 15,
+                      color: AnticColors.textSecondary,
                     ),
-                    const SizedBox(width: 6),
-                    const Text(
-                      'Load Blueprint',
-                      style: TextStyle(fontSize: 11.5),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      Icons.arrow_drop_down_rounded,
-                      size: 16,
-                      color: AnticColors.textMuted,
+                    const SizedBox(width: 5),
+                    Text(
+                      _showAdvanced
+                          ? 'Hide Advanced Mapping'
+                          : 'Advanced Request / Response',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AnticColors.textSecondary,
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
+            const Spacer(),
             AnticButton(
-              label: 'Import JSON / OpenAPI',
-              icon: Icons.upload_rounded,
+              key: const ValueKey('cloud-connector-test'),
+              label: _testing ? 'Testing…' : 'Test Request',
+              icon: Icons.play_arrow_rounded,
               variant: AnticButtonVariant.outline,
-              onPressed: _openImportDialog,
+              onPressed: _testing ? null : _runLiveTest,
             ),
+            const SizedBox(width: Gap.sm),
             AnticButton(
-              label: 'Export JSON',
-              icon: Icons.download_rounded,
-              variant: AnticButtonVariant.outline,
-              onPressed: () async {
-                final jsonStr = _buildCurrentDef().toPrettyJson();
-                await Clipboard.setData(ClipboardData(text: jsonStr));
-                if (mounted) {
-                  setState(() {
-                    _noticeIsError = false;
-                    _notice = 'Connector JSON copied to clipboard.';
-                  });
-                }
-              },
-            ),
-            AnticButton(
-              label: 'New',
-              icon: Icons.add_rounded,
-              variant: AnticButtonVariant.ghost,
-              onPressed: () => setState(() {
-                _editingConnId = null;
-                _def = const UniversalConnectorDefinition();
-                _apiKeyCtrl.clear();
-                _syncControllersFromDef(_def);
-                _diag = null;
-                _notice = null;
-              }),
+              key: const ValueKey('cloud-connector-save'),
+              label: _editingConnId == null
+                  ? 'Connect & Save'
+                  : 'Update Connector',
+              icon: Icons.check_rounded,
+              onPressed: () => _saveConnector(registerModel: true),
             ),
           ],
         ),
-        const SizedBox(height: Gap.md),
 
-        // 5-Tab Connector Workspace: Connection | Request | Response | Models | Test
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final (t, label, icon) in const [
-              (_ConnectorTab.connection, 'Connection', Icons.link_rounded),
-              (_ConnectorTab.request, 'Request', Icons.code_rounded),
-              (_ConnectorTab.response, 'Response', Icons.data_object_rounded),
-              (_ConnectorTab.models, 'Models', Icons.memory_rounded),
-              (_ConnectorTab.test, 'Test', Icons.play_arrow_rounded),
-            ])
-              ChoiceChip(
-                key: ValueKey('connector-tab-${t.name}'),
-                avatar: Icon(icon, size: 14),
-                label: Text(label, style: const TextStyle(fontSize: 11.5)),
-                selected: _tab == t,
-                onSelected: (_) => setState(() => _tab = t),
-              ),
-          ],
-        ),
-        const SizedBox(height: Gap.md),
+        // Live test result
+        if (_diag != null) ...[
+          const SizedBox(height: Gap.sm),
+          Builder(
+            builder: (context) {
+              final d = _diag!;
+              final isOk = d.error == null &&
+                  (d.statusCode ?? 0) >= 200 &&
+                  (d.statusCode ?? 0) < 300;
+              final replyText = d.parsedResponse?.text ?? '';
+              return Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: (isOk ? AnticColors.emerald : AnticColors.danger)
+                      .withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: (isOk ? AnticColors.emerald : AnticColors.danger)
+                        .withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isOk
+                          ? 'Success · HTTP ${d.statusCode} · ${d.durationMs} ms'
+                          : 'Failed · HTTP ${d.statusCode ?? '—'} · ${d.error ?? 'Request error'}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isOk ? AnticColors.emerald : AnticColors.danger,
+                      ),
+                    ),
+                    if (replyText.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        replyText,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AnticColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
 
         if (_notice != null) ...[
+          const SizedBox(height: Gap.sm),
           _noticeIsError
               ? InlineMessage.error(_notice!)
               : InlineMessage.info(_notice!),
-          const SizedBox(height: Gap.sm),
         ],
 
-        // Active Tab Body
-        switch (_tab) {
-          _ConnectorTab.connection => _buildConnectionTab(),
-          _ConnectorTab.request => _buildRequestTab(),
-          _ConnectorTab.response => _buildResponseTab(),
-          _ConnectorTab.models => _buildModelsTab(),
-          _ConnectorTab.test => _buildTestTab(),
-        },
-
-        // Saved API Connectors list
-        if (apiConnections.isNotEmpty) ...[
-          const SizedBox(height: Gap.lg),
-          const Divider(height: 1),
+        // Collapsible Advanced Override Panel (for non-standard custom APIs)
+        if (_showAdvanced) ...[
           const SizedBox(height: Gap.md),
-          const Text(
-            'Saved API Connectors',
-            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+          Container(
+            padding: const EdgeInsets.all(Gap.md),
+            decoration: BoxDecoration(
+              color: AnticColors.surfaceInput,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AnticColors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'CUSTOM REQUEST & RESPONSE MAPPING',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () {
+                        final raw = const JsonEncoder.withIndent(
+                          '  ',
+                        ).convert(_buildCurrentDef().toJson());
+                        Clipboard.setData(ClipboardData(text: raw));
+                        setState(() {
+                          _noticeIsError = false;
+                          _notice = 'Copied connector JSON to clipboard.';
+                        });
+                      },
+                      child: const Text(
+                        'Copy JSON',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Gap.xs),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 100,
+                      child: DropdownButtonFormField<String>(
+                        initialValue: _def.httpMethod,
+                        dropdownColor: AnticColors.obsidian,
+                        decoration: const InputDecoration(
+                          labelText: 'Method',
+                          isDense: true,
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'POST', child: Text('POST')),
+                          DropdownMenuItem(value: 'PUT', child: Text('PUT')),
+                          DropdownMenuItem(value: 'GET', child: Text('GET')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            setState(() => _def = _def.copyWith(httpMethod: v));
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: TextField(
+                        controller: _pathCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Endpoint Path',
+                          hintText: '/chat/completions',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: DropdownButtonFormField<AuthPlacement>(
+                        initialValue: _def.authPlacement,
+                        dropdownColor: AnticColors.obsidian,
+                        decoration: const InputDecoration(
+                          labelText: 'Auth Style',
+                          isDense: true,
+                        ),
+                        items: [
+                          for (final a in AuthPlacement.values)
+                            DropdownMenuItem(
+                              value: a,
+                              child: Text(
+                                a.label,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            setState(
+                              () => _def = _def.copyWith(authPlacement: v),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    SizedBox(
+                      width: 130,
+                      child: TextField(
+                        controller: _authFieldCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Auth Field',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Gap.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _textPathCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Response Text Path',
+                          hintText: 'choices[0].message.content',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: TextField(
+                        controller: _streamDeltaCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Stream Delta Path',
+                          hintText: 'choices[0].delta.content',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: TextField(
+                        controller: _modelsPathCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Models Path',
+                          hintText: '/models',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Gap.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _headersCtrl,
+                        maxLines: 2,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Headers (Key: Value)',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: TextField(
+                        controller: _queryCtrl,
+                        maxLines: 2,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Query Params (k=v)',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Gap.sm),
+                TextField(
+                  controller: _bodyTemplateCtrl,
+                  maxLines: 5,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11.5,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText:
+                        'Request JSON Template ({{model}}, {{messages}}, {{temperature}}, {{stream}})',
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: Gap.sm),
-          for (final c in apiConnections)
+        ],
+
+        // Saved Cloud Connectors
+        if (apiConnections.isNotEmpty) ...[
+          const SizedBox(height: Gap.md),
+          Text(
+            'SAVED CLOUD CONNECTORS (${apiConnections.length})',
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+              color: AnticColors.textMuted,
+            ),
+          ),
+          const SizedBox(height: Gap.xs),
+          for (final conn in apiConnections)
             Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
-                color: _editingConnId == c.id
-                    ? AnticColors.mutedEmerald.withValues(alpha: 0.25)
-                    : AnticColors.surfaceInput,
-                borderRadius: BorderRadius.circular(10),
+                color: AnticColors.surfaceInput,
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(
-                  color: _editingConnId == c.id
-                      ? AnticColors.emeraldLine
+                  color: _editingConnId == conn.id
+                      ? AnticColors.emerald
                       : AnticColors.hairline,
                 ),
               ),
               child: Row(
                 children: [
+                  Icon(
+                    Icons.cloud_done_outlined,
+                    size: 16,
+                    color: conn.isConnected
+                        ? AnticColors.emerald
+                        : AnticColors.textMuted,
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          c.name,
+                          conn.name,
                           style: const TextStyle(
-                            fontSize: 13,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                         Text(
-                          c.endpointUrl,
+                          conn.endpointUrl,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AnticColors.textMuted,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  TextButton(
-                    onPressed: () => _loadConnectionForEdit(c),
-                    child: const Text('Edit'),
-                  ),
                   IconButton(
-                    tooltip: 'Duplicate connector',
+                    tooltip: 'Edit connector',
                     icon: Icon(
-                      Icons.copy_outlined,
-                      size: 16,
+                      Icons.edit_outlined,
+                      size: 15,
                       color: AnticColors.textSecondary,
                     ),
-                    onPressed: () => _duplicateConnection(c),
+                    onPressed: () => _loadConnectionForEdit(conn),
                   ),
                   IconButton(
                     tooltip: 'Delete connector',
                     icon: Icon(
                       Icons.delete_outline_rounded,
-                      size: 17,
+                      size: 15,
                       color: AnticColors.danger,
                     ),
                     onPressed: () async {
                       final ok = await confirmAnticDelete(
                         context,
-                        title: 'Delete API Connector?',
-                        message:
-                            'Delete connector "${c.name}" (${c.endpointUrl})? Models referencing it will need another engine.',
+                        title: 'Delete Connector?',
+                        message: 'Remove "${conn.name}" (${conn.endpointUrl})?',
+                        confirmLabel: 'Delete',
                       );
-                      if (!ok) return;
-                      if (_editingConnId == c.id && mounted) {
-                        setState(() => _editingConnId = null);
+                      if (ok) {
+                        await widget.controller.deleteProvider(conn.id);
+                        if (_editingConnId == conn.id && mounted) {
+                          _resetForm();
+                        }
                       }
-                      await widget.controller.deleteProvider(c.id);
                     },
                   ),
                 ],
               ),
             ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildConnectionTab() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _nameCtrl,
-                decoration: const InputDecoration(labelText: 'Connection name'),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            SizedBox(
-              width: 105,
-              child: DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: _def.httpMethod,
-                dropdownColor: AnticColors.obsidian,
-                decoration: const InputDecoration(labelText: 'Method'),
-                items: const [
-                  DropdownMenuItem(value: 'POST', child: Text('POST')),
-                  DropdownMenuItem(value: 'PUT', child: Text('PUT')),
-                ],
-                onChanged: (v) {
-                  if (v != null) {
-                    setState(() => _def = _def.copyWith(httpMethod: v));
-                  }
-                },
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              flex: 2,
-              child: TextField(
-                controller: _baseUrlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Base URL',
-                  hintText: 'https://api.example.com/v1',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _pathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Endpoint path',
-                  hintText: '/chat/completions or /models/{{model}}:generate',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<AuthPlacement>(
-                isExpanded: true,
-                initialValue: _def.authPlacement,
-                dropdownColor: AnticColors.obsidian,
-                decoration: const InputDecoration(labelText: 'Authentication'),
-                items: [
-                  for (final a in AuthPlacement.values)
-                    DropdownMenuItem(value: a, child: Text(a.label)),
-                ],
-                onChanged: (v) {
-                  if (v != null) {
-                    setState(() => _def = _def.copyWith(authPlacement: v));
-                  }
-                },
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _authFieldCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Header / query key name',
-                  hintText: 'Authorization / x-api-key / key',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        TextField(
-          controller: _apiKeyCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'API Key / Credential (stored securely, never logged)',
-          ),
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _headersCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Custom headers (Key: Value per line)',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _queryCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Query parameters (key=value per line)',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.md),
-        Align(
-          alignment: Alignment.centerRight,
-          child: AnticButton(
-            key: const ValueKey('connector-save-btn'),
-            label: _editingConnId == null ? 'Save Connector' : 'Update Connector',
-            onPressed: _saveConnector,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRequestTab() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<ConnectorMessageFormat>(
-                isExpanded: true,
-                initialValue: _def.messageFormat,
-                dropdownColor: AnticColors.obsidian,
-                decoration: const InputDecoration(
-                  labelText: 'Message serialization format',
-                ),
-                items: [
-                  for (final f in ConnectorMessageFormat.values)
-                    DropdownMenuItem(value: f, child: Text(f.label)),
-                ],
-                onChanged: (v) {
-                  if (v != null) {
-                    setState(() => _def = _def.copyWith(messageFormat: v));
-                  }
-                },
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            SizedBox(
-              width: 90,
-              child: TextField(
-                controller: _humanRoleCtrl,
-                decoration: const InputDecoration(labelText: 'Human role'),
-              ),
-            ),
-            const SizedBox(width: Gap.xs),
-            SizedBox(
-              width: 95,
-              child: TextField(
-                controller: _agentRoleCtrl,
-                decoration: const InputDecoration(labelText: 'Agent role'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text(
-            'Include system instruction inside messages array',
-            style: TextStyle(fontSize: 12),
-          ),
-          value: _def.includeSystemInMessages,
-          onChanged: (v) =>
-              setState(() => _def = _def.copyWith(includeSystemInMessages: v)),
-        ),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 5,
-          runSpacing: 5,
-          children: [
-            for (final v in const [
-              '{{model}}',
-              '{{system}}',
-              '{{messages}}',
-              '{{prompt}}',
-              '{{temperature}}',
-              '{{max_tokens}}',
-              '{{stream}}',
-              '{{tools}}',
-              '{{reasoning_effort}}',
-            ])
-              ActionChip(
-                label: Text(
-                  v,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5),
-                ),
-                onPressed: () {
-                  _bodyTemplateCtrl.text = '${_bodyTemplateCtrl.text}\n$v';
-                },
-              ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        TextField(
-          controller: _bodyTemplateCtrl,
-          maxLines: 8,
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-          decoration: const InputDecoration(
-            labelText: 'Request Body JSON Template',
-          ),
-        ),
-        const SizedBox(height: Gap.sm),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            FilterChip(
-              label: const Text('Vision', style: TextStyle(fontSize: 11)),
-              selected: _def.supportsVision,
-              onSelected: (v) =>
-                  setState(() => _def = _def.copyWith(supportsVision: v)),
-            ),
-            FilterChip(
-              label: const Text('Tools', style: TextStyle(fontSize: 11)),
-              selected: _def.supportsTools,
-              onSelected: (v) =>
-                  setState(() => _def = _def.copyWith(supportsTools: v)),
-            ),
-            FilterChip(
-              label: const Text('Streaming', style: TextStyle(fontSize: 11)),
-              selected: _def.supportsStreaming,
-              onSelected: (v) =>
-                  setState(() => _def = _def.copyWith(supportsStreaming: v)),
-            ),
-            FilterChip(
-              label: const Text('Reasoning', style: TextStyle(fontSize: 11)),
-              selected: _def.supportsReasoning,
-              onSelected: (v) =>
-                  setState(() => _def = _def.copyWith(supportsReasoning: v)),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        Align(
-          alignment: Alignment.centerRight,
-          child: AnticButton(label: 'Save Request Config', onPressed: _saveConnector),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildResponseTab() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _textPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Assistant text JSON path',
-                  hintText: 'choices[0].message.content',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _reasoningPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Reasoning path (optional)',
-                  hintText: 'choices[0].message.reasoning_content',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _toolCallsPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Tool calls path (optional)',
-                  hintText: 'choices[0].message.tool_calls',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _errorPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Error path',
-                  hintText: 'error.message',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _inTokPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Input tokens path',
-                  hintText: 'usage.prompt_tokens',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _outTokPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Output tokens path',
-                  hintText: 'usage.completion_tokens',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.md),
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<ConnectorStreamFormat>(
-                isExpanded: true,
-                initialValue: _def.streamFormat,
-                dropdownColor: AnticColors.obsidian,
-                decoration: const InputDecoration(labelText: 'Streaming format'),
-                items: [
-                  for (final f in ConnectorStreamFormat.values)
-                    DropdownMenuItem(value: f, child: Text(f.label)),
-                ],
-                onChanged: (v) {
-                  if (v != null) {
-                    setState(() => _def = _def.copyWith(streamFormat: v));
-                  }
-                },
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _streamDeltaCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Stream text delta path',
-                  hintText: 'choices[0].delta.content',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.md),
-        Align(
-          alignment: Alignment.centerRight,
-          child: AnticButton(
-            label: 'Save Response Config',
-            onPressed: _saveConnector,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildModelsTab() {
-    final activeConn = _editingConnId == null
-        ? null
-        : widget.hub.providers
-            .where((p) => p.id == _editingConnId)
-            .firstOrNull;
-    final linkedModels = activeConn == null
-        ? const <WorkspaceModel>[]
-        : widget.hub.models
-            .where((m) => m.providerConnectionId == activeConn.id)
-            .toList(growable: false);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              flex: 2,
-              child: TextField(
-                controller: _modelsPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Discovery endpoint path (optional)',
-                  hintText: '/models or /api/tags',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _modelsListPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'List path',
-                  hintText: 'data',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              child: TextField(
-                controller: _modelIdFieldCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'ID field',
-                  hintText: 'id',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            AnticButton(
-              label: 'Discover',
-              variant: AnticButtonVariant.outline,
-              busy: _discovering,
-              onPressed: _discovering ? null : _discoverModels,
-            ),
-          ],
-        ),
-        const SizedBox(height: Gap.sm),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _manualModelCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Register model ID on this connector',
-                  hintText: 'Enter any model identifier',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            AnticButton(
-              label: 'Register Model',
-              onPressed: () async {
-                final modelId = _manualModelCtrl.text.trim();
-                if (modelId.isEmpty) return;
-                final conn = activeConn ?? await _saveConnector();
-                if (conn == null) return;
-                await widget.controller.registerRemoteModel(
-                  provider: conn,
-                  modelIdentifier: modelId,
-                );
-                _manualModelCtrl.clear();
-              },
-            ),
-          ],
-        ),
-        if (_discoveredModels.isNotEmpty) ...[
-          const SizedBox(height: Gap.sm),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final id in _discoveredModels.take(18))
-                ActionChip(
-                  avatar: const Icon(Icons.add_rounded, size: 14),
-                  label: Text(id, style: const TextStyle(fontSize: 11)),
-                  onPressed: () async {
-                    final conn = activeConn ?? await _saveConnector();
-                    if (conn == null) return;
-                    await widget.controller.registerRemoteModel(
-                      provider: conn,
-                      modelIdentifier: id,
-                    );
-                  },
-                ),
-            ],
-          ),
-        ],
-        if (linkedModels.isNotEmpty) ...[
-          const SizedBox(height: Gap.sm),
-          Text(
-            'Registered on this connector (${linkedModels.length}): '
-            '${linkedModels.map((m) => m.modelIdentifier).join(', ')}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildTestTab() {
-    final d = _buildCurrentDef();
-    PreparedHttpRequest? preview;
-    String? buildErr;
-    try {
-      preview = UniversalConnectorEngine.buildRequest(
-        request: AnticInteractionRequest(
-          modelIdentifier: _testModelCtrl.text.trim().isEmpty
-              ? 'test-model'
-              : _testModelCtrl.text.trim(),
-          messages: [
-            AnticInteractionMessage.human(
-              _testPromptCtrl.text.trim().isEmpty
-                  ? 'Reply with OK.'
-                  : _testPromptCtrl.text.trim(),
-            ),
-          ],
-          stream: _testStream,
-        ),
-        connection: _previewConnection(d),
-        def: d,
-      );
-    } catch (e) {
-      buildErr = e.toString().replaceFirst('Exception: ', '');
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _testModelCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  labelText: 'Test model ID',
-                  hintText: 'model-id',
-                ),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            Expanded(
-              flex: 2,
-              child: TextField(
-                controller: _testPromptCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(labelText: 'Test prompt'),
-              ),
-            ),
-            const SizedBox(width: Gap.sm),
-            AnticButton(
-              label: 'Run Test',
-              icon: Icons.play_arrow_rounded,
-              busy: _testing,
-              onPressed: _testing ? null : _runLiveTest,
-            ),
-          ],
-        ),
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Test streaming mode', style: TextStyle(fontSize: 12)),
-          value: _testStream,
-          onChanged: (v) => setState(() => _testStream = v),
-        ),
-        if (buildErr != null) InlineMessage.error(buildErr),
-        if (preview != null) ...[
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AnticColors.obsidian,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AnticColors.hairline),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${preview.method} ${RequestInspectionRecord.sanitizeUrl(preview.url, preview.queryParameters)}',
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11.5,
-                    color: AnticColors.emerald,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                SelectableText(
-                  'HEADERS (sanitized):\n'
-                  '${const JsonEncoder.withIndent('  ').convert(RequestInspectionRecord.sanitizeHeaders(preview.headers))}\n\n'
-                  'REQUEST BODY:\n'
-                  '${const JsonEncoder.withIndent('  ').convert(preview.body)}',
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11,
-                    color: AnticColors.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-        if (_diag != null) ...[
-          const SizedBox(height: Gap.sm),
-          if (_diag!.error != null) InlineMessage.error(_diag!.error!),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AnticColors.surfaceInput,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AnticColors.emeraldLine),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'HTTP ${_diag!.statusCode ?? 'ERR'} · ${_diag!.durationMs} ms',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: _diag!.error == null
-                        ? AnticColors.emerald
-                        : AnticColors.danger,
-                  ),
-                ),
-                if (_diag!.parsedResponse != null) ...[
-                  const SizedBox(height: 4),
-                  SelectableText(
-                    'Parsed response: ${_diag!.parsedResponse!.text}',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ],
-                if (_diag!.streamEvents.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Stream events (${_diag!.streamEvents.length}): ${_diag!.streamEvents.take(6).join(' | ')}',
-                    style: TextStyle(fontSize: 10.5, color: AnticColors.textMuted),
-                  ),
-                ],
-                if (_diag!.rawResponse.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 160),
-                    child: SingleChildScrollView(
-                      child: SelectableText(
-                        _diag!.rawResponse,
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 10.5,
-                          color: AnticColors.textMuted,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
         ],
       ],
     );

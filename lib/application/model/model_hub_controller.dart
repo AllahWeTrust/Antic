@@ -16,6 +16,7 @@ import '../../domain/model/model_blob_store.dart';
 import '../../domain/model/model_capabilities.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
+import '../../domain/model/model_specification.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/model/universal_connector.dart';
 import '../../domain/platform/native_file_picker.dart';
@@ -57,6 +58,60 @@ class PlaygroundImageParams {
   final bool supportsNegativePrompt;
 }
 
+/// A follow-up user message queued while a model is currently working in a
+/// Playground conversation. Automatically sends after the current turn finishes,
+/// or immediately if the user clicks Steer (`->`).
+class QueuedPlaygroundMessage {
+  const QueuedPlaygroundMessage({
+    required this.id,
+    required this.conversationId,
+    required this.prompt,
+    required this.model,
+    required this.systemPrompt,
+    required this.temperature,
+    required this.topP,
+    required this.maxTokens,
+    this.reasoningEffort = '',
+    this.attachments = const [],
+    this.mode = PlaygroundMode.rawModel,
+    this.workspaceRootPath = '',
+    this.imageParams,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String conversationId;
+  final String prompt;
+  final WorkspaceModel model;
+  final String systemPrompt;
+  final double temperature;
+  final double topP;
+  final int maxTokens;
+  final String reasoningEffort;
+  final List<PlaygroundAttachment> attachments;
+  final PlaygroundMode mode;
+  final String workspaceRootPath;
+  final PlaygroundImageParams? imageParams;
+  final DateTime createdAt;
+
+  QueuedPlaygroundMessage copyWith({String? prompt}) => QueuedPlaygroundMessage(
+    id: id,
+    conversationId: conversationId,
+    prompt: prompt ?? this.prompt,
+    model: model,
+    systemPrompt: systemPrompt,
+    temperature: temperature,
+    topP: topP,
+    maxTokens: maxTokens,
+    reasoningEffort: reasoningEffort,
+    attachments: attachments,
+    mode: mode,
+    workspaceRootPath: workspaceRootPath,
+    imageParams: imageParams,
+    createdAt: createdAt,
+  );
+}
+
 class ModelHubState {
   const ModelHubState({
     required this.workspaceId,
@@ -71,6 +126,7 @@ class ModelHubState {
     this.streamingTextByConv = const {},
     this.streamingReasoningByConv = const {},
     this.liveToolTimelineByConv = const {},
+    this.queuedMessagesByConv = const {},
     this.playgroundError,
     this.pendingInferenceConfigModelId,
     this.toolPolicy = const PlaygroundToolPermissionPolicy(),
@@ -94,6 +150,7 @@ class ModelHubState {
   final Map<String, String> streamingTextByConv;
   final Map<String, String> streamingReasoningByConv;
   final Map<String, List<PlaygroundToolExecutionRecord>> liveToolTimelineByConv;
+  final Map<String, List<QueuedPlaygroundMessage>> queuedMessagesByConv;
   final String? playgroundError;
   final String? pendingInferenceConfigModelId;
   final PlaygroundToolPermissionPolicy toolPolicy;
@@ -121,6 +178,11 @@ class ModelHubState {
           ? const []
           : (liveToolTimelineByConv[activePlaygroundConvId] ?? const []);
 
+  List<QueuedPlaygroundMessage> get activeQueuedMessages =>
+      activePlaygroundConvId == null
+          ? const []
+          : (queuedMessagesByConv[activePlaygroundConvId] ?? const []);
+
   ModelHubState copyWith({
     List<ProviderConnection>? providers,
     List<WorkspaceModel>? models,
@@ -133,6 +195,7 @@ class ModelHubState {
     Map<String, String>? streamingTextByConv,
     Map<String, String>? streamingReasoningByConv,
     Map<String, List<PlaygroundToolExecutionRecord>>? liveToolTimelineByConv,
+    Map<String, List<QueuedPlaygroundMessage>>? queuedMessagesByConv,
     String? Function()? playgroundError,
     String? Function()? pendingInferenceConfigModelId,
     PlaygroundToolPermissionPolicy? toolPolicy,
@@ -163,6 +226,7 @@ class ModelHubState {
         streamingReasoningByConv ?? this.streamingReasoningByConv,
     liveToolTimelineByConv:
         liveToolTimelineByConv ?? this.liveToolTimelineByConv,
+    queuedMessagesByConv: queuedMessagesByConv ?? this.queuedMessagesByConv,
     playgroundError: playgroundError != null
         ? playgroundError()
         : this.playgroundError,
@@ -188,12 +252,41 @@ class ModelHubController extends Notifier<ModelHubState> {
 
   final String workspaceId;
   static const _uuid = Uuid();
-  static const int _maxConcurrentDownloads = 2;
+  static const int _maxConcurrentDownloads = 5;
   final Set<String> _activeDownloadIds = {};
+  final Map<String, String> _activeSubDownloadIds = {};
+  final Set<String> _pausedRepoTaskIds = {};
+  final Set<String> _cancelledRepoTaskIds = {};
   final List<Future<void> Function()> _downloadQueue = [];
   final Map<String, CancelToken> _playgroundCancels = {};
+  final Set<String> _steeringConvIds = {};
   CancelToken? _mediaCancel;
   final Map<String, CancelToken> _activeInferenceTests = {};
+  static const String _downloadsPrefKey = 'model_downloads_v1';
+  bool _downloadsRestored = false;
+  DateTime _lastDownloadsPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _persistDownloads({bool force = false}) {
+    if (!ref.mounted) return;
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastDownloadsPersistAt).inMilliseconds < 1500) {
+      return;
+    }
+    _lastDownloadsPersistAt = now;
+    final toSave = state.downloads
+        .where((t) => t.status != DownloadStatus.completed)
+        .map((t) => t.toJson())
+        .toList(growable: false);
+    try {
+      final agentRepo = ref.read(agentRepositoryProvider);
+      unawaited(
+        agentRepo
+            .writeStudioPref(workspaceId, _downloadsPrefKey, jsonEncode(toSave))
+            .catchError((_) {}),
+      );
+    } catch (_) {}
+  }
 
   void _enqueueDownload(String taskId, Future<void> Function() run) {
     Future<void> wrapped() async {
@@ -303,6 +396,54 @@ class ModelHubController extends Notifier<ModelHubState> {
           .readStudioPref(workspaceId, 'playground_tool_policy');
       policy = PlaygroundToolPermissionPolicy.decode(rawPolicy);
     } catch (_) {}
+    List<ModelDownloadTask> restoredDownloads = state.downloads;
+    if (!_downloadsRestored) {
+      _downloadsRestored = true;
+      try {
+        final rawDl = await ref
+            .read(agentRepositoryProvider)
+            .readStudioPref(workspaceId, _downloadsPrefKey);
+        if (rawDl != null && rawDl.trim().isNotEmpty) {
+          final decoded = jsonDecode(rawDl);
+          if (decoded is List) {
+            final loaded = <ModelDownloadTask>[];
+            for (final item in decoded) {
+              if (item is Map<String, dynamic>) {
+                var t = ModelDownloadTask.tryFromJson(item);
+                if (t == null) continue;
+                if (t.status == DownloadStatus.completed) continue;
+                if (t.status.isActive) {
+                  t = t.copyWith(
+                    status: DownloadStatus.paused,
+                    speedBytesPerSec: 0,
+                    etaSeconds: () => null,
+                    canResume: true,
+                    statusDetail:
+                        'Interrupted when ANTIC closed — click Resume to continue.',
+                  );
+                }
+                loaded.add(t);
+              }
+            }
+            if (loaded.isNotEmpty) {
+              final seenKeys = <String>{
+                for (final d in state.downloads)
+                  (d.repoId.isNotEmpty ? d.repoId : d.downloadUrl)
+                      .toLowerCase(),
+              };
+              final deduped = <ModelDownloadTask>[];
+              for (final l in loaded) {
+                final k = (l.repoId.isNotEmpty ? l.repoId : l.downloadUrl)
+                    .toLowerCase();
+                if (k.isNotEmpty && !seenKeys.add(k)) continue;
+                deduped.add(l);
+              }
+              restoredDownloads = [...state.downloads, ...deduped];
+            }
+          }
+        }
+      } catch (_) {}
+    }
     if (!ref.mounted) return;
     final activeId = state.activePlaygroundConvId ?? convs.firstOrNull?.id;
     final msgs = activeId == null
@@ -312,6 +453,7 @@ class ModelHubController extends Notifier<ModelHubState> {
     state = state.copyWith(
       providers: providers,
       models: models,
+      downloads: restoredDownloads,
       playgroundConversations: convs,
       activePlaygroundConvId: () => activeId,
       activePlaygroundMessages: msgs,
@@ -400,55 +542,155 @@ class ModelHubController extends Notifier<ModelHubState> {
     await _load();
   }
 
-  Future<void> registerLocalImport({
+  /// Unified registration helper for any locally inspected model (single file,
+  /// grouped multi-shard set, recursive directory, or extracted archive).
+  Future<WorkspaceModel> _registerLocalInspection(
+    LocalImportInspection info,
+  ) async {
+    final existing = state.models
+        .where(
+          (m) =>
+              m.localPath.isNotEmpty &&
+              m.localPath.toLowerCase() == info.directoryPath.toLowerCase(),
+        )
+        .firstOrNull;
+
+    final isComponent = info.isAdapterOrComponent;
+    final modalityCaps = isComponent
+        ? const <ModelModalityCapability>{}
+        : (info.capabilityProfile?.toModalityCapabilities() ??
+            const <ModelModalityCapability>{});
+    final isImageGen =
+        !isComponent &&
+        info.isComplete &&
+        modalityCaps.contains(ModelModalityCapability.imageGeneration);
+
+    // Automatically associate verified image-generation models with ANTIC
+    // Managed Runtime, matching Hugging Face acquisition behavior.
+    ProviderConnection? linkedEngine;
+    if (isImageGen) {
+      linkedEngine = await _ensureManagedRuntimeConnection();
+    }
+
+    final manifest = [...info.weightFiles, ...info.companionFiles];
+    final String validationStatus;
+    final InferenceConfigStatus inferenceStatus;
+    final String inferenceNotes;
+
+    if (isComponent) {
+      validationStatus = 'component';
+      inferenceStatus = InferenceConfigStatus.notConfigured;
+      inferenceNotes = info.baseModelName.isNotEmpty
+          ? 'Detected ${info.artifactRole.label} (base model: ${info.baseModelName}). Supporting component — not a standalone executable model.'
+          : 'Detected ${info.artifactRole.label}. Supporting component — not a standalone executable model.';
+    } else if (!info.isComplete) {
+      validationStatus = 'incomplete';
+      inferenceStatus = InferenceConfigStatus.notConfigured;
+      inferenceNotes = info.missingShards.isNotEmpty
+          ? 'Incomplete model: missing ${info.missingShards.length} shard file(s). Supply missing shards before running inference.'
+          : 'Incomplete model artifact. Verify required files before running inference.';
+    } else if (isImageGen && linkedEngine != null) {
+      validationStatus = info.warnings.isEmpty ? 'verified' : 'warnings';
+      inferenceStatus = InferenceConfigStatus.configurationRequired;
+      inferenceNotes =
+          'Associated with ANTIC Managed Runtime (${info.pipelineClassName.isNotEmpty ? info.pipelineClassName : 'Diffusers'}). Load or prompt to verify readiness.';
+    } else {
+      validationStatus = info.warnings.isEmpty ? 'verified' : 'warnings';
+      inferenceStatus = InferenceConfigStatus.configurationRequired;
+      inferenceNotes =
+          'Select or connect a compatible local inference engine and run Test Inference.';
+    }
+
+    final variantLabel = info.shardGroups.isNotEmpty
+        ? '${info.weightFiles.length} shard(s)'
+        : (info.weightFiles.length > 1
+            ? '${info.weightFiles.length} weight file(s)'
+            : (info.weightFiles.isNotEmpty
+                ? info.weightFiles.first
+                : info.name));
+
+    final model = WorkspaceModel(
+      id: existing?.id ?? _uuid.v4(),
+      workspaceId: workspaceId,
+      name: existing?.name ?? info.name,
+      modelIdentifier: info.name,
+      variant: variantLabel,
+      category: ModelCategory.localArtifact,
+      source: ModelAcquisitionSource.localImport,
+      format: info.primaryFormat,
+      quantization: info.quantization,
+      architecture: info.architecture.isNotEmpty
+          ? info.architecture
+          : info.pipelineClassName,
+      localPath: info.directoryPath,
+      manifestJson: jsonEncode(manifest),
+      capabilitiesJson: ModelModalityCapability.encodeSet(modalityCaps),
+      providerConnectionId: linkedEngine?.id ?? existing?.providerConnectionId,
+      validationStatus: validationStatus,
+      validationNotes: info.warnings.isEmpty
+          ? 'Validated in-place (${info.weightFiles.length} weight(s), ${info.companionFiles.length} companion file(s)).'
+          : info.warnings.join(' '),
+      inferenceStatus: inferenceStatus,
+      inferenceNotes: inferenceNotes,
+      metadataVerified: info.metadataVerified,
+      sizeBytes: info.totalBytes > 0 ? info.totalBytes : null,
+      createdAt: existing?.createdAt ?? DateTime.now(),
+    );
+
+    await _repo.saveModel(model);
+    if (ref.mounted && !isComponent && info.isComplete) {
+      state = state.copyWith(pendingInferenceConfigModelId: () => model.id);
+    }
+    return model;
+  }
+
+  /// Imports one or more locally selected model files, automatically grouping
+  /// multi-shard sets (Safetensors/GGUF/PyTorch) + companion configs into one
+  /// logical model and extracting any selected archives safely.
+  Future<List<LocalImportInspection>> registerLocalImport({
     required Workspace workspace,
     required List<PickedFileRef> files,
+    String? archiveExtractRoot,
+    void Function(String stage, double progress)? onProgress,
+    CancelToken? cancelToken,
   }) async {
     if (workspace.deployment != DeploymentType.local) {
       throw Exception(
         'Local file import only applies to Local workspaces. For self-hosted workspaces, register models on the workspace server.',
       );
     }
+    final inspections = <LocalImportInspection>[];
+    final regularPaths = <String>[];
+
     for (final f in files) {
-      final existing = state.models
-          .where((m) => m.localPath.isNotEmpty && m.localPath == f.path)
-          .firstOrNull;
-      final format = ModelFormat.inferFromFilename(f.name);
-      final warnings = <String>[];
-      if (format == ModelFormat.other) {
-        warnings.add('Unrecognized model file format.');
-      }
-      final model = WorkspaceModel(
-        id: existing?.id ?? _uuid.v4(),
-        workspaceId: workspaceId,
-        name: existing?.name ?? f.name,
-        modelIdentifier: f.name,
-        variant: f.name,
-        category: ModelCategory.localArtifact,
-        source: ModelAcquisitionSource.localImport,
-        format: format,
-        localPath: f.path,
-        manifestJson: jsonEncode([f.name]),
-        validationStatus: warnings.isEmpty ? 'verified' : 'warnings',
-        validationNotes: warnings.isEmpty
-            ? 'Imported local file in-place (original file untouched).'
-            : warnings.join(' '),
-        inferenceStatus: InferenceConfigStatus.configurationRequired,
-        inferenceNotes:
-            'Select or connect a compatible local inference engine and run Test Inference.',
-        sizeBytes: f.sizeBytes,
-        createdAt: existing?.createdAt ?? DateTime.now(),
-      );
-      await _repo.saveModel(model);
-      if (ref.mounted) {
-        state = state.copyWith(pendingInferenceConfigModelId: () => model.id);
+      if (ModelFormat.isArchiveFilename(f.name)) {
+        final info = await registerLocalArchiveImport(
+          workspace: workspace,
+          archivePath: f.path,
+          targetModelsRoot: archiveExtractRoot,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+        );
+        inspections.add(info);
+      } else {
+        regularPaths.add(f.path);
       }
     }
-    await _load();
+
+    if (regularPaths.isNotEmpty) {
+      final grouped = await _acq.inspectLocalFiles(regularPaths);
+      for (final info in grouped) {
+        await _registerLocalInspection(info);
+        inspections.add(info);
+      }
+      await _load();
+    }
+    return inspections;
   }
 
-  /// Inspects and registers a local model directory without moving or deleting
-  /// user files. Rejects directories containing no recognizable model weights.
+  /// Recursively inspects and registers a local model directory without moving
+  /// or deleting user files. Rejects directories containing no recognizable
+  /// model weights.
   Future<LocalImportInspection> registerLocalDirectoryImport({
     required Workspace workspace,
     required String dirPath,
@@ -461,41 +703,45 @@ class ModelHubController extends Notifier<ModelHubState> {
     final info = await _acq.inspectLocalDirectory(dirPath);
     if (info.weightFiles.isEmpty) {
       throw Exception(
-        'No recognizable model weights (GGUF, Safetensors, or ONNX) found in "$dirPath".',
+        'No recognizable model weights (GGUF, Safetensors, PyTorch, or ONNX) found in "$dirPath".',
       );
     }
-    final existing = state.models
-        .where((m) => m.localPath.isNotEmpty && m.localPath == dirPath)
-        .firstOrNull;
-    final manifest = [...info.weightFiles, ...info.companionFiles];
-    final model = WorkspaceModel(
-      id: existing?.id ?? _uuid.v4(),
-      workspaceId: workspaceId,
-      name: existing?.name ?? info.name,
-      modelIdentifier: info.name,
-      variant: '${info.weightFiles.length} weight file(s)',
-      category: ModelCategory.localArtifact,
-      source: ModelAcquisitionSource.localImport,
-      format: info.primaryFormat,
-      quantization: info.quantization,
-      architecture: info.architecture,
-      localPath: dirPath,
-      manifestJson: jsonEncode(manifest),
-      validationStatus: info.warnings.isEmpty ? 'verified' : 'warnings',
-      validationNotes: info.warnings.isEmpty
-          ? 'Folder validated in-place (${info.weightFiles.length} weights, ${info.companionFiles.length} companion files).'
-          : info.warnings.join(' '),
-      inferenceStatus: InferenceConfigStatus.configurationRequired,
-      inferenceNotes:
-          'Select or connect a compatible local inference engine and run Test Inference.',
-      metadataVerified: info.metadataVerified,
-      sizeBytes: info.totalBytes,
-      createdAt: existing?.createdAt ?? DateTime.now(),
-    );
-    await _repo.saveModel(model);
-    if (ref.mounted) {
-      state = state.copyWith(pendingInferenceConfigModelId: () => model.id);
+    await _registerLocalInspection(info);
+    await _load();
+    return info;
+  }
+
+  /// Safely validates and extracts a `.zip`, `.tar`, or `.tar.gz` model archive
+  /// into managed host model storage, then inspects and registers the extracted
+  /// model directory (never registering the archive file itself).
+  Future<LocalImportInspection> registerLocalArchiveImport({
+    required Workspace workspace,
+    required String archivePath,
+    String? targetModelsRoot,
+    void Function(String stage, double progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    if (workspace.deployment != DeploymentType.local) {
+      throw Exception(
+        'Local archive import only applies to Local workspaces.',
+      );
     }
+    final modelsRoot = (targetModelsRoot != null &&
+            targetModelsRoot.trim().isNotEmpty)
+        ? targetModelsRoot.trim()
+        : await _acq.defaultModelsDirectory(workspace);
+    final info = await _acq.extractAndInspectArchive(
+      archivePath: archivePath,
+      modelsRootDirectory: modelsRoot,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+    if (info.weightFiles.isEmpty) {
+      throw Exception(
+        'Extracted archive "${p.basename(archivePath)}" contains no recognizable model weights.',
+      );
+    }
+    await _registerLocalInspection(info);
     await _load();
     return info;
   }
@@ -667,6 +913,13 @@ class ModelHubController extends Notifier<ModelHubState> {
       await _repo.saveModel(updated);
       await _load();
       return updated;
+    }
+
+    // ANTIC Managed Runtime (Diffusers image/multimodal models): automatically
+    // provision & start the runtime under the hood, load the model pipeline,
+    // and run real inference validation instead of sending an LLM text prompt.
+    if (conn.kind == ProviderKind.anticManagedRuntime) {
+      return loadAndValidateImageModel(model);
     }
 
     final report = InferenceCompatibilityAnalyzer.analyze(model);
@@ -917,12 +1170,91 @@ class ModelHubController extends Notifier<ModelHubState> {
     ModelDownloadTask Function(ModelDownloadTask) fn,
   ) {
     if (!ref.mounted) return;
-    state = state.copyWith(
-      downloads: [
-        for (final t in state.downloads)
-          if (t.id == taskId) fn(t) else t,
-      ],
-    );
+    DownloadStatus? prevStatus;
+    DownloadStatus? nextStatus;
+    final updatedList = <ModelDownloadTask>[
+      for (final t in state.downloads)
+        if (t.id == taskId)
+          () {
+            prevStatus = t.status;
+            final next = fn(t);
+            nextStatus = next.status;
+            return next;
+          }()
+        else
+          t,
+    ];
+    state = state.copyWith(downloads: updatedList);
+    _persistDownloads(force: prevStatus != nextStatus);
+  }
+
+  /// Scans the local workspace models directory for any interrupted `.part`
+  /// downloads not yet tracked in [state.downloads] or [state.models] and
+  /// surfaces them as resumable paused tasks.
+  Future<void> recoverPartialDownloads(Workspace workspace) async {
+    if (kIsWeb || workspace.deployment != DeploymentType.local) return;
+    try {
+      final modelsRoot = await _acq.defaultModelsDirectory(workspace);
+      final rootDir = Directory(modelsRoot);
+      if (!await rootDir.exists()) return;
+
+      final recovered = <ModelDownloadTask>[];
+      await for (final entity in rootDir.list(followLinks: false)) {
+        if (entity is! Directory) continue;
+        final folderName = p.basename(entity.path);
+        final alreadyTracked = state.downloads.any(
+          (d) =>
+              d.targetDirectory == entity.path ||
+              d.targetDirectory.endsWith(folderName),
+        );
+        final alreadyRegistered = state.models.any(
+          (m) => m.localPath == entity.path,
+        );
+        if (alreadyTracked || alreadyRegistered) continue;
+
+        var hasPart = false;
+        var bytesOnDisk = 0;
+        var fileCount = 0;
+        await for (final f in entity.list(recursive: true, followLinks: false)) {
+          if (f is File) {
+            fileCount++;
+            bytesOnDisk += await f.length();
+            if (f.path.endsWith('.part') || f.path.contains('.part.seg')) {
+              hasPart = true;
+            }
+          }
+        }
+        if (!hasPart) continue;
+
+        final repoId = folderName.replaceAll('__', '/');
+        final displayName =
+            repoId.contains('/') ? repoId.split('/').last : repoId;
+        recovered.add(
+          ModelDownloadTask(
+            id: 'recovered-${folderName.hashCode.abs()}',
+            workspaceId: workspaceId,
+            source: ModelAcquisitionSource.huggingFace,
+            repoId: repoId,
+            modelName: displayName,
+            variant: 'Resumable repository ($fileCount file(s) on disk)',
+            format: ModelFormat.safetensors,
+            downloadUrl: 'https://huggingface.co/$repoId',
+            targetDirectory: entity.path,
+            downloadedBytes: bytesOnDisk,
+            status: DownloadStatus.paused,
+            canResume: true,
+            isMultiFileRepo: true,
+            statusDetail:
+                'Partial download found on disk (${(bytesOnDisk / (1024 * 1024)).toStringAsFixed(1)} MB) — click Resume to continue.',
+          ),
+        );
+      }
+
+      if (recovered.isNotEmpty && ref.mounted) {
+        state = state.copyWith(downloads: [...state.downloads, ...recovered]);
+        _persistDownloads(force: true);
+      }
+    } catch (_) {}
   }
 
   Future<void> startArtifactDownload({
@@ -1021,6 +1353,16 @@ class ModelHubController extends Notifier<ModelHubState> {
       }
     }
 
+    final cleanUrl = downloadUrl.trim();
+    // Prevent duplicate concurrent downloads of the same artifact URL.
+    if (state.downloads.any(
+      (d) =>
+          d.status.isActive &&
+          d.downloadUrl.toLowerCase() == cleanUrl.toLowerCase(),
+    )) {
+      return;
+    }
+
     final taskId = _uuid.v4();
     final task = ModelDownloadTask(
       id: taskId,
@@ -1031,12 +1373,20 @@ class ModelHubController extends Notifier<ModelHubState> {
       variant: variant,
       format: format,
       quantization: quantization,
-      downloadUrl: downloadUrl.trim(),
+      downloadUrl: cleanUrl,
       targetDirectory: targetDirectory,
       totalBytes: totalBytes,
       expectedSha256: expectedSha256,
     );
-    state = state.copyWith(downloads: [task, ...state.downloads]);
+    final remaining = state.downloads
+        .where(
+          (d) =>
+              d.status.isActive ||
+              d.downloadUrl.toLowerCase() != cleanUrl.toLowerCase(),
+        )
+        .toList(growable: false);
+    state = state.copyWith(downloads: [task, ...remaining]);
+    _persistDownloads(force: true);
 
     _enqueueDownload(taskId, () async {
       final savedPath = await _acq.downloadArtifact(
@@ -1258,6 +1608,16 @@ class ModelHubController extends Notifier<ModelHubState> {
         : await _acq.defaultModelsDirectory(workspace);
     final safeDirName = cleanRepo.replaceAll(RegExp(r'[^a-zA-Z0-9._\-]'), '__');
     final repoDir = p.join(resolvedTargetDir, safeDirName);
+
+    // Prevent duplicate concurrent downloads of the same repository!
+    final alreadyActive = state.downloads.any(
+      (d) =>
+          d.status.isActive &&
+          (d.repoId.toLowerCase() == cleanRepo.toLowerCase() ||
+              d.targetDirectory.toLowerCase() == repoDir.toLowerCase()),
+    );
+    if (alreadyActive) return null;
+
     final displayName = cleanRepo.contains('/') ? cleanRepo.split('/').last : cleanRepo;
     final totalBytes = files.fold<int>(0, (acc, f) => acc + f.sizeBytes);
 
@@ -1275,18 +1635,95 @@ class ModelHubController extends Notifier<ModelHubState> {
       targetDirectory: repoDir,
       totalBytes: totalBytes,
       statusDetail: 'Downloading 0/${files.length} files…',
+      canResume: true,
+      isMultiFileRepo: true,
+      revision: revision,
     );
-    state = state.copyWith(downloads: [task, ...state.downloads]);
+    // Replace any stale paused/failed/cancelled entry for this same repo.
+    final remaining = state.downloads
+        .where(
+          (d) =>
+              d.status.isActive ||
+              (d.repoId.toLowerCase() != cleanRepo.toLowerCase() &&
+                  d.targetDirectory.toLowerCase() != repoDir.toLowerCase()),
+        )
+        .toList(growable: false);
+    state = state.copyWith(downloads: [task, ...remaining]);
+    _persistDownloads(force: true);
+
+    bool isPermanentDownloadError(Object err) {
+      final msg = err.toString().toLowerCase();
+      return msg.contains('401') ||
+          msg.contains('403') ||
+          msg.contains('insufficient disk space') ||
+          msg.contains('checksum mismatch') ||
+          msg.contains('404');
+    }
 
     final completer = Completer<WorkspaceModel?>();
     _enqueueDownload(taskId, () async {
       try {
         var cumulativeBytes = 0;
         final savedManifest = <String>[];
+        for (var repoAttempt = 0; repoAttempt < 4; repoAttempt++) {
+          cumulativeBytes = 0;
+          savedManifest.clear();
+          try {
         for (var idx = 0; idx < files.length; idx++) {
+          if (_pausedRepoTaskIds.contains(taskId)) {
+            _updateTask(
+              taskId,
+              (t) => t.copyWith(
+                status: DownloadStatus.paused,
+                statusDetail: 'Paused — click Resume to continue.',
+                speedBytesPerSec: 0,
+                etaSeconds: () => null,
+                canResume: true,
+              ),
+            );
+            completer.complete(null);
+            return;
+          }
+          if (_cancelledRepoTaskIds.contains(taskId)) {
+            completer.complete(null);
+            return;
+          }
           final f = files[idx];
+          // Skip files already completely downloaded on disk (resume support).
+          final safeSegments = f.path
+              .replaceAll('\\', '/')
+              .split('/')
+              .where((s) => s.isNotEmpty && s != '.' && s != '..')
+              .toList(growable: false);
+          final existingFinal = safeSegments.isEmpty
+              ? null
+              : File(p.joinAll([repoDir, ...safeSegments]));
+          final existingPart = existingFinal == null
+              ? null
+              : File('${existingFinal.path}.part');
+          if (existingFinal != null &&
+              existingFinal.existsSync() &&
+              !(existingPart?.existsSync() ?? false)) {
+            final onDiskSize = existingFinal.lengthSync();
+            if (f.sizeBytes <= 0 || onDiskSize >= f.sizeBytes) {
+              cumulativeBytes += onDiskSize;
+              savedManifest.add(f.path);
+              _updateTask(
+                taskId,
+                (t) => t.copyWith(
+                  status: DownloadStatus.downloading,
+                  downloadedBytes: cumulativeBytes,
+                  statusDetail:
+                      'Resuming (${idx + 1}/${files.length}): ${f.name} already on disk',
+                ),
+              );
+              continue;
+            }
+          }
+          final subTaskId = '$taskId-$idx';
+          _activeSubDownloadIds[taskId] = subTaskId;
           final fileTask = ModelDownloadTask(
-            id: '$taskId-$idx',
+            id: subTaskId,
             workspaceId: workspaceId,
             source: ModelAcquisitionSource.huggingFace,
             repoId: cleanRepo,
@@ -1299,29 +1736,103 @@ class ModelHubController extends Notifier<ModelHubState> {
             totalBytes: f.sizeBytes,
             expectedSha256: f.sha256,
           );
+          String? subError;
           final saved = await _acq.downloadArtifact(
             workspace: workspace,
             task: fileTask,
             authToken: authToken,
             onUpdate: (fn) {
+              if (_pausedRepoTaskIds.contains(taskId) ||
+                  _cancelledRepoTaskIds.contains(taskId)) {
+                return;
+              }
               final updated = fn(fileTask);
+              if (updated.errorMessage != null &&
+                  updated.errorMessage!.trim().isNotEmpty) {
+                subError = updated.errorMessage!.trim();
+              }
+              final isVerifying = updated.status == DownloadStatus.verifying;
+              final isRecovering =
+                  updated.statusDetail.toLowerCase().contains('stalled');
+              final detail = isVerifying
+                  ? 'Verifying ${idx + 1}/${files.length}: ${f.name} (SHA-256)…'
+                  : isRecovering
+                      ? '${idx + 1}/${files.length} ${f.name}: ${updated.statusDetail}'
+                      : 'Downloading ${idx + 1}/${files.length}: ${f.name}';
+              final totalDone = cumulativeBytes + updated.downloadedBytes;
+              final remBytes =
+                  totalBytes > totalDone ? totalBytes - totalDone : 0;
+              final overallEta = updated.speedBytesPerSec > 10 && remBytes > 0
+                  ? (remBytes / updated.speedBytesPerSec).round()
+                  : null;
               _updateTask(
                 taskId,
                 (t) => t.copyWith(
-                  status: DownloadStatus.downloading,
-                  downloadedBytes: cumulativeBytes + updated.downloadedBytes,
-                  speedBytesPerSec: updated.speedBytesPerSec,
-                  statusDetail:
-                      'Downloading ${idx + 1}/${files.length}: ${f.name}',
+                  status: isVerifying
+                      ? DownloadStatus.verifying
+                      : DownloadStatus.downloading,
+                  downloadedBytes: totalDone,
+                  speedBytesPerSec: isVerifying ? 0 : updated.speedBytesPerSec,
+                  etaSeconds: () => isVerifying ? null : overallEta,
+                  statusDetail: detail,
                 ),
               );
             },
           );
+          if (_pausedRepoTaskIds.contains(taskId)) {
+            _updateTask(
+              taskId,
+              (t) => t.copyWith(
+                status: DownloadStatus.paused,
+                statusDetail: 'Paused — click Resume to continue.',
+                speedBytesPerSec: 0,
+                etaSeconds: () => null,
+                canResume: true,
+              ),
+            );
+            completer.complete(null);
+            return;
+          }
+          if (_cancelledRepoTaskIds.contains(taskId)) {
+            completer.complete(null);
+            return;
+          }
           if (saved == null) {
-            throw Exception('Failed to download ${f.path} from $cleanRepo.');
+            throw Exception(
+              subError != null
+                  ? '${f.path}: $subError'
+                  : 'Failed to download ${f.path} from $cleanRepo.',
+            );
           }
           cumulativeBytes += f.sizeBytes > 0 ? f.sizeBytes : (File(saved).existsSync() ? File(saved).lengthSync() : 0);
           savedManifest.add(f.path);
+        }
+            break; // All files succeeded
+          } catch (attemptErr) {
+            if (_pausedRepoTaskIds.contains(taskId) ||
+                _cancelledRepoTaskIds.contains(taskId) ||
+                isPermanentDownloadError(attemptErr) ||
+                repoAttempt == 3) {
+              rethrow;
+            }
+            final waitSec = 3 * (repoAttempt + 1);
+            _updateTask(
+              taskId,
+              (t) => t.copyWith(
+                status: DownloadStatus.downloading,
+                speedBytesPerSec: 0,
+                etaSeconds: () => null,
+                statusDetail:
+                    'Connection interrupted — auto-retrying (${repoAttempt + 1}/3) in ${waitSec}s…',
+              ),
+            );
+            await Future<void>.delayed(Duration(seconds: waitSec));
+            if (_pausedRepoTaskIds.contains(taskId) ||
+                _cancelledRepoTaskIds.contains(taskId)) {
+              completer.complete(null);
+              return;
+            }
+          }
         }
 
         _updateTask(
@@ -1403,6 +1914,10 @@ class ModelHubController extends Notifier<ModelHubState> {
           ),
         );
         completer.complete(null);
+      } finally {
+        _activeSubDownloadIds.remove(taskId);
+        _pausedRepoTaskIds.remove(taskId);
+        _cancelledRepoTaskIds.remove(taskId);
       }
     });
     return completer.future;
@@ -1487,7 +2002,70 @@ class ModelHubController extends Notifier<ModelHubState> {
     return created;
   }
 
-  void cancelDownload(String taskId) => _acq.cancelDownload(taskId);
+  void pauseDownload(String taskId) {
+    _pausedRepoTaskIds.add(taskId);
+    final subId = _activeSubDownloadIds[taskId];
+    if (subId != null) {
+      _acq.pauseDownload(subId);
+    }
+    _acq.pauseDownload(taskId);
+    _updateTask(
+      taskId,
+      (t) => t.copyWith(
+        status: DownloadStatus.paused,
+        statusDetail: 'Paused — click Resume to continue.',
+        speedBytesPerSec: 0,
+        etaSeconds: () => null,
+        canResume: true,
+      ),
+    );
+  }
+
+  void cancelDownload(String taskId) {
+    _cancelledRepoTaskIds.add(taskId);
+    final subId = _activeSubDownloadIds[taskId];
+    if (subId != null) {
+      _acq.cancelDownload(subId);
+    }
+    _acq.cancelDownload(taskId);
+    final task = state.downloads.where((t) => t.id == taskId).firstOrNull;
+    // Immediately remove the cancelled download card and persist.
+    state = state.copyWith(
+      downloads: state.downloads
+          .where((t) => t.id != taskId)
+          .toList(growable: false),
+    );
+    _persistDownloads(force: true);
+    // Clean up partial .part files on disk asynchronously.
+    if (!kIsWeb && task != null && task.targetDirectory.isNotEmpty) {
+      unawaited(_cleanupPartialFiles(task));
+    }
+  }
+
+  Future<void> _cleanupPartialFiles(ModelDownloadTask task) async {
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      if (task.targetFilePath.isNotEmpty) {
+        final part = File('${task.targetFilePath}.part');
+        if (await part.exists()) await part.delete();
+        return;
+      }
+      final dir = Directory(task.targetDirectory);
+      if (!await dir.exists()) return;
+      final registered = state.models.any(
+        (m) => m.localPath.toLowerCase() == task.targetDirectory.toLowerCase(),
+      );
+      if (!registered && task.isMultiFileRepo) {
+        await dir.delete(recursive: true);
+      } else {
+        await for (final entity in dir.list(recursive: true)) {
+          if (entity is File && entity.path.endsWith('.part')) {
+            await entity.delete();
+          }
+        }
+      }
+    } catch (_) {}
+  }
 
   void dismissFailedDownloads() {
     state = state.copyWith(
@@ -1495,15 +2073,64 @@ class ModelHubController extends Notifier<ModelHubState> {
           .where((t) => t.status != DownloadStatus.failed)
           .toList(growable: false),
     );
+    _persistDownloads(force: true);
   }
 
-  Future<void> retryDownload(Workspace workspace, ModelDownloadTask task) {
+  void dismissDownload(String taskId) {
+    state = state.copyWith(
+      downloads: state.downloads
+          .where((t) => t.id != taskId)
+          .toList(growable: false),
+    );
+    _persistDownloads(force: true);
+  }
+
+  Future<void> retryDownload(Workspace workspace, ModelDownloadTask task) async {
+    dismissDownload(task.id);
     if (task.source == ModelAcquisitionSource.ollamaLibrary) {
       return startOllamaPull(
         workspace: workspace,
         endpointUrl: task.targetDirectory,
         modelIdentifier: task.modelName,
       );
+    }
+    if (task.isMultiFileRepo &&
+        task.source == ModelAcquisitionSource.huggingFace &&
+        task.repoId.isNotEmpty) {
+      try {
+        final allFiles = await _acq.listHuggingFaceFiles(
+          task.repoId,
+          revision: task.revision,
+        );
+        final files = ModelAcquisitionService.selectEssentialDiffusersFiles(
+          allFiles,
+        );
+        final meta = await _acq
+            .inspectHuggingFaceRepo(
+              task.repoId,
+              revision: task.revision,
+              knownFiles: [for (final f in files) f.path],
+            )
+            .catchError((_) => HfRepoMetadata(repoId: task.repoId));
+        final modelsRoot = await _acq.defaultModelsDirectory(workspace);
+        await acquireHuggingFaceRepository(
+          workspace: workspace,
+          repoId: task.repoId,
+          files: files,
+          targetDirectory: modelsRoot,
+          metadata: meta,
+          revision: task.revision,
+        );
+        return;
+      } catch (e) {
+        final failed = task.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: () => 'Could not resume ${task.repoId}: $e',
+        );
+        state = state.copyWith(downloads: [failed, ...state.downloads]);
+        _persistDownloads(force: true);
+        return;
+      }
     }
     return startArtifactDownload(
       workspace: workspace,
@@ -1730,11 +2357,12 @@ class ModelHubController extends Notifier<ModelHubState> {
     PlaygroundMode mode = PlaygroundMode.rawModel,
     String? workspaceRootPath,
     PlaygroundImageParams? imageParams,
+    String? conversationIdOverride,
   }) async {
     final text = prompt.trim();
     if (text.isEmpty && attachments.isEmpty) return;
 
-    var convId = state.activePlaygroundConvId;
+    var convId = conversationIdOverride ?? state.activePlaygroundConvId;
     if (convId == null) {
       convId = await createPlaygroundConversation(
         modelId: model.id,
@@ -1811,6 +2439,43 @@ class ModelHubController extends Notifier<ModelHubState> {
     final isImageGenModel =
         preCaps.supports(ModelModalityCapability.imageGeneration);
     if (isImageGenModel) {
+      final refImg = attachments
+          .where((a) => a.kind == PlaygroundAttachmentKind.image)
+          .firstOrNull;
+      if (attachments.isNotEmpty) {
+        final issues = ModelCapabilitiesResolver.checkAttachmentCompatibility(
+          model: model,
+          attachments: attachments,
+          connection: provider,
+        );
+        if (issues.isNotEmpty) {
+          await recordErrorReply(issues.first);
+          return;
+        }
+      }
+      if (refImg != null && !kIsWeb && !File(refImg.path).existsSync()) {
+        await recordErrorReply(
+          'Attached reference image "${refImg.name}" could not be found on disk.',
+        );
+        return;
+      }
+      final params = imageParams ?? const PlaygroundImageParams();
+      final paramErrors =
+          ModelSpecificationResolver.validateImageGenerationParams(
+        model: model,
+        steps: params.steps,
+        cfgScale: params.cfgScale,
+        negativePrompt: params.negativePrompt,
+        batchSize: params.batchSize,
+        denoiseStrength: params.denoiseStrength,
+        hasReferenceImage: refImg != null,
+        connection: provider,
+      );
+      if (paramErrors.isNotEmpty) {
+        await recordErrorReply(paramErrors.join(' '));
+        return;
+      }
+
       final updatedHistory = await _repo.listPlaygroundMessages(convId);
       _playgroundCancels[convId]?.cancel('Superseded');
       final cancelToken = CancelToken();
@@ -1824,17 +2489,15 @@ class ModelHubController extends Notifier<ModelHubState> {
           ..remove(convId),
         streamingTextByConv: {
           ...state.streamingTextByConv,
-          convId: 'Preparing image generation…',
+          convId: refImg != null
+              ? 'Preparing image-to-image generation…'
+              : 'Preparing text-to-image generation…',
         },
         streamingReasoningByConv: {...state.streamingReasoningByConv, convId: ''},
         playgroundError: () => null,
       );
 
       try {
-        final params = imageParams ?? const PlaygroundImageParams();
-        final refImg = attachments
-            .where((a) => a.kind == PlaygroundAttachmentKind.image)
-            .firstOrNull;
         final task = refImg != null
             ? MediaGenerationTask.imageToImage
             : MediaGenerationTask.textToImage;
@@ -1899,11 +2562,19 @@ class ModelHubController extends Notifier<ModelHubState> {
                 modelId: model.id,
                 request: req,
                 cancelToken: cancelToken,
-                onProgress: (prog) => _setConvStreamState(
-                  convId!,
-                  text: '${prog.stage} (${(prog.progress * 100).round()}%)',
-                ),
+                onProgress: (prog) {
+                  if (ref.mounted) {
+                    state = state.copyWith(mediaProgress: () => prog);
+                  }
+                  _setConvStreamState(
+                    convId!,
+                    text: '${prog.stage} (${(prog.progress * 100).round()}%)',
+                  );
+                },
               );
+        }
+        if (ref.mounted) {
+          state = state.copyWith(mediaProgress: () => null);
         }
 
         final genAttachments = <PlaygroundAttachment>[];
@@ -1922,15 +2593,47 @@ class ModelHubController extends Notifier<ModelHubState> {
           );
         }
 
+        Map<String, dynamic>? runtimeDiag;
+        if (outputs.isNotEmpty && outputs.first.paramsJson.isNotEmpty) {
+          try {
+            final parsed = jsonDecode(outputs.first.paramsJson);
+            if (parsed is Map && parsed['diagnostics'] is Map) {
+              runtimeDiag = Map<String, dynamic>.from(
+                parsed['diagnostics'] as Map,
+              );
+            }
+          } catch (_) {}
+        }
+        final refConfirmed = runtimeDiag?['reference_image_used'] == true;
+        final outDims = runtimeDiag?['output_image_dimensions']?.toString();
+        final dimsLabel = (outDims != null && outDims.isNotEmpty)
+            ? outDims.replaceAll('x', '×')
+            : '${params.width}×${params.height}';
+        final seedPart = params.seed != null ? ', seed ${params.seed}' : '';
+        final countLabel =
+            '${outputs.length} image${outputs.length == 1 ? '' : 's'}';
+        final String summaryLine;
+        if (task == MediaGenerationTask.imageToImage) {
+          if (refConfirmed) {
+            summaryLine =
+                'Image-to-Image · Generated $countLabel ($dimsLabel, ${params.steps} steps, '
+                'strength ${params.denoiseStrength.toStringAsFixed(2)}$seedPart) · reference image applied.';
+          } else {
+            summaryLine =
+                'Image-to-Image requested · Generated $countLabel ($dimsLabel, ${params.steps} steps$seedPart), '
+                'but the runtime did not confirm reference-image conditioning.';
+          }
+        } else {
+          summaryLine =
+              'Text-to-Image · Generated $countLabel ($dimsLabel, ${params.steps} steps$seedPart).';
+        }
+
         await _repo.addPlaygroundMessage(
           ModelPlaygroundMessage(
             id: _uuid.v4(),
             conversationId: convId,
             role: 'assistant',
-            content:
-                'Generated ${outputs.length} image${outputs.length == 1 ? '' : 's'} '
-                '(${params.width}×${params.height}, ${params.steps} steps'
-                '${params.seed != null ? ', seed ${params.seed}' : ''}).',
+            content: summaryLine,
             modelRef: model.name,
             attachments: genAttachments,
             createdAt: DateTime.now(),
@@ -1984,6 +2687,20 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
     if (attachIssues.isNotEmpty) {
       await recordErrorReply(attachIssues.join(' '));
+      return;
+    }
+
+    // Validate text/VLM generation parameters without silently clamping.
+    final textParamIssues =
+        ModelSpecificationResolver.validateTextGenerationParams(
+      model: model,
+      temperature: temperature,
+      topP: topP,
+      maxTokens: maxTokens,
+      connection: provider,
+    );
+    if (textParamIssues.isNotEmpty) {
+      await recordErrorReply(textParamIssues.join(' '));
       return;
     }
 
@@ -2258,7 +2975,174 @@ class ModelHubController extends Notifier<ModelHubState> {
       if (_playgroundCancels[convId] == cancelToken) {
         _playgroundCancels.remove(convId);
       }
+      final activeCid = convId;
+      final wasSteered = _steeringConvIds.remove(activeCid);
+      final shouldAutoDrain = !cancelToken.isCancelled || wasSteered;
+      if (shouldAutoDrain &&
+          (state.queuedMessagesByConv[activeCid]?.isNotEmpty ?? false)) {
+        unawaited(Future.microtask(() => _drainNextQueuedMessage(activeCid)));
+      }
     }
+  }
+
+  /// Enqueues a follow-up message while [convId] is currently working.
+  void enqueuePlaygroundMessage({
+    required String conversationId,
+    required WorkspaceModel model,
+    required String prompt,
+    required String systemPrompt,
+    required double temperature,
+    required double topP,
+    required int maxTokens,
+    String reasoningEffort = '',
+    List<PlaygroundAttachment> attachments = const [],
+    PlaygroundMode mode = PlaygroundMode.rawModel,
+    String workspaceRootPath = '',
+    PlaygroundImageParams? imageParams,
+  }) {
+    final text = prompt.trim();
+    if (text.isEmpty && attachments.isEmpty) return;
+    final item = QueuedPlaygroundMessage(
+      id: _uuid.v4(),
+      conversationId: conversationId,
+      prompt: text,
+      model: model,
+      systemPrompt: systemPrompt,
+      temperature: temperature,
+      topP: topP,
+      maxTokens: maxTokens,
+      reasoningEffort: reasoningEffort,
+      attachments: List<PlaygroundAttachment>.from(attachments),
+      mode: mode,
+      workspaceRootPath: workspaceRootPath,
+      imageParams: imageParams,
+      createdAt: DateTime.now(),
+    );
+    final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
+      state.queuedMessagesByConv,
+    );
+    updated[conversationId] = [...(updated[conversationId] ?? const []), item];
+    state = state.copyWith(queuedMessagesByConv: updated);
+  }
+
+  /// Reorders pending queued messages via drag-and-drop (Antigravity-style).
+  void reorderQueuedPlaygroundMessage(
+    String conversationId,
+    int oldIndex,
+    int newIndex,
+  ) {
+    final current = List<QueuedPlaygroundMessage>.from(
+      state.queuedMessagesByConv[conversationId] ?? const [],
+    );
+    if (oldIndex < 0 || oldIndex >= current.length) return;
+    final target = newIndex.clamp(0, current.length - 1);
+    final item = current.removeAt(oldIndex);
+    current.insert(target, item);
+    final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
+      state.queuedMessagesByConv,
+    );
+    updated[conversationId] = current;
+    state = state.copyWith(queuedMessagesByConv: updated);
+  }
+
+  void editQueuedPlaygroundMessage(
+    String conversationId,
+    String messageId,
+    String newPrompt,
+  ) {
+    final trimmed = newPrompt.trim();
+    if (trimmed.isEmpty) {
+      removeQueuedPlaygroundMessage(conversationId, messageId);
+      return;
+    }
+    final current = state.queuedMessagesByConv[conversationId] ?? const [];
+    final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
+      state.queuedMessagesByConv,
+    );
+    updated[conversationId] = [
+      for (final m in current)
+        if (m.id == messageId) m.copyWith(prompt: trimmed) else m,
+    ];
+    state = state.copyWith(queuedMessagesByConv: updated);
+  }
+
+  void removeQueuedPlaygroundMessage(String conversationId, String messageId) {
+    final current = state.queuedMessagesByConv[conversationId] ?? const [];
+    final next = current
+        .where((m) => m.id != messageId)
+        .toList(growable: false);
+    final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
+      state.queuedMessagesByConv,
+    );
+    if (next.isEmpty) {
+      updated.remove(conversationId);
+    } else {
+      updated[conversationId] = next;
+    }
+    state = state.copyWith(queuedMessagesByConv: updated);
+  }
+
+  /// Steers the conversation immediately: moves [messageId] to the front of
+  /// the queue and cancels the in-flight generation so the queued message
+  /// runs next right away.
+  Future<void> steerQueuedPlaygroundMessage(
+    String conversationId,
+    String messageId,
+  ) async {
+    final current = List<QueuedPlaygroundMessage>.from(
+      state.queuedMessagesByConv[conversationId] ?? const [],
+    );
+    final idx = current.indexWhere((m) => m.id == messageId);
+    if (idx < 0) return;
+    final target = current.removeAt(idx);
+    current.insert(0, target);
+    final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
+      state.queuedMessagesByConv,
+    );
+    updated[conversationId] = current;
+    state = state.copyWith(queuedMessagesByConv: updated);
+
+    if (state.sendingPlaygroundConvIds.contains(conversationId)) {
+      _steeringConvIds.add(conversationId);
+      _playgroundCancels[conversationId]?.cancel('Steered by user');
+    } else {
+      _drainNextQueuedMessage(conversationId);
+    }
+  }
+
+  void _drainNextQueuedMessage(String conversationId) {
+    if (!ref.mounted) return;
+    if (state.sendingPlaygroundConvIds.contains(conversationId)) return;
+    final queue = List<QueuedPlaygroundMessage>.from(
+      state.queuedMessagesByConv[conversationId] ?? const [],
+    );
+    if (queue.isEmpty) return;
+    final next = queue.removeAt(0);
+    final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
+      state.queuedMessagesByConv,
+    );
+    if (queue.isEmpty) {
+      updated.remove(conversationId);
+    } else {
+      updated[conversationId] = queue;
+    }
+    state = state.copyWith(queuedMessagesByConv: updated);
+    unawaited(
+      sendPlaygroundPrompt(
+        model: next.model,
+        prompt: next.prompt,
+        systemPrompt: next.systemPrompt,
+        temperature: next.temperature,
+        topP: next.topP,
+        maxTokens: next.maxTokens,
+        reasoningEffort: next.reasoningEffort,
+        attachments: next.attachments,
+        mode: next.mode,
+        workspaceRootPath: next.workspaceRootPath,
+        imageParams: next.imageParams,
+        conversationIdOverride: conversationId,
+      ),
+    );
   }
 
   Future<void> _generateTitleWithModel({

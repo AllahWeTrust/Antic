@@ -53,6 +53,8 @@ class _StubStorage implements LocalWorkspaceStorage {
   @override
   Future<void> move(String from, String to) async {}
   @override
+  Future<bool> isBoilerplateOnly(String location) async => false;
+  @override
   Future<void> delete(String location) async {}
 }
 
@@ -222,11 +224,11 @@ void main() {
       expect(find.text('Playground'), findsNothing);
       await tester.tap(find.text('Cloud'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('connector-tab-connection')), findsOneWidget);
-      expect(find.byKey(const ValueKey('connector-tab-request')), findsOneWidget);
-      expect(find.byKey(const ValueKey('connector-tab-response')), findsOneWidget);
-      expect(find.byKey(const ValueKey('connector-tab-models')), findsOneWidget);
-      expect(find.byKey(const ValueKey('connector-tab-test')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cloud-connector-url')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cloud-connector-key')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cloud-connector-model')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cloud-connector-test')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cloud-connector-save')), findsOneWidget);
     },
   );
 

@@ -8,6 +8,7 @@ import '../../core/layout/responsive_scale.dart';
 import '../../core/theme/antic_theme.dart';
 import '../../core/widgets/antic_brand.dart';
 import '../../core/widgets/antic_button.dart';
+import '../../core/widgets/antic_keyboard_scroll.dart';
 import '../../core/widgets/antic_panel.dart';
 import 'widgets/workspace_manager_panel.dart';
 import 'widgets/workspace_tile.dart';
@@ -64,12 +65,14 @@ class OnboardingScreen extends ConsumerWidget {
                     rowExtent * (compact ? 5.5 : 5.2),
                   );
 
-                  return SingleChildScrollView(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: rs.gap(rs.tier.horizontalPadding),
-                      vertical: vPad,
-                    ),
-                    child: ConstrainedBox(
+                  return AnticKeyboardScrollScope(
+                    builder: (context, scrollCtrl) => SingleChildScrollView(
+                      controller: scrollCtrl,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: rs.gap(rs.tier.horizontalPadding),
+                        vertical: vPad,
+                      ),
+                      child: ConstrainedBox(
                       constraints: BoxConstraints(
                         minHeight: (box.maxHeight - vPad * 2).clamp(
                           0.0,
@@ -105,6 +108,7 @@ class OnboardingScreen extends ConsumerWidget {
                           ],
                         ),
                       ),
+                    ),
                     ),
                   );
                 },

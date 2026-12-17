@@ -42,10 +42,20 @@ class ModelCompatibilitySpec {
     this.supportsNegativePrompt = true,
     this.supportsGuidanceScale = true,
     this.supportsImageToImage = false,
+    this.minSteps = 1,
+    this.maxSteps = 50,
     this.defaultSteps = 20,
     this.defaultGuidanceScale = 7.0,
+    this.maxGuidanceScale = 15.0,
     this.defaultWidth = 1024,
     this.defaultHeight = 1024,
+    this.supportedResolutions = const [
+      ('1:1 (1024×1024)', 1024, 1024),
+      ('16:9 (1024×576)', 1024, 576),
+      ('9:16 (576×1024)', 576, 1024),
+      ('4:3 (1024×768)', 1024, 768),
+      ('1:1 (512×512)', 512, 512),
+    ],
     this.knownLimitations = const [],
   });
 
@@ -70,10 +80,14 @@ class ModelCompatibilitySpec {
   final bool supportsNegativePrompt;
   final bool supportsGuidanceScale;
   final bool supportsImageToImage;
+  final int minSteps;
+  final int maxSteps;
   final int defaultSteps;
   final double defaultGuidanceScale;
+  final double maxGuidanceScale;
   final int defaultWidth;
   final int defaultHeight;
+  final List<(String label, int width, int height)> supportedResolutions;
   final List<String> knownLimitations;
 
   bool get isVideoModel =>
@@ -176,10 +190,19 @@ class ModelCompatibilityRegistry {
       supportsNegativePrompt: false,
       supportsGuidanceScale: false,
       supportsImageToImage: false,
+      minSteps: 1,
+      maxSteps: 16,
       defaultSteps: 8,
       defaultGuidanceScale: 0.0,
+      maxGuidanceScale: 2.0,
       defaultWidth: 1024,
       defaultHeight: 1024,
+      supportedResolutions: [
+        ('1:1 (1024×1024)', 1024, 1024),
+        ('16:9 (1024×576)', 1024, 576),
+        ('9:16 (576×1024)', 576, 1024),
+        ('4:3 (1024×768)', 1024, 768),
+      ],
       knownLimitations: [
         'Distilled turbo model: guidance scale is fixed at 0.0 (CFG disabled) and optimal at 8 steps.',
         '6–8 GB VRAM GPUs require sequential CPU offload.',
@@ -227,12 +250,78 @@ class ModelCompatibilityRegistry {
       supportsNegativePrompt: false,
       supportsGuidanceScale: true,
       supportsImageToImage: true,
+      minSteps: 1,
+      maxSteps: 12,
       defaultSteps: 4,
       defaultGuidanceScale: 1.0,
+      maxGuidanceScale: 5.0,
       defaultWidth: 1024,
       defaultHeight: 1024,
+      supportedResolutions: [
+        ('1:1 (1024×1024)', 1024, 1024),
+        ('16:9 (1024×576)', 1024, 576),
+        ('9:16 (576×1024)', 576, 1024),
+        ('4:3 (1024×768)', 1024, 768),
+      ],
       knownLimitations: [
         'Compact 4B distilled architecture; negative prompts are ignored by the FLUX.2 Klein pipeline.',
+      ],
+    ),
+    ModelCompatibilitySpec(
+      id: 'tiny-sd',
+      displayName: 'Tiny-SD',
+      repoId: 'segmind/tiny-sd',
+      architecture: 'Segmind Tiny-SD (Distilled SD 1.5 UNet)',
+      supportedTasks: {ModelModalityCapability.imageGeneration},
+      requiredPipeline: 'StableDiffusionPipeline',
+      supportedBackends: [
+        ExecutionBackendKind.cuda124,
+        ExecutionBackendKind.cuda121,
+        ExecutionBackendKind.cuda118,
+        ExecutionBackendKind.mps,
+        ExecutionBackendKind.cpu,
+      ],
+      supportedOs: ['windows', 'linux', 'macos'],
+      minVramGb: 2.0,
+      recommendedVramGb: 4.0,
+      minRamGb: 8.0,
+      estimatedWeightBytes: 1500 * 1024 * 1024,
+      precisionOptions: ['fp16', 'fp32'],
+      requiredDependencies: [
+        'torch>=2.5.1',
+        'diffusers>=0.32.2',
+        'transformers>=4.48.3',
+        'accelerate>=1.3.0',
+      ],
+      fileRoles: {
+        'model_index.json': 'Diffusers pipeline manifest',
+        'unet/diffusion_pytorch_model.bin': 'Distilled Tiny-SD UNet weights',
+        'text_encoder/pytorch_model.bin': 'CLIP ViT-L text encoder',
+        'vae/diffusion_pytorch_model.bin': 'SD 1.5 VAE decoder',
+        'tokenizer/*': 'CLIP tokenizer',
+      },
+      license: 'CreativeML Open RAIL-M',
+      supportStatus: ModelSupportStatus.verifiedOperational,
+      supportsNegativePrompt: true,
+      supportsGuidanceScale: true,
+      supportsImageToImage: false,
+      minSteps: 1,
+      maxSteps: 20,
+      defaultSteps: 20,
+      defaultGuidanceScale: 7.5,
+      maxGuidanceScale: 12.0,
+      defaultWidth: 512,
+      defaultHeight: 512,
+      supportedResolutions: [
+        ('1:1 (512×512)', 512, 512),
+        ('4:3 (512×384)', 512, 384),
+        ('3:4 (384×512)', 384, 512),
+        ('16:9 (640×360)', 640, 360),
+      ],
+      knownLimitations: [
+        'Text-to-image only: does not support reference-image editing (image-to-image) or image understanding.',
+        'Distilled 512×512 SD 1.5 UNet: sampling steps above 20 are unsupported and degrade/fail on its scheduler.',
+        'Lower fine-detail fidelity compared to SDXL or FLUX architectures.',
       ],
     ),
     ModelCompatibilitySpec(
@@ -277,10 +366,19 @@ class ModelCompatibilityRegistry {
       supportsNegativePrompt: true,
       supportsGuidanceScale: false,
       supportsImageToImage: true,
+      minSteps: 1,
+      maxSteps: 10,
       defaultSteps: 4,
       defaultGuidanceScale: 0.0,
+      maxGuidanceScale: 2.0,
       defaultWidth: 512,
       defaultHeight: 512,
+      supportedResolutions: [
+        ('1:1 (512×512)', 512, 512),
+        ('3:2 (768×512)', 768, 512),
+        ('2:3 (512×768)', 512, 768),
+        ('1:1 (768×768)', 768, 768),
+      ],
       knownLimitations: [
         'Trained for 512×512 at 1–4 steps with guidance scale 0.0.',
       ],
@@ -392,6 +490,108 @@ class ModelCompatibilityRegistry {
       }
     }
     return null;
+  }
+
+  /// Resolves per-model image generation defaults, step bounds, CFG bounds,
+  /// and native resolution presets for ANY acquired image model (using exact
+  /// catalog specs when known, or inferring accurately from repo ID / pipeline
+  /// architecture for distilled turbo, SD 1.5/tiny-sd, FLUX, and SDXL families).
+  static ModelCompatibilitySpec resolveImageSpecForModel({
+    required String repoOrId,
+    String architecture = '',
+  }) {
+    final known = findByRepoOrId(repoOrId);
+    if (known != null) return known;
+
+    final lower = '$repoOrId $architecture'.toLowerCase();
+    final isTurboOrDistilled =
+        lower.contains('turbo') ||
+        lower.contains('lightning') ||
+        lower.contains('schnell') ||
+        lower.contains('lcm');
+    final isSd15Family =
+        lower.contains('tiny-sd') ||
+        lower.contains('sd-turbo') ||
+        lower.contains('stable-diffusion-v1') ||
+        lower.contains('sd-v1') ||
+        (architecture.toLowerCase() == 'stablediffusionpipeline');
+    final isFlux = lower.contains('flux');
+    final isExplicitImg2Img =
+        lower.contains('img2img') ||
+        lower.contains('image-to-image') ||
+        lower.contains('sd-turbo') ||
+        lower.contains('sdxl-turbo') ||
+        lower.contains('instruct-pix2pix') ||
+        lower.contains('kontext') ||
+        lower.contains('-edit');
+    final isTinyOrText2ImgOnly =
+        lower.contains('tiny-sd') || lower.contains('z-image');
+    final supportsImg2Img = isExplicitImg2Img && !isTinyOrText2ImgOnly;
+
+    const res512 = <(String, int, int)>[
+      ('1:1 (512×512)', 512, 512),
+      ('3:2 (768×512)', 768, 512),
+      ('2:3 (512×768)', 512, 768),
+      ('4:3 (640×480)', 640, 480),
+    ];
+    const res1024 = <(String, int, int)>[
+      ('1:1 (1024×1024)', 1024, 1024),
+      ('16:9 (1024×576)', 1024, 576),
+      ('9:16 (576×1024)', 576, 1024),
+      ('4:3 (1024×768)', 1024, 768),
+    ];
+
+    final resolutions = isSd15Family ? res512 : res1024;
+    final defW = isSd15Family ? 512 : 1024;
+    final defH = isSd15Family ? 512 : 1024;
+
+    return ModelCompatibilitySpec(
+      id: repoOrId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-'),
+      displayName: repoOrId.contains('/') ? repoOrId.split('/').last : repoOrId,
+      repoId: repoOrId,
+      architecture: architecture.isNotEmpty
+          ? architecture
+          : 'Diffusers Image Pipeline',
+      supportedTasks: supportsImg2Img
+          ? const {
+              ModelModalityCapability.imageGeneration,
+              ModelModalityCapability.imageEditing,
+            }
+          : const {ModelModalityCapability.imageGeneration},
+      requiredPipeline: architecture.isNotEmpty
+          ? architecture
+          : 'AutoPipelineForText2Image',
+      supportedBackends: const [
+        ExecutionBackendKind.cuda124,
+        ExecutionBackendKind.cuda121,
+        ExecutionBackendKind.cuda118,
+        ExecutionBackendKind.mps,
+        ExecutionBackendKind.cpu,
+      ],
+      supportedOs: const ['windows', 'linux', 'macos'],
+      minVramGb: isSd15Family ? 2.0 : 6.0,
+      recommendedVramGb: isSd15Family ? 4.0 : 8.0,
+      minRamGb: isSd15Family ? 8.0 : 16.0,
+      estimatedWeightBytes: 0,
+      precisionOptions: const ['fp16', 'fp32'],
+      requiredDependencies: const ['torch', 'diffusers'],
+      fileRoles: const {},
+      license: 'See repository license',
+      supportStatus: ModelSupportStatus.verifiedOperational,
+      supportsNegativePrompt: !isFlux,
+      supportsGuidanceScale: !isTurboOrDistilled || isFlux,
+      supportsImageToImage: supportsImg2Img,
+      minSteps: 1,
+      maxSteps: isTurboOrDistilled ? 12 : 50,
+      defaultSteps: isTurboOrDistilled ? 4 : 20,
+      defaultGuidanceScale: isTurboOrDistilled
+          ? (isFlux ? 1.0 : 0.0)
+          : (isFlux ? 3.5 : 7.0),
+      maxGuidanceScale: isFlux ? 7.0 : 15.0,
+      defaultWidth: defW,
+      defaultHeight: defH,
+      supportedResolutions: resolutions,
+    );
   }
 
   /// Validates a Hugging Face repository (using its `model_index.json` class

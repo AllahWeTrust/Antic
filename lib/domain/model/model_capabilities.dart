@@ -1,7 +1,18 @@
 import '../media/media_generation.dart';
+import '../runtime/model_compatibility_registry.dart';
 import 'model_entities.dart';
 import 'model_types.dart';
 import 'universal_connector.dart';
+
+/// Explicit classification of how a model consumes an attached image.
+enum ModelImageInputRole {
+  unsupported('Unsupported'),
+  imageUnderstanding('Image Understanding'),
+  imageToImage('Image-to-Image Reference');
+
+  const ModelImageInputRole(this.label);
+  final String label;
+}
 
 /// Describes verified/inferred runtime capabilities for a [WorkspaceModel].
 /// Used to gate UI controls (such as reasoning effort, tool calling, and
@@ -248,6 +259,31 @@ class ModelCapabilitiesResolver {
     );
   }
 
+    /// Determines how [model] handles an attached image (strictly separating
+  /// image understanding for VLMs from image-to-image conditioning for
+  /// diffusion models).
+  static ModelImageInputRole resolveImageInputRole({
+    required WorkspaceModel model,
+    ProviderConnection? connection,
+  }) {
+    final caps = resolve(model, connection: connection);
+    if (caps.supports(ModelModalityCapability.imageGeneration)) {
+      final spec = ModelCompatibilityRegistry.resolveImageSpecForModel(
+        repoOrId: model.sourceRepo.isNotEmpty
+            ? model.sourceRepo
+            : model.modelIdentifier,
+        architecture: model.architecture,
+      );
+      return spec.supportsImageToImage
+          ? ModelImageInputRole.imageToImage
+          : ModelImageInputRole.unsupported;
+    }
+    if (caps.supportsVision) {
+      return ModelImageInputRole.imageUnderstanding;
+    }
+    return ModelImageInputRole.unsupported;
+  }
+
   /// Checks whether [attachments] can be processed by [model].
   /// Returns a list of human-readable incompatibility reasons (empty if valid).
   static List<String> checkAttachmentCompatibility({
@@ -265,10 +301,19 @@ class ModelCapabilitiesResolver {
       (a) => a.kind == PlaygroundAttachmentKind.audio,
     );
 
-    if (hasImages && !caps.supportsVision) {
-      issues.add(
-        '"${model.name}" does not support image inputs. Switch to a vision-capable model (e.g. llama3.2-vision, llava, gemma3, gpt-4o, claude, or gemini).',
-      );
+    if (hasImages) {
+      final role = resolveImageInputRole(model: model, connection: connection);
+      if (role == ModelImageInputRole.unsupported) {
+        if (caps.supports(ModelModalityCapability.imageGeneration)) {
+          issues.add(
+            '"${model.name}" supports text-to-image generation but does not support reference-image editing. Select an image-to-image model (e.g. FLUX.2 Klein, SDXL Turbo, or SD Turbo) to modify your uploaded photograph.',
+          );
+        } else {
+          issues.add(
+            '"${model.name}" does not support image inputs. Switch to a vision-capable model (e.g. llama3.2-vision, llava, gemma3, gpt-4o, claude, or gemini).',
+          );
+        }
+      }
     }
     if (hasAudio && !caps.supportsAudio) {
       issues.add(

@@ -10,9 +10,11 @@ import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/agent_icons.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_repository.dart';
 import '../../../domain/agent/agent_types.dart';
+import 'shared_chat_widgets.dart';
 
 /// Floating, draggable, resizable & dockable per-agent Chat Window.
 ///
@@ -732,9 +734,12 @@ class _FloatingChatWindowState extends ConsumerState<FloatingChatWindow> {
                     ),
                   ),
                 )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(Gap.md),
-                  itemCount: _messages.length,
+              : AnticKeyboardScrollScope(
+                  builder: (context, scrollCtrl) => SelectionArea(
+                    child: ListView.builder(
+                      controller: scrollCtrl,
+                      padding: const EdgeInsets.all(Gap.md),
+                      itemCount: _messages.length,
                   itemBuilder: (context, i) {
                     final m = _messages[i];
                     final isUser = m.role == 'user';
@@ -779,20 +784,25 @@ class _FloatingChatWindowState extends ConsumerState<FloatingChatWindow> {
                               ),
                             ),
                             const SizedBox(height: 3),
-                            Text(
-                              m.content,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: AnticColors.textPrimary,
-                                height: 1.35,
-                              ),
-                            ),
+                            if (isUser)
+                              Text(
+                                m.content,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: AnticColors.textPrimary,
+                                  height: 1.35,
+                                ),
+                              )
+                            else
+                              AnticAssistantReplyBody(content: m.content),
                           ],
                         ),
                       ),
                     );
                   },
                 ),
+              ),
+            ),
         ),
         if (kids.isNotEmpty && _showDelegateBar)
           Container(

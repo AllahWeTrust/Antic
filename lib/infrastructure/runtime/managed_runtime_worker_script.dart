@@ -9,7 +9,10 @@
 /// - Writes generated media directly to the requested workspace media directory.
 const String kAnticDiffusersWorkerScript = r'''
 import argparse
+import base64
 import gc
+import inspect
+import io
 import json
 import os
 import sys
@@ -19,9 +22,52 @@ import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Prevent tqdm / diffusers / Windows pipe writes from raising [Errno 22] Invalid argument.
+os.environ.setdefault("TQDM_DISABLE", "1")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+os.environ.setdefault("PYTHONUTF8", "1")
+
+
+class _SafeStream(io.TextIOBase):
+    def __init__(self, inner):
+        self._inner = inner
+
+    def write(self, s):
+        if self._inner is None:
+            return len(s)
+        try:
+            return self._inner.write(s)
+        except Exception:
+            try:
+                safe = s.encode("ascii", errors="replace").decode("ascii")
+                return self._inner.write(safe)
+            except Exception:
+                return len(s)
+
+    def flush(self):
+        if self._inner is None:
+            return
+        try:
+            self._inner.flush()
+        except Exception:
+            pass
+
+    def isatty(self):
+        return False
+
+
+sys.stdout = _SafeStream(sys.stdout)
+sys.stderr = _SafeStream(sys.stderr)
+
 import torch
 from PIL import Image
-from diffusers import AutoPipelineForText2Image, AutoPipelineForImage2Image
+from diffusers import AutoPipelineForText2Image, AutoPipelineForImage2Image, DiffusionPipeline
+try:
+    from diffusers.utils import logging as _diffusers_logging
+    _diffusers_logging.disable_progress_bar()
+except Exception:
+    pass
 
 STATE_LOCK = threading.Lock()
 LOADED_PIPELINE = None
@@ -31,14 +77,55 @@ LOADED_DEVICE = "cpu"
 LOADED_DTYPE = torch.float32
 JOBS = {}
 SERVER_REF = None
+API_KEY = ""
 
 
-def _select_device_and_dtype():
+def _dir_size_bytes(path: str) -> int:
+    total = 0
+    try:
+        if os.path.isfile(path):
+            return os.path.getsize(path)
+        for root, _, files in os.walk(path):
+            for name in files:
+                if name.endswith((".safetensors", ".bin", ".pt", ".pth", ".ckpt")):
+                    try:
+                        total += os.path.getsize(os.path.join(root, name))
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    return total
+
+
+def _filter_pipeline_kwargs(pipe, kwargs: dict) -> dict:
+    """Passe-partout kwarg adapter: inspects pipe.__call__ signature and drops
+    any argument the loaded architecture does not accept (e.g. guidance_scale,
+    negative_prompt, callback_on_step_end, num_images_per_prompt)."""
+    try:
+        sig = inspect.signature(pipe.__call__)
+        params = sig.parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return kwargs
+        return {k: v for k, v in kwargs.items() if k in params}
+    except Exception:
+        return kwargs
+
+
+def _snap_dim(v: int, multiple: int = 16, minimum: int = 64) -> int:
+    return max(minimum, int(round(v / float(multiple))) * multiple)
+
+
+def _select_device_and_dtype(model_size_bytes: int = 0):
     if torch.cuda.is_available():
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
         return "cuda", dtype
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
         return "mps", torch.float16
+    # On CPU, loading large models (>2.5 GB weights) in float32 doubles RAM
+    # usage and triggers DefaultCPUAllocator OOM on 16 GB laptops. Use bfloat16
+    # to cut RAM usage in half.
+    if model_size_bytes > 2_500_000_000:
+        return "cpu", torch.bfloat16
     return "cpu", torch.float32
 
 
@@ -55,20 +142,92 @@ def _load_pipeline(model_path: str, task: str = "text_to_image", cpu_offload: bo
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
-        device, dtype = _select_device_and_dtype()
+        model_bytes = _dir_size_bytes(model_path) if os.path.exists(model_path) else 0
+        device, dtype = _select_device_and_dtype(model_bytes)
         cls = AutoPipelineForImage2Image if task in ("image_to_image", "image_editing") else AutoPipelineForText2Image
         local_only = os.path.isdir(model_path)
-        pipe = cls.from_pretrained(
-            model_path,
-            torch_dtype=dtype,
-            local_files_only=local_only,
-            trust_remote_code=False,
-            use_safetensors=True,
-        )
-        if device == "cuda" and cpu_offload:
-            pipe.enable_model_cpu_offload()
+        load_kwargs = {
+            "torch_dtype": dtype,
+            "local_files_only": local_only,
+            "low_cpu_mem_usage": True,
+        }
+        try:
+            try:
+                pipe = cls.from_pretrained(model_path, trust_remote_code=False, **load_kwargs)
+            except Exception as auto_err:
+                # Newer Diffusers architectures (e.g. Flux2KleinPipeline,
+                # ZImagePipeline, WanPipeline) may not be registered in
+                # AutoPipeline mappings — fall back to DiffusionPipeline which
+                # instantiates the exact `_class_name` from model_index.json.
+                err_lower = str(auto_err).lower()
+                if "autopipeline" in err_lower or "can't find a pipeline" in err_lower or "not supported" in err_lower:
+                    pipe = DiffusionPipeline.from_pretrained(model_path, trust_remote_code=False, **load_kwargs)
+                else:
+                    raise
+        except Exception as load_err:
+            msg = str(load_err)
+            if "DefaultCPUAllocator: not enough memory" in msg or isinstance(load_err, MemoryError):
+                gb = model_bytes / (1024 ** 3) if model_bytes > 0 else 0
+                size_hint = f" (~{gb:.1f} GB weights)" if gb > 0 else ""
+                raise RuntimeError(
+                    f"Not enough available system RAM to load this model{size_hint}. "
+                    f"Close other memory-heavy apps (or unload Ollama models) to free RAM, "
+                    f"or use a smaller model."
+                ) from load_err
+            raise
+
+        if device == "cuda":
+            total_vram_gb = 0.0
+            try:
+                total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+            except Exception:
+                pass
+            if total_vram_gb > 0 and total_vram_gb <= 6.5 and hasattr(pipe, "enable_sequential_cpu_offload"):
+                pipe.enable_sequential_cpu_offload()
+            elif (cpu_offload or (total_vram_gb > 0 and total_vram_gb <= 10.5)) and hasattr(pipe, "enable_model_cpu_offload"):
+                pipe.enable_model_cpu_offload()
+            else:
+                pipe = pipe.to(device)
         else:
             pipe = pipe.to(device)
+
+        if hasattr(pipe, "enable_attention_slicing"):
+            try:
+                pipe.enable_attention_slicing()
+            except Exception:
+                pass
+        if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+            try:
+                pipe.vae.enable_slicing()
+            except Exception:
+                pass
+
+        # Ensure pipelines that call tokenizer.apply_chat_template (e.g.
+        # Flux2KleinPipeline, ZImagePipeline with Qwen3 text encoders) always
+        # have a valid chat_template even if chat_template.jinja was omitted.
+        _default_chat_tpl = (
+            "{% for message in messages %}"
+            "<|im_start|>{{ message['role'] }}\n{{ message['content'] }}<|im_end|>\n"
+            "{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+        )
+        for _tok_attr in ("tokenizer", "tokenizer_2", "tokenizer_3"):
+            _tok = getattr(pipe, _tok_attr, None)
+            if _tok is not None and getattr(_tok, "chat_template", None) is None:
+                _loaded_tpl = None
+                if os.path.isdir(model_path):
+                    for _cand in (
+                        os.path.join(model_path, _tok_attr, "chat_template.jinja"),
+                        os.path.join(model_path, "chat_template.jinja"),
+                    ):
+                        if os.path.isfile(_cand):
+                            try:
+                                with open(_cand, "r", encoding="utf-8") as _tf:
+                                    _loaded_tpl = _tf.read()
+                                break
+                            except Exception:
+                                pass
+                _tok.chat_template = _loaded_tpl or _default_chat_tpl
 
         LOADED_PIPELINE = pipe
         LOADED_MODEL_PATH = model_path
@@ -127,33 +286,71 @@ def _run_generation_job(job_id: str, req: dict):
         if neg_prompt and req.get("supports_negative_prompt", True):
             kwargs["negative_prompt"] = neg_prompt
 
+        ref_used = False
+        orig_w = 0
+        orig_h = 0
+        orig_fmt = ""
+        out_w = width
+        out_h = height
+        strength = float(req.get("denoise_strength", 0.65))
+
         if task in ("image_to_image", "image_editing"):
             in_path = req.get("input_image_path")
             if not in_path or not os.path.isfile(in_path):
                 raise ValueError("Input image is required for image-to-image/editing.")
-            init_img = Image.open(in_path).convert("RGB").resize((width, height))
+            raw_img = Image.open(in_path)
+            orig_fmt = str(raw_img.format or "").upper()
+            orig_w, orig_h = raw_img.size
+            # Preserve original aspect ratio snapped to multiples of 8 (min 64px)
+            max_side = max(width, height)
+            scale = min(1.0, max_side / float(max(orig_w, orig_h))) if max(orig_w, orig_h) > max_side else (max_side / float(max(orig_w, orig_h)))
+            out_w = max(64, int(round((orig_w * scale) / 8.0)) * 8)
+            out_h = max(64, int(round((orig_h * scale) / 8.0)) * 8)
+            init_img = raw_img.convert("RGB").resize((out_w, out_h), Image.LANCZOS)
             kwargs["image"] = init_img
-            kwargs["strength"] = float(req.get("denoise_strength", 0.75))
+            kwargs["strength"] = max(0.05, min(0.98, strength))
+            ref_used = True
         else:
-            kwargs["width"] = width
-            kwargs["height"] = height
+            kwargs["width"] = _snap_dim(width, 16)
+            kwargs["height"] = _snap_dim(height, 16)
 
-        job["stage"] = "Generating image..."
+        job["stage"] = "Refining reference image..." if ref_used else "Generating image..."
         job["progress"] = 0.15
         with STATE_LOCK:
-            result = LOADED_PIPELINE(**kwargs)
+            call_kwargs = _filter_pipeline_kwargs(LOADED_PIPELINE, kwargs)
+            result = LOADED_PIPELINE(**call_kwargs)
+            pipe_cls = type(LOADED_PIPELINE).__name__
 
         job["stage"] = "Saving output to workspace..."
         job["progress"] = 0.95
         saved = []
+        saved_b64 = []
+        return_b64 = bool(req.get("return_base64", False))
         ts = int(time.time() * 1000)
         for idx, img in enumerate(result.images):
-            fname = f"antic_{ts}_{idx}.png"
-            out_path = os.path.join(output_dir, fname)
-            img.save(out_path, format="PNG")
-            saved.append(out_path)
+            if return_b64:
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                saved_b64.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+            else:
+                fname = f"antic_{ts}_{idx}.png"
+                out_path = os.path.join(output_dir, fname)
+                img.save(out_path, format="PNG")
+                saved.append(out_path)
 
         job["output_paths"] = saved
+        if return_b64:
+            job["output_images_b64"] = saved_b64
+        job["diagnostics"] = {
+            "operation": "image_to_image" if ref_used else "text_to_image",
+            "reference_image_used": ref_used,
+            "input_image_path": in_path if ref_used else "",
+            "input_image_format": orig_fmt if ref_used else "",
+            "input_image_dimensions": f"{orig_w}x{orig_h}" if ref_used else "",
+            "output_image_dimensions": f"{out_w}x{out_h}",
+            "pipeline_class": pipe_cls,
+            "denoise_strength": kwargs.get("strength") if ref_used else None,
+        }
         job["progress"] = 1.0
         job["stage"] = "Completed"
         job["status"] = "completed"
@@ -191,7 +388,18 @@ class AnticWorkerHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         return json.loads(raw)
 
+    def _check_auth(self) -> bool:
+        if not API_KEY:
+            return True
+        auth = self.headers.get("Authorization", "")
+        if auth == f"Bearer {API_KEY}":
+            return True
+        self._send_json(401, {"ok": False, "error": "Unauthorized: invalid API key"})
+        return False
+
     def do_GET(self):
+        if not self._check_auth():
+            return
         if self.path == "/health":
             import diffusers
             dev, _ = _select_device_and_dtype()
@@ -218,6 +426,8 @@ class AnticWorkerHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Not found"})
 
     def do_POST(self):
+        if not self._check_auth():
+            return
         try:
             body = self._read_json()
         except Exception as exc:
@@ -243,13 +453,17 @@ class AnticWorkerHandler(BaseHTTPRequestHandler):
                     raise ValueError("model_path is required")
                 _load_pipeline(model_path, cpu_offload=bool(body.get("cpu_offload", False)))
                 with STATE_LOCK:
-                    _ = LOADED_PIPELINE(
-                        prompt="health check",
-                        num_inference_steps=1,
-                        width=128,
-                        height=128,
-                        guidance_scale=0.0,
+                    health_kwargs = _filter_pipeline_kwargs(
+                        LOADED_PIPELINE,
+                        {
+                            "prompt": "health check",
+                            "num_inference_steps": 1,
+                            "width": 256,
+                            "height": 256,
+                            "guidance_scale": 0.0,
+                        },
                     )
+                    _ = LOADED_PIPELINE(**health_kwargs)
                 self._send_json(200, {"ok": True, "device": LOADED_DEVICE})
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": str(exc)})
@@ -292,11 +506,13 @@ class AnticWorkerHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    global SERVER_REF
+    global SERVER_REF, API_KEY
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18420)
+    parser.add_argument("--api-key", default=os.environ.get("ANTIC_WORKER_API_KEY", ""))
     args = parser.parse_args()
+    API_KEY = args.api_key or ""
     SERVER_REF = ThreadingHTTPServer((args.host, args.port), AnticWorkerHandler)
     try:
         if sys.stdout is not None:

@@ -404,6 +404,8 @@ class ModelDownloadTask {
     this.verifiedChecksum = false,
     this.errorMessage,
     this.canResume = false,
+    this.isMultiFileRepo = false,
+    this.revision = 'main',
   });
 
   final String id;
@@ -427,6 +429,8 @@ class ModelDownloadTask {
   final bool verifiedChecksum;
   final String? errorMessage;
   final bool canResume;
+  final bool isMultiFileRepo;
+  final String revision;
 
   double? get progress =>
       totalBytes > 0 ? (downloadedBytes / totalBytes).clamp(0.0, 1.0) : null;
@@ -442,6 +446,8 @@ class ModelDownloadTask {
     bool? verifiedChecksum,
     String? Function()? errorMessage,
     bool? canResume,
+    bool? isMultiFileRepo,
+    String? revision,
   }) => ModelDownloadTask(
     id: id,
     workspaceId: workspaceId,
@@ -464,7 +470,69 @@ class ModelDownloadTask {
     verifiedChecksum: verifiedChecksum ?? this.verifiedChecksum,
     errorMessage: errorMessage != null ? errorMessage() : this.errorMessage,
     canResume: canResume ?? this.canResume,
+    isMultiFileRepo: isMultiFileRepo ?? this.isMultiFileRepo,
+    revision: revision ?? this.revision,
   );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'workspaceId': workspaceId,
+    'source': source.wireName,
+    'repoId': repoId,
+    'modelName': modelName,
+    'variant': variant,
+    'format': format.wireName,
+    'quantization': quantization,
+    'downloadUrl': downloadUrl,
+    'targetDirectory': targetDirectory,
+    'targetFilePath': targetFilePath,
+    'totalBytes': totalBytes,
+    'downloadedBytes': downloadedBytes,
+    'status': status.name,
+    'statusDetail': statusDetail,
+    'expectedSha256': expectedSha256,
+    'verifiedChecksum': verifiedChecksum,
+    'errorMessage': errorMessage,
+    'canResume': canResume,
+    'isMultiFileRepo': isMultiFileRepo,
+    'revision': revision,
+  };
+
+  static ModelDownloadTask? tryFromJson(Map<String, dynamic> m) {
+    final id = m['id']?.toString() ?? '';
+    final wsId = m['workspaceId']?.toString() ?? '';
+    if (id.isEmpty || wsId.isEmpty) return null;
+    final rawStatus = m['status']?.toString() ?? '';
+    final status = DownloadStatus.values.firstWhere(
+      (s) => s.name == rawStatus,
+      orElse: () => DownloadStatus.paused,
+    );
+    return ModelDownloadTask(
+      id: id,
+      workspaceId: wsId,
+      source: ModelAcquisitionSource.fromWire(m['source']?.toString()),
+      repoId: m['repoId']?.toString() ?? '',
+      modelName: m['modelName']?.toString() ?? '',
+      variant: m['variant']?.toString() ?? '',
+      format: ModelFormat.fromWire(m['format']?.toString()),
+      quantization: m['quantization']?.toString() ?? '',
+      downloadUrl: m['downloadUrl']?.toString() ?? '',
+      targetDirectory: m['targetDirectory']?.toString() ?? '',
+      targetFilePath: m['targetFilePath']?.toString() ?? '',
+      totalBytes: (m['totalBytes'] as num?)?.toInt() ?? 0,
+      downloadedBytes: (m['downloadedBytes'] as num?)?.toInt() ?? 0,
+      status: status,
+      statusDetail: m['statusDetail']?.toString() ?? '',
+      expectedSha256: m['expectedSha256']?.toString() ?? '',
+      verifiedChecksum: m['verifiedChecksum'] == true,
+      errorMessage: m['errorMessage']?.toString(),
+      canResume: m['canResume'] == true,
+      isMultiFileRepo: m['isMultiFileRepo'] == true,
+      revision: (m['revision']?.toString() ?? '').isNotEmpty
+          ? m['revision'].toString()
+          : 'main',
+    );
+  }
 }
 
 /// Inspected remote file from Hugging Face Hub or GitHub Releases.
@@ -602,9 +670,19 @@ class LocalImportInspection {
     required this.primaryFormat,
     this.quantization = '',
     this.architecture = '',
+    this.pipelineClassName = '',
+    this.artifactRole = ModelArtifactRole.unknown,
+    this.capabilityProfile,
     this.metadataVerified = false,
     this.weightFiles = const [],
     this.companionFiles = const [],
+    this.componentDirs = const [],
+    this.shardGroups = const {},
+    this.missingShards = const [],
+    this.hasModelIndex = false,
+    this.hasAdapterConfig = false,
+    this.baseModelName = '',
+    this.isComplete = true,
     this.totalBytes = 0,
     this.warnings = const [],
   });
@@ -614,11 +692,30 @@ class LocalImportInspection {
   final ModelFormat primaryFormat;
   final String quantization;
   final String architecture;
+  final String pipelineClassName;
+  final ModelArtifactRole artifactRole;
+  final ModelCapabilityProfile? capabilityProfile;
   final bool metadataVerified;
   final List<String> weightFiles;
   final List<String> companionFiles;
+  final List<String> componentDirs;
+  final Map<String, List<String>> shardGroups;
+  final List<String> missingShards;
+  final bool hasModelIndex;
+  final bool hasAdapterConfig;
+  final String baseModelName;
+  final bool isComplete;
   final int totalBytes;
   final List<String> warnings;
+
+  bool get isDiffusersPipeline =>
+      hasModelIndex || primaryFormat == ModelFormat.diffusers;
+
+  bool get isAdapterOrComponent =>
+      artifactRole == ModelArtifactRole.loraAdapter ||
+      artifactRole == ModelArtifactRole.vaeComponent ||
+      artifactRole == ModelArtifactRole.controlNet ||
+      artifactRole == ModelArtifactRole.tokenizerOnly;
 }
 
 class OllamaModelVariant {

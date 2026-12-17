@@ -144,11 +144,14 @@ class InferenceCompatibilityAnalyzer {
         );
 
       case ModelFormat.safetensors:
+      case ModelFormat.pytorch:
+      case ModelFormat.diffusers:
         final caps = ModelModalityCapability.decodeSet(model.capabilitiesJson);
         final matchedSpec = ModelCompatibilityRegistry.findByRepoOrId(
           model.sourceRepo.isNotEmpty ? model.sourceRepo : model.modelIdentifier,
         );
         final isDiffusersMedia =
+            model.format == ModelFormat.diffusers ||
             matchedSpec != null ||
             caps.contains(ModelModalityCapability.imageGeneration) ||
             caps.contains(ModelModalityCapability.imageEditing);

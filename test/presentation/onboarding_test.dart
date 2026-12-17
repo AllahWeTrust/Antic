@@ -97,6 +97,9 @@ class _FakeStorage implements LocalWorkspaceStorage {
   Future<void> move(String from, String to) async {}
 
   @override
+  Future<bool> isBoilerplateOnly(String location) async => false;
+
+  @override
   Future<void> delete(String location) async {}
 }
 

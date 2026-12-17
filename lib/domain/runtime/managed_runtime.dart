@@ -9,6 +9,7 @@ enum ManagedRuntimeStatus {
   starting('starting', 'Starting Runtime'),
   runningHealthy('running_healthy', 'Running (Healthy)'),
   degraded('degraded', 'Degraded / Repair Recommended'),
+  updating('updating', 'Updating Packages'),
   repairing('repairing', 'Repairing Runtime'),
   uninstalling('uninstalling', 'Uninstalling'),
   error('error', 'Runtime Error'),
@@ -27,6 +28,7 @@ enum ManagedRuntimeStatus {
   bool get isBusy =>
       this == ManagedRuntimeStatus.installing ||
       this == ManagedRuntimeStatus.starting ||
+      this == ManagedRuntimeStatus.updating ||
       this == ManagedRuntimeStatus.repairing ||
       this == ManagedRuntimeStatus.uninstalling;
 
@@ -90,7 +92,15 @@ class ManagedRuntimeState {
     this.wheelCachePath = '',
     this.endpointUrl = 'http://127.0.0.1:18420',
     this.port = 18420,
+    this.remoteWorkerUrl = '',
+    this.remoteWorkerApiKey = '',
     this.installedPackages = const {},
+    this.versionPreferences = const RuntimeVersionPreferences(),
+    this.hardwareScale = const HardwareScaleConfig(),
+    this.availableUpdates = const {},
+    this.availableVersions = const {},
+    this.checkingUpdates = false,
+    this.lastUpdateCheckAt,
     this.hardwareProfile,
     this.assessment,
     this.lastHealth,
@@ -110,7 +120,21 @@ class ManagedRuntimeState {
   final String wheelCachePath;
   final String endpointUrl;
   final int port;
+  final String remoteWorkerUrl;
+  final String remoteWorkerApiKey;
   final Map<String, String> installedPackages;
+
+  bool get isUsingRemoteWorker => remoteWorkerUrl.trim().isNotEmpty;
+
+  String get activeEndpointUrl => isUsingRemoteWorker
+      ? remoteWorkerUrl.trim().replaceAll(RegExp(r'/+$'), '')
+      : endpointUrl;
+  final RuntimeVersionPreferences versionPreferences;
+  final HardwareScaleConfig hardwareScale;
+  final Map<String, String> availableUpdates;
+  final Map<String, List<String>> availableVersions;
+  final bool checkingUpdates;
+  final DateTime? lastUpdateCheckAt;
   final HardwareProfile? hardwareProfile;
   final HardwareCompatibilityAssessment? assessment;
   final ManagedRuntimeHealth? lastHealth;
@@ -129,7 +153,15 @@ class ManagedRuntimeState {
     String? wheelCachePath,
     String? endpointUrl,
     int? port,
+    String? remoteWorkerUrl,
+    String? remoteWorkerApiKey,
     Map<String, String>? installedPackages,
+    RuntimeVersionPreferences? versionPreferences,
+    HardwareScaleConfig? hardwareScale,
+    Map<String, String>? availableUpdates,
+    Map<String, List<String>>? availableVersions,
+    bool? checkingUpdates,
+    DateTime? Function()? lastUpdateCheckAt,
     HardwareProfile? Function()? hardwareProfile,
     HardwareCompatibilityAssessment? Function()? assessment,
     ManagedRuntimeHealth? Function()? lastHealth,
@@ -148,7 +180,16 @@ class ManagedRuntimeState {
     wheelCachePath: wheelCachePath ?? this.wheelCachePath,
     endpointUrl: endpointUrl ?? this.endpointUrl,
     port: port ?? this.port,
+    remoteWorkerUrl: remoteWorkerUrl ?? this.remoteWorkerUrl,
+    remoteWorkerApiKey: remoteWorkerApiKey ?? this.remoteWorkerApiKey,
     installedPackages: installedPackages ?? this.installedPackages,
+    versionPreferences: versionPreferences ?? this.versionPreferences,
+    hardwareScale: hardwareScale ?? this.hardwareScale,
+    availableUpdates: availableUpdates ?? this.availableUpdates,
+    availableVersions: availableVersions ?? this.availableVersions,
+    checkingUpdates: checkingUpdates ?? this.checkingUpdates,
+    lastUpdateCheckAt:
+        lastUpdateCheckAt != null ? lastUpdateCheckAt() : this.lastUpdateCheckAt,
     hardwareProfile:
         hardwareProfile != null ? hardwareProfile() : this.hardwareProfile,
     assessment: assessment != null ? assessment() : this.assessment,
@@ -172,7 +213,11 @@ class ManagedRuntimeState {
     'wheelCachePath': wheelCachePath,
     'endpointUrl': endpointUrl,
     'port': port,
+    'remoteWorkerUrl': remoteWorkerUrl,
+    'remoteWorkerApiKey': remoteWorkerApiKey,
     'installedPackages': installedPackages,
+    'versionPreferences': versionPreferences.toJson(),
+    'hardwareScale': hardwareScale.toJson(),
     'installedAt': installedAt?.toIso8601String(),
     'lastError': lastError,
     'hardwareProfile': hardwareProfile?.toJson(),
@@ -196,10 +241,22 @@ class ManagedRuntimeState {
       wheelCachePath: j['wheelCachePath']?.toString() ?? '',
       endpointUrl: j['endpointUrl']?.toString() ?? 'http://127.0.0.1:18420',
       port: (j['port'] as num?)?.toInt() ?? 18420,
+      remoteWorkerUrl: j['remoteWorkerUrl']?.toString() ?? '',
+      remoteWorkerApiKey: j['remoteWorkerApiKey']?.toString() ?? '',
       installedPackages: {
         for (final e in (j['installedPackages'] as Map? ?? const {}).entries)
           e.key.toString(): e.value.toString(),
       },
+      versionPreferences: j['versionPreferences'] is Map<String, dynamic>
+          ? RuntimeVersionPreferences.fromJson(
+              j['versionPreferences'] as Map<String, dynamic>,
+            )
+          : const RuntimeVersionPreferences(),
+      hardwareScale: j['hardwareScale'] is Map<String, dynamic>
+          ? HardwareScaleConfig.fromJson(
+              j['hardwareScale'] as Map<String, dynamic>,
+            )
+          : const HardwareScaleConfig(),
       hardwareProfile: hw,
       assessment: assessment,
       lastError: j['lastError']?.toString(),

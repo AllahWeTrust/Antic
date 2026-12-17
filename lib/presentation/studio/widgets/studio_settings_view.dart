@@ -11,6 +11,7 @@ import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../domain/workspace/deployment.dart';
@@ -57,10 +58,12 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
     final prefs = ref.watch(appPrefsProvider);
     final prefsCtrl = ref.read(appPrefsProvider.notifier);
 
-    return Center(
-      child: SingleChildScrollView(
+    return AnticKeyboardScrollScope(
+      builder: (context, scrollCtrl) => SingleChildScrollView(
+        controller: scrollCtrl,
         padding: const EdgeInsets.all(Gap.xxl),
-        child: ConstrainedBox(
+        child: Center(
+          child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 660),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -271,6 +274,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

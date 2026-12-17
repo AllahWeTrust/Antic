@@ -136,10 +136,32 @@ class DriftModelRepository implements ModelRepository {
   }) async {
     final target = localPath.trim();
     if (target.isEmpty) return 0;
-    final query = _db.select(_db.workspaceModels)
-      ..where((t) => t.localPath.equals(target));
-    final rows = await query.get();
-    return rows.where((r) => r.id != excludeModelId).length;
+    final rows = await (_db.select(_db.workspaceModels)
+          ..where((t) => t.localPath.equals(target)))
+        .get();
+    final wsRows = await _db.select(_db.workspaces).get();
+    if (wsRows.isEmpty) {
+      return rows.where((r) => r.id != excludeModelId).length;
+    }
+    final activeWorkspaceIds = {for (final w in wsRows) w.id};
+    // Clean up orphaned model rows left over from deleted workspaces so they
+    // never falsely block physical artifact or Ollama deletion.
+    final orphanIds = [
+      for (final r in rows)
+        if (!activeWorkspaceIds.contains(r.workspaceId)) r.id,
+    ];
+    if (orphanIds.isNotEmpty) {
+      await (_db.delete(_db.workspaceModels)
+            ..where((t) => t.id.isIn(orphanIds)))
+          .go();
+    }
+    return rows
+        .where(
+          (r) =>
+              r.id != excludeModelId &&
+              activeWorkspaceIds.contains(r.workspaceId),
+        )
+        .length;
   }
 
   @override

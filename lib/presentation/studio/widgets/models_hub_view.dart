@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,14 +11,21 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../domain/model/canonical_model.dart';
 import '../../../domain/model/model_entities.dart';
+import '../../../domain/model/model_specification.dart';
 import '../../../domain/model/model_types.dart';
+import '../../../domain/model/ollama_catalog.dart';
+import '../../../domain/runtime/hardware_profile.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
+import '../../../infrastructure/model/model_acquisition_service.dart';
+import '../../../infrastructure/model/ollama_web_catalog_adapter.dart';
 import 'inference_engine_config_panel.dart';
+import 'model_info_panel.dart';
 import 'model_playground_view.dart';
 import 'universal_connector_view.dart';
 
@@ -112,7 +121,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   final _hfAuthorCtrl = TextEditingController();
   final _hfRevisionCtrl = TextEditingController(text: 'main');
   final _hfTokenCtrl = TextEditingController();
-  String _hfPipelineTag = '';
   String _hfLibrary = '';
   String _hfSort = 'downloads';
   List<RemoteRepoSummary> _hfRepos = const [];
@@ -127,23 +135,23 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   bool _importIsError = false;
   String? _directUrlError;
 
-  static const _hfModalityFilters = <(String label, String pipelineTag)>[
-    ('All', ''),
-    ('Text Gen', 'text-generation'),
-    ('Image Gen', 'text-to-image'),
-    ('Image Edit', 'image-to-image'),
-    ('Audio TTS', 'text-to-speech'),
-    ('Speech STT', 'automatic-speech-recognition'),
-    ('Video Gen', 'text-to-video'),
-    ('Multimodal VLM', 'image-text-to-text'),
-    ('Embeddings', 'feature-extraction'),
-  ];
-
-  // Ollama
+  // Ollama catalog search & variant resolution
   final _ollamaEndpointCtrl = TextEditingController(
     text: 'http://127.0.0.1:11434',
   );
   final _ollamaModelCtrl = TextEditingController();
+  Timer? _ollamaDebounce;
+  CancelToken? _ollamaSearchCancel;
+  CancelToken? _ollamaVariantsCancel;
+  List<OllamaCatalogModel> _ollamaResults = const [];
+  int _ollamaPage = 1;
+  bool _ollamaHasMore = false;
+  bool _ollamaLoadingMore = false;
+  OllamaCatalogModel? _ollamaSelectedModel;
+  List<OllamaCatalogVariant> _ollamaVariants = const [];
+  OllamaCatalogVariant? _ollamaSelectedVariant;
+  bool _ollamaVariantsLoading = false;
+  bool _ollamaDaemonReachable = true;
   OllamaModelInspection? _ollamaInspection;
   bool _ollamaLoading = false;
   String? _ollamaError;
@@ -158,6 +166,156 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   final _directUrlCtrl = TextEditingController();
   final _directNameCtrl = TextEditingController();
   final _directShaCtrl = TextEditingController();
+
+  // Archive import progress
+  bool _extractingArchive = false;
+  double _archiveProgress = 0.0;
+  String _archiveStage = '';
+  CancelToken? _archiveCancel;
+
+  /// Evaluates model size + compatibility against host RAM/VRAM/Disk (honoring
+  /// the user's Hardware Scale settings). If the model exceeds current hardware
+  /// or has blocking compatibility issues, does NOT start the download unless
+  /// the user explicitly clicks **Proceed Anyway**.
+  Future<void> _guardHardwareFitBeforeDownload({
+    required String modelLabel,
+    required int modelBytes,
+    List<String> extraBlockingIssues = const [],
+    required FutureOr<void> Function() onProceed,
+  }) async {
+    final rt = ref.read(managedRuntimeManagerProvider).state;
+    final fit = HardwareMemoryFitEvaluator.evaluate(
+      modelBytes: modelBytes,
+      hardware: rt.hardwareProfile,
+      scale: rt.hardwareScale,
+      extraBlockingIssues: extraBlockingIssues,
+    );
+    if (!fit.shouldGateDownload) {
+      await onProceed();
+      return;
+    }
+
+    if (!mounted) return;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnticColors.surfaceRaised,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: AnticColors.danger.withValues(alpha: 0.55)),
+        ),
+        title: Row(
+          children: [
+            Icon(
+              Icons.warning_amber_rounded,
+              color: AnticColors.danger,
+              size: 20,
+            ),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Model Unsupported on Current Hardware',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                modelLabel,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AnticColors.textPrimary,
+                ),
+              ),
+              if (modelBytes > 0) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Estimated size: ${fit.modelGb.toStringAsFixed(2)} GB · '
+                  'Host usable RAM: ${fit.usableRamBudgetGb.toStringAsFixed(1)} GB'
+                  '${fit.effectiveVramGb > 0 ? " · VRAM: ${fit.effectiveVramGb.toStringAsFixed(1)} GB" : ""}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                    color: AnticColors.textMuted,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              for (final reason in fit.blockingReasons) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '• ',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AnticColors.danger,
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          reason,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AnticColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 6),
+              Text(
+                'Download was paused to prevent out-of-memory failures. You can adjust '
+                'your machine\'s Hardware Scale (RAM/pagefile/VRAM budget) in Settings → '
+                'Inference Runtimes, or click Proceed Anyway to download anyway.',
+                style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          AnticButton(
+            label: 'Cancel',
+            variant: AnticButtonVariant.ghost,
+            onPressed: () => Navigator.of(ctx).pop(false),
+          ),
+          AnticButton(
+            key: const ValueKey('hw-gate-proceed-anyway-btn'),
+            label: 'Proceed Anyway',
+            variant: AnticButtonVariant.outline,
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
+    if (proceed == true) {
+      await onProceed();
+    }
+  }
+
+  List<String> _hfExtraBlockingIssues() {
+    final meta = _hfMeta;
+    if (meta == null) return const [];
+    final issues = <String>[];
+    final role = meta.capabilityProfile?.artifactRole;
+    if (role != null && !role.isStandalone) {
+      issues.add(
+        'This repository is a ${role.label}, not a standalone executable model.',
+      );
+    }
+    return issues;
+  }
 
   @override
   void initState() {
@@ -196,6 +354,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
         _freeDiskBytes = free;
       });
     }
+    await widget.controller.recoverPartialDownloads(widget.workspace);
   }
 
   @override
@@ -205,6 +364,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     _hfAuthorCtrl.dispose();
     _hfRevisionCtrl.dispose();
     _hfTokenCtrl.dispose();
+    _ollamaDebounce?.cancel();
+    _ollamaSearchCancel?.cancel('Disposed');
+    _ollamaVariantsCancel?.cancel('Disposed');
     _ollamaEndpointCtrl.dispose();
     _ollamaModelCtrl.dispose();
     _ghRepoCtrl.dispose();
@@ -225,7 +387,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     try {
       final acq = ref.read(modelAcquisitionServiceProvider);
       if (q.contains('/') &&
-          _hfPipelineTag.isEmpty &&
           _hfLibrary.isEmpty &&
           _hfAuthorCtrl.text.trim().isEmpty) {
         // Direct repo ID entered — inspect its metadata and files immediately.
@@ -258,7 +419,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
           filter: HfSearchFilter(
             query: q,
             author: _hfAuthorCtrl.text.trim(),
-            pipelineTag: _hfPipelineTag,
             library: _hfLibrary,
             sort: _hfSort,
             limit: 18,
@@ -317,13 +477,142 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     }
   }
 
-  Future<void> _inspectOllama() async {
+  void _onOllamaQueryChanged(String value) {
+    _ollamaDebounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      _ollamaSearchCancel?.cancel('Cleared');
+      setState(() {
+        _ollamaResults = const [];
+        _ollamaHasMore = false;
+        _ollamaPage = 1;
+        _ollamaError = null;
+      });
+      return;
+    }
+    // Debounce typing to avoid unnecessary network requests.
+    _ollamaDebounce = Timer(const Duration(milliseconds: 380), () {
+      if (!mounted) return;
+      if (!trimmed.contains(':')) {
+        _searchOllamaCatalog(reset: true);
+      }
+    });
+  }
+
+  Future<void> _searchOllamaCatalog({bool reset = true}) async {
     final q = _ollamaModelCtrl.text.trim();
     if (q.isEmpty) return;
+    _ollamaDebounce?.cancel();
+
+    // If user typed an explicit `model:tag` identifier, inspect it directly.
+    if (reset && q.contains(':')) {
+      return _inspectOllamaExactTag(q);
+    }
+
+    _ollamaSearchCancel?.cancel('Superseded');
+    final cancel = CancelToken();
+    _ollamaSearchCancel = cancel;
+    final nextPage = reset ? 1 : _ollamaPage + 1;
+
+    setState(() {
+      if (reset) {
+        _ollamaLoading = true;
+        _ollamaError = null;
+        _ollamaInspection = null;
+        _ollamaSelectedModel = null;
+        _ollamaVariants = const [];
+        _ollamaSelectedVariant = null;
+      } else {
+        _ollamaLoadingMore = true;
+      }
+    });
+
+    try {
+      final page = await ref
+          .read(modelAcquisitionServiceProvider)
+          .searchOllamaCatalog(q, page: nextPage, cancelToken: cancel);
+      if (!mounted || cancel.isCancelled) return;
+      setState(() {
+        _ollamaResults = reset
+            ? page.items
+            : [..._ollamaResults, ...page.items];
+        _ollamaPage = page.page;
+        _ollamaHasMore = page.hasMore;
+        _ollamaLoading = false;
+        _ollamaLoadingMore = false;
+      });
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel || !mounted) return;
+      setState(() {
+        _ollamaError =
+            'Could not search Ollama library (${e.message ?? e.type.name}). You can still enter an exact tag like model:tag.';
+        _ollamaLoading = false;
+        _ollamaLoadingMore = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _ollamaError = e.toString().replaceFirst('Exception: ', '');
+        _ollamaLoading = false;
+        _ollamaLoadingMore = false;
+      });
+    }
+  }
+
+  Future<void> _selectOllamaModel(OllamaCatalogModel model) async {
+    _ollamaVariantsCancel?.cancel('Superseded');
+    final cancel = CancelToken();
+    _ollamaVariantsCancel = cancel;
+    setState(() {
+      _ollamaSelectedModel = model;
+      _ollamaVariants = const [];
+      _ollamaSelectedVariant = null;
+      _ollamaVariantsLoading = true;
+      _ollamaInspection = null;
+      _ollamaError = null;
+    });
+    try {
+      final res = await ref
+          .read(modelAcquisitionServiceProvider)
+          .listOllamaCatalogVariants(
+            model.slug,
+            endpointUrl: _ollamaEndpointCtrl.text,
+            cancelToken: cancel,
+          );
+      if (!mounted || cancel.isCancelled) return;
+      final defaultVariant = OllamaWebCatalogAdapter.pickSensibleDefault(
+        res.variants,
+      );
+      setState(() {
+        _ollamaVariants = res.variants;
+        _ollamaSelectedVariant = defaultVariant;
+        _ollamaDaemonReachable = res.endpointReachable;
+        _ollamaVariantsLoading = false;
+      });
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel || !mounted) return;
+      setState(() {
+        _ollamaError =
+            'Failed to load tags for ${model.name}: ${e.message ?? e.type.name}';
+        _ollamaVariantsLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _ollamaError = e.toString().replaceFirst('Exception: ', '');
+        _ollamaVariantsLoading = false;
+      });
+    }
+  }
+
+  Future<void> _inspectOllamaExactTag(String q) async {
     setState(() {
       _ollamaLoading = true;
       _ollamaError = null;
       _ollamaInspection = null;
+      _ollamaSelectedModel = null;
+      _ollamaVariants = const [];
+      _ollamaSelectedVariant = null;
     });
     try {
       final info = await ref
@@ -342,6 +631,19 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
       });
     }
   }
+
+  Widget _miniBadge(String label, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(5),
+      border: Border.all(color: color.withValues(alpha: 0.35)),
+    ),
+    child: Text(
+      label,
+      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500, color: color),
+    ),
+  );
 
   Future<void> _inspectGitHub() async {
     final repo = _ghRepoCtrl.text.trim();
@@ -372,10 +674,12 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   Widget build(BuildContext context) {
     final isLocalWs = widget.workspace.deployment == DeploymentType.local;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(76, Gap.lg, Gap.xxl, Gap.xxl),
-      child: Center(
-        child: ConstrainedBox(
+    return AnticKeyboardScrollScope(
+      builder: (context, scrollCtrl) => SingleChildScrollView(
+        controller: scrollCtrl,
+        padding: const EdgeInsets.fromLTRB(76, Gap.lg, Gap.xxl, Gap.xxl),
+        child: Center(
+          child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 920),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -513,27 +817,48 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         final active = widget.hub.downloads
                             .where((t) => t.status.isActive)
                             .toList(growable: false);
-                        final latestFailed = widget.hub.downloads
+                        final paused = widget.hub.downloads
+                            .where((t) => t.status == DownloadStatus.paused)
+                            .toList(growable: false);
+                        final failed = widget.hub.downloads
                             .where((t) => t.status == DownloadStatus.failed)
-                            .firstOrNull;
-                        final visible = <ModelDownloadTask>[
+                            .toList(growable: false);
+                        final ordered = <ModelDownloadTask>[
                           ...active,
-                          ?latestFailed,
+                          ...paused,
+                          ...failed,
                         ];
+                        // Deduplicate by repo/URL so the same model never shows
+                        // twice, while keeping every distinct download visible.
+                        final seenKeys = <String>{};
+                        final visible = <ModelDownloadTask>[];
+                        for (final t in ordered) {
+                          final key = t.repoId.trim().isNotEmpty
+                              ? 'repo:${t.repoId.trim().toLowerCase()}'
+                              : (t.downloadUrl.trim().isNotEmpty
+                                  ? 'url:${t.downloadUrl.trim().toLowerCase()}'
+                                  : 'id:${t.id}');
+                          if (seenKeys.add(key)) {
+                            visible.add(t);
+                          }
+                        }
                         if (visible.isEmpty) return const <Widget>[];
                         return [
                           const SizedBox(height: Gap.md),
                           for (final t in visible)
                             _DownloadTaskTile(
                               task: t,
+                              onPause: () =>
+                                  widget.controller.pauseDownload(t.id),
                               onCancel: () =>
                                   widget.controller.cancelDownload(t.id),
                               onRetry: () => widget.controller.retryDownload(
                                 widget.workspace,
                                 t,
                               ),
-                              onDismiss: t.status == DownloadStatus.failed
-                                  ? widget.controller.dismissFailedDownloads
+                              onDismiss: (t.status == DownloadStatus.failed ||
+                                      t.status == DownloadStatus.paused)
+                                  ? () => widget.controller.dismissDownload(t.id)
                                   : null,
                             ),
                         ];
@@ -607,14 +932,20 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                     onDelete: () async {
                                       final ok = await confirmAnticDelete(
                                         context,
-                                        title: 'Unregister Model?',
+                                        title: 'Delete Model?',
                                         message:
-                                            'Remove "${m.name}" from this workspace registry? Local files on disk will be kept (use Model Details to delete files).',
-                                        confirmLabel: 'Unregister',
+                                            'Delete "${m.name}" from this workspace and remove its files from disk (kept only if another workspace still references them)?',
+                                        confirmLabel: 'Delete',
                                       );
                                       if (ok) {
-                                        await widget.controller
-                                            .deleteModel(m.id);
+                                        final msg = await widget.controller
+                                            .deleteModelAndFiles(m);
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                                SnackBar(content: Text(msg)),
+                                              );
+                                        }
                                       }
                                     },
                                   );
@@ -713,14 +1044,23 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                           onDelete: () async {
                                             final ok = await confirmAnticDelete(
                                               context,
-                                              title: 'Unregister Variant?',
+                                              title: 'Delete Variant?',
                                               message:
-                                                  'Remove "${m.name}" (${m.source.label}) from this workspace? Shared weights on disk are preserved.',
-                                              confirmLabel: 'Unregister',
+                                                  'Delete "${m.name}" (${m.source.label}) from this workspace and remove its files from disk (kept only if another workspace still references them)?',
+                                              confirmLabel: 'Delete',
                                             );
                                             if (ok) {
-                                              await widget.controller
-                                                  .deleteModel(m.id);
+                                              final msg = await widget
+                                                  .controller
+                                                  .deleteModelAndFiles(m);
+                                              if (context.mounted) {
+                                                ScaffoldMessenger.of(context)
+                                                    .showSnackBar(
+                                                      SnackBar(
+                                                        content: Text(msg),
+                                                      ),
+                                                    );
+                                              }
                                             }
                                           },
                                         ),
@@ -738,6 +1078,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -772,28 +1113,10 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 const SizedBox(width: Gap.sm),
                 AnticButton(
                   key: const ValueKey('hf-browse-btn'),
-                  label: 'Browse / Inspect',
+                  label: 'Inspect',
                   busy: _hfLoading,
                   onPressed: _searchHf,
                 ),
-              ],
-            ),
-            const SizedBox(height: Gap.sm),
-            // Live Modality Filters (mapped directly to official HF pipeline_tag)
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final (label, tag) in _hfModalityFilters)
-                  ChoiceChip(
-                    key: ValueKey('hf-modality-${tag.isEmpty ? "all" : tag}'),
-                    label: Text(label, style: const TextStyle(fontSize: 11)),
-                    selected: _hfPipelineTag == tag,
-                    onSelected: (_) {
-                      setState(() => _hfPipelineTag = tag);
-                      _searchHf();
-                    },
-                  ),
               ],
             ),
             const SizedBox(height: Gap.sm),
@@ -1058,19 +1381,88 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                             ModelOutputModality.image,
                           ) ==
                           true)
-                    AnticButton(
-                      key: const ValueKey('hf-acquire-full-repo-btn'),
-                      label: 'Acquire Full Model (${_hfFiles.length} files)',
-                      icon: Icons.download_for_offline_outlined,
-                      onPressed: () {
-                        widget.controller.acquireHuggingFaceRepository(
-                          workspace: widget.workspace,
-                          repoId: _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
-                          files: _hfFiles,
-                          targetDirectory: _storageDirCtrl.text.trim(),
-                          metadata: _hfMeta,
-                          revision: _hfRevisionCtrl.text.trim(),
-                          authToken: _hfTokenCtrl.text.trim(),
+                    Builder(
+                      builder: (context) {
+                        final essential =
+                            ModelAcquisitionService.selectEssentialDiffusersFiles(
+                              _hfFiles,
+                            );
+                        final essentialBytes = essential.fold<int>(
+                          0,
+                          (sum, f) => sum + f.sizeBytes,
+                        );
+                        final sizeTag = essentialBytes > 0
+                            ? ' · ${(essentialBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB'
+                            : '';
+                        final rt = ref.watch(managedRuntimeStateProvider).asData?.value ??
+                            ref.read(managedRuntimeManagerProvider).state;
+                        final fit = HardwareMemoryFitEvaluator.evaluate(
+                          modelBytes: essentialBytes,
+                          hardware: rt.hardwareProfile,
+                          scale: rt.hardwareScale,
+                          extraBlockingIssues: _hfExtraBlockingIssues(),
+                        );
+                        final fitColor = switch (fit.level) {
+                          HardwareFitLevel.comfortable => AnticColors.emerald,
+                          HardwareFitLevel.tight => AnticColors.heritageGold,
+                          HardwareFitLevel.exceedsHardware => AnticColors.danger,
+                          HardwareFitLevel.unknown => AnticColors.textMuted,
+                        };
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (fit.level != HardwareFitLevel.unknown)
+                              Tooltip(
+                                message: fit.summary,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: fitColor.withValues(alpha: 0.14),
+                                    borderRadius:
+                                        BorderRadius.circular(AnticRadii.pill),
+                                    border: Border.all(
+                                      color: fitColor.withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    fit.level.label,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: fitColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            AnticButton(
+                              key: const ValueKey('hf-acquire-full-repo-btn'),
+                              label:
+                                  'Acquire Model (${essential.length} essential files$sizeTag)',
+                              icon: Icons.download_for_offline_outlined,
+                              onPressed: () => _guardHardwareFitBeforeDownload(
+                                modelLabel: _hfSelectedRepo ??
+                                    _hfQueryCtrl.text.trim(),
+                                modelBytes: essentialBytes,
+                                extraBlockingIssues: _hfExtraBlockingIssues(),
+                                onProceed: () => widget.controller
+                                    .acquireHuggingFaceRepository(
+                                  workspace: widget.workspace,
+                                  repoId: _hfSelectedRepo ??
+                                      _hfQueryCtrl.text.trim(),
+                                  files: essential,
+                                  targetDirectory: _storageDirCtrl.text.trim(),
+                                  metadata: _hfMeta,
+                                  revision: _hfRevisionCtrl.text.trim(),
+                                  authToken: _hfTokenCtrl.text.trim(),
+                                ),
+                              ),
+                            ),
+                          ],
                         );
                       },
                     ),
@@ -1082,45 +1474,61 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         final chosen = _hfFiles
                             .where((f) => _hfSelectedPaths.contains(f.path))
                             .toList(growable: false);
-                        if (_hfMeta?.hasModelIndex == true ||
-                            chosen.length > 1) {
-                          widget.controller.acquireHuggingFaceRepository(
-                            workspace: widget.workspace,
-                            repoId: _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
-                            files: chosen,
-                            targetDirectory: _storageDirCtrl.text.trim(),
-                            metadata: _hfMeta,
-                            revision: _hfRevisionCtrl.text.trim(),
-                            authToken: _hfTokenCtrl.text.trim(),
-                          );
-                        } else {
-                          for (final f in chosen) {
-                            widget.controller.startArtifactDownload(
-                              workspace: widget.workspace,
-                              source: ModelAcquisitionSource.huggingFace,
-                              repoId:
-                                  _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
-                              modelName: f.name,
-                              variant: f.path,
-                              format: f.format,
-                              quantization: f.quantization,
-                              downloadUrl: f.downloadUrl,
-                              targetDirectory: _storageDirCtrl.text.trim(),
-                              totalBytes: f.sizeBytes,
-                              expectedSha256: f.sha256,
-                              revision: _hfRevisionCtrl.text.trim(),
-                              architecture: _hfMeta?.architecture ?? '',
-                              parameterCount: _hfMeta?.parameterCount ?? '',
-                              license: _hfMeta?.license ?? '',
-                              pipelineTag: _hfMeta?.pipelineTag ?? '',
-                              pipelineClassName:
-                                  _hfMeta?.pipelineClassName ?? '',
-                              metadataVerified: _hfMeta?.verified ?? false,
-                              authToken: _hfTokenCtrl.text.trim(),
-                            );
-                          }
-                        }
-                        setState(() => _hfSelectedPaths.clear());
+                        final chosenBytes = chosen.fold<int>(
+                          0,
+                          (sum, f) => sum + f.sizeBytes,
+                        );
+                        _guardHardwareFitBeforeDownload(
+                          modelLabel:
+                              _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
+                          modelBytes: chosenBytes,
+                          extraBlockingIssues: _hfExtraBlockingIssues(),
+                          onProceed: () {
+                            if (_hfMeta?.hasModelIndex == true ||
+                                chosen.length > 1) {
+                              widget.controller.acquireHuggingFaceRepository(
+                                workspace: widget.workspace,
+                                repoId: _hfSelectedRepo ??
+                                    _hfQueryCtrl.text.trim(),
+                                files: chosen,
+                                targetDirectory: _storageDirCtrl.text.trim(),
+                                metadata: _hfMeta,
+                                revision: _hfRevisionCtrl.text.trim(),
+                                authToken: _hfTokenCtrl.text.trim(),
+                              );
+                            } else {
+                              for (final f in chosen) {
+                                widget.controller.startArtifactDownload(
+                                  workspace: widget.workspace,
+                                  source: ModelAcquisitionSource.huggingFace,
+                                  repoId: _hfSelectedRepo ??
+                                      _hfQueryCtrl.text.trim(),
+                                  modelName: f.name,
+                                  variant: f.path,
+                                  format: f.format,
+                                  quantization: f.quantization,
+                                  downloadUrl: f.downloadUrl,
+                                  targetDirectory: _storageDirCtrl.text.trim(),
+                                  totalBytes: f.sizeBytes,
+                                  expectedSha256: f.sha256,
+                                  revision: _hfRevisionCtrl.text.trim(),
+                                  architecture: _hfMeta?.architecture ?? '',
+                                  parameterCount:
+                                      _hfMeta?.parameterCount ?? '',
+                                  license: _hfMeta?.license ?? '',
+                                  pipelineTag: _hfMeta?.pipelineTag ?? '',
+                                  pipelineClassName:
+                                      _hfMeta?.pipelineClassName ?? '',
+                                  metadataVerified: _hfMeta?.verified ?? false,
+                                  authToken: _hfTokenCtrl.text.trim(),
+                                );
+                              }
+                            }
+                            if (mounted) {
+                              setState(() => _hfSelectedPaths.clear());
+                            }
+                          },
+                        );
                       },
                     ),
                 ],
@@ -1173,26 +1581,33 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         label: 'Download',
                         icon: Icons.download_rounded,
                         variant: AnticButtonVariant.outline,
-                        onPressed: () => widget.controller.startArtifactDownload(
-                          workspace: widget.workspace,
-                          source: ModelAcquisitionSource.huggingFace,
-                          repoId: _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
-                          modelName: f.name,
-                          variant: f.path,
-                          format: f.format,
-                          quantization: f.quantization,
-                          downloadUrl: f.downloadUrl,
-                          targetDirectory: _storageDirCtrl.text.trim(),
-                          totalBytes: f.sizeBytes,
-                          expectedSha256: f.sha256,
-                          revision: _hfRevisionCtrl.text.trim(),
-                          architecture: _hfMeta?.architecture ?? '',
-                          parameterCount: _hfMeta?.parameterCount ?? '',
-                          license: _hfMeta?.license ?? '',
-                          pipelineTag: _hfMeta?.pipelineTag ?? '',
-                          pipelineClassName: _hfMeta?.pipelineClassName ?? '',
-                          metadataVerified: _hfMeta?.verified ?? false,
-                          authToken: _hfTokenCtrl.text.trim(),
+                        onPressed: () => _guardHardwareFitBeforeDownload(
+                          modelLabel: f.name,
+                          modelBytes: f.sizeBytes,
+                          extraBlockingIssues: _hfExtraBlockingIssues(),
+                          onProceed: () =>
+                              widget.controller.startArtifactDownload(
+                            workspace: widget.workspace,
+                            source: ModelAcquisitionSource.huggingFace,
+                            repoId: _hfSelectedRepo ?? _hfQueryCtrl.text.trim(),
+                            modelName: f.name,
+                            variant: f.path,
+                            format: f.format,
+                            quantization: f.quantization,
+                            downloadUrl: f.downloadUrl,
+                            targetDirectory: _storageDirCtrl.text.trim(),
+                            totalBytes: f.sizeBytes,
+                            expectedSha256: f.sha256,
+                            revision: _hfRevisionCtrl.text.trim(),
+                            architecture: _hfMeta?.architecture ?? '',
+                            parameterCount: _hfMeta?.parameterCount ?? '',
+                            license: _hfMeta?.license ?? '',
+                            pipelineTag: _hfMeta?.pipelineTag ?? '',
+                            pipelineClassName:
+                                _hfMeta?.pipelineClassName ?? '',
+                            metadataVerified: _hfMeta?.verified ?? false,
+                            authToken: _hfTokenCtrl.text.trim(),
+                          ),
                         ),
                       ),
                     );
@@ -1204,6 +1619,19 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
         );
 
       case _AcquireMode.ollama:
+        final rtHardware = ref
+            .watch(managedRuntimeStateProvider)
+            .asData
+            ?.value
+            .hardwareProfile;
+        final selectedVar = _ollamaSelectedVariant;
+        final advisory = selectedVar == null
+            ? null
+            : OllamaHardwareAdvisory.evaluate(
+                variant: selectedVar,
+                availableDiskBytes: _freeDiskBytes,
+                hardware: rtHardware,
+              );
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1213,18 +1641,22 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   child: TextField(
                     key: const ValueKey('ollama-model-input'),
                     controller: _ollamaModelCtrl,
-                    onSubmitted: (_) => _inspectOllama(),
+                    onChanged: _onOllamaQueryChanged,
+                    onSubmitted: (_) => _searchOllamaCatalog(reset: true),
                     decoration: const InputDecoration(
-                      labelText: 'Search or enter Ollama Library model',
-                      hintText: 'llama3.2:3b, qwen2.5-coder:7b, mistral',
+                      labelText: 'Search Ollama Library or enter model:tag',
+                      hintText: 'deepseek, qwen, llama3.2, or deepseek-r1:8b',
                     ),
                   ),
                 ),
                 const SizedBox(width: Gap.sm),
                 AnticButton(
-                  label: 'Inspect',
+                  key: const ValueKey('ollama-search-btn'),
+                  label: _ollamaModelCtrl.text.trim().contains(':')
+                      ? 'Inspect'
+                      : 'Search',
                   busy: _ollamaLoading,
-                  onPressed: _inspectOllama,
+                  onPressed: () => _searchOllamaCatalog(reset: true),
                 ),
               ],
             ),
@@ -1242,6 +1674,336 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
               const SizedBox(height: Gap.sm),
               InlineMessage.error(_ollamaError!),
             ],
+            // 1. Live Ollama catalog search results
+            if (_ollamaResults.isNotEmpty) ...[
+              const SizedBox(height: Gap.md),
+              Row(
+                children: [
+                  Text(
+                    'Ollama Library results (${_ollamaResults.length}${_ollamaHasMore ? '+' : ''})',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (_ollamaSelectedModel != null)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _ollamaSelectedModel = null;
+                        _ollamaVariants = const [];
+                        _ollamaSelectedVariant = null;
+                      }),
+                      child: const Text(
+                        'Clear selection',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Container(
+                key: const ValueKey('ollama-search-results'),
+                constraints: const BoxConstraints(maxHeight: 230),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AnticColors.hairline),
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.all(6),
+                  itemCount: _ollamaResults.length + (_ollamaHasMore ? 1 : 0),
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, i) {
+                    if (i == _ollamaResults.length) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Center(
+                          child: AnticButton(
+                            key: const ValueKey('ollama-load-more-btn'),
+                            label: 'Load More',
+                            variant: AnticButtonVariant.outline,
+                            busy: _ollamaLoadingMore,
+                            onPressed: () =>
+                                _searchOllamaCatalog(reset: false),
+                          ),
+                        ),
+                      );
+                    }
+                    final item = _ollamaResults[i];
+                    final isSelected = _ollamaSelectedModel?.slug == item.slug;
+                    return InkWell(
+                      key: ValueKey('ollama-result-${item.slug}'),
+                      onTap: () => _selectOllamaModel(item),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? AnticColors.emerald.withValues(alpha: 0.12)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    item.name,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: isSelected
+                                          ? AnticColors.emerald
+                                          : AnticColors.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                if (item.pullCountLabel.isNotEmpty)
+                                  Text(
+                                    '${item.pullCountLabel} pulls',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: AnticColors.textMuted,
+                                    ),
+                                  ),
+                                if (item.tagCount > 0) ...[
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${item.tagCount} tags',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: AnticColors.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (item.description.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                item.description,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: AnticColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                            if (item.capabilities.isNotEmpty ||
+                                item.parameterSizes.isNotEmpty) ...[
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 4,
+                                children: [
+                                  for (final c in item.capabilities)
+                                    _miniBadge(c, AnticColors.emerald),
+                                  for (final s in item.parameterSizes.take(8))
+                                    _miniBadge(s, AnticColors.textSecondary),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+            // 2. Selected model family -> published variant resolution & pull
+            if (_ollamaSelectedModel != null) ...[
+              const SizedBox(height: Gap.md),
+              Container(
+                key: const ValueKey('ollama-variant-panel'),
+                padding: const EdgeInsets.all(Gap.md),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AnticColors.emeraldLine),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${_ollamaSelectedModel!.name} — Select Variant',
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (_ollamaVariantsLoading)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else
+                          Text(
+                            '${_ollamaVariants.length} published tag(s)',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (!_ollamaVariantsLoading && !_ollamaDaemonReachable) ...[
+                      const SizedBox(height: 6),
+                      InlineMessage.info(
+                        'Ollama daemon at ${_ollamaEndpointCtrl.text.trim()} is not currently reachable. Start Ollama before pulling.',
+                      ),
+                    ],
+                    if (!_ollamaVariantsLoading && _ollamaVariants.isEmpty) ...[
+                      const SizedBox(height: 6),
+                      InlineMessage.info(
+                        'No published tags were found for "${_ollamaSelectedModel!.name}".',
+                      ),
+                    ],
+                    if (_ollamaVariants.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 190),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: _ollamaVariants.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (context, idx) {
+                            final v = _ollamaVariants[idx];
+                            final active =
+                                _ollamaSelectedVariant?.fullTag == v.fullTag;
+                            return InkWell(
+                              key: ValueKey('ollama-variant-${v.fullTag}'),
+                              onTap: () =>
+                                  setState(() => _ollamaSelectedVariant = v),
+                              borderRadius: BorderRadius.circular(6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 6,
+                                ),
+                                color: active
+                                    ? AnticColors.emerald.withValues(
+                                        alpha: 0.14,
+                                      )
+                                    : Colors.transparent,
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      active
+                                          ? Icons.radio_button_checked_rounded
+                                          : Icons.radio_button_off_rounded,
+                                      size: 16,
+                                      color: active
+                                          ? AnticColors.emerald
+                                          : AnticColors.textMuted,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            v.fullTag,
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: active
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                          Text(
+                                            [
+                                              v.formattedSize,
+                                              if (v.quantization.isNotEmpty)
+                                                v.quantization,
+                                              if (v.contextWindow.isNotEmpty)
+                                                '${v.contextWindow} ctx',
+                                              if (v.inputModality.isNotEmpty)
+                                                v.inputModality,
+                                              if (v.alreadyInstalled)
+                                                'Already in Ollama',
+                                            ].join(' · '),
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: AnticColors.textMuted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                    if (selectedVar != null) ...[
+                      if (advisory != null && advisory.hasWarnings) ...[
+                        const SizedBox(height: 8),
+                        for (final w in advisory.warnings)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: InlineMessage.info(w),
+                          ),
+                      ],
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Resolved pull tag: ${selectedVar.fullTag}'
+                              '${selectedVar.sizeLabel.isNotEmpty ? ' (${selectedVar.sizeLabel})' : ''}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AnticColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                          AnticButton(
+                            key: const ValueKey('ollama-pull-selected-btn'),
+                            label: selectedVar.alreadyInstalled
+                                ? 'Sync & Register'
+                                : 'Pull ${selectedVar.tag}',
+                            icon: Icons.download_rounded,
+                            onPressed: () => _guardHardwareFitBeforeDownload(
+                              modelLabel: selectedVar.fullTag,
+                              modelBytes: selectedVar.alreadyInstalled
+                                  ? 0
+                                  : selectedVar.sizeBytes,
+                              onProceed: () =>
+                                  widget.controller.startOllamaPull(
+                                workspace: widget.workspace,
+                                endpointUrl: _ollamaEndpointCtrl.text.trim(),
+                                modelIdentifier: selectedVar.fullTag,
+                                quantization: selectedVar.quantization,
+                                expectedBytes: selectedVar.sizeBytes,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            // 3. Direct exact-tag inspection fallback (e.g. user entered `llama3.2:3b`)
             if (_ollamaInspection != null) ...[
               const SizedBox(height: Gap.md),
               if (_ollamaInspection!.note.isNotEmpty)
@@ -1288,14 +2050,18 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     label: v.alreadyInstalled ? 'Sync & Register' : 'Pull',
                     icon: Icons.download_rounded,
                     variant: AnticButtonVariant.outline,
-                    onPressed: () => widget.controller.startOllamaPull(
-                      workspace: widget.workspace,
-                      endpointUrl: _ollamaInspection!.endpointUrl,
-                      modelIdentifier: v.fullTag,
-                      architecture: _ollamaInspection!.architecture,
-                      parameterCount: _ollamaInspection!.parameterCount,
-                      quantization: v.quantization,
-                      expectedBytes: v.sizeBytes,
+                    onPressed: () => _guardHardwareFitBeforeDownload(
+                      modelLabel: v.fullTag,
+                      modelBytes: v.alreadyInstalled ? 0 : v.sizeBytes,
+                      onProceed: () => widget.controller.startOllamaPull(
+                        workspace: widget.workspace,
+                        endpointUrl: _ollamaInspection!.endpointUrl,
+                        modelIdentifier: v.fullTag,
+                        architecture: _ollamaInspection!.architecture,
+                        parameterCount: _ollamaInspection!.parameterCount,
+                        quantization: v.quantization,
+                        expectedBytes: v.sizeBytes,
+                      ),
                     ),
                   ),
                 ),
@@ -1340,17 +2106,21 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 trailing: AnticButton(
                   label: 'Download',
                   icon: Icons.download_rounded,
-                  onPressed: () => widget.controller.startArtifactDownload(
-                    workspace: widget.workspace,
-                    source: ModelAcquisitionSource.github,
-                    repoId: _ghRepoCtrl.text.trim(),
-                    modelName: a.name,
-                    variant: a.name,
-                    format: a.format,
-                    quantization: a.quantization,
-                    downloadUrl: a.downloadUrl,
-                    targetDirectory: _storageDirCtrl.text.trim(),
-                    totalBytes: a.sizeBytes,
+                  onPressed: () => _guardHardwareFitBeforeDownload(
+                    modelLabel: a.name,
+                    modelBytes: a.sizeBytes,
+                    onProceed: () => widget.controller.startArtifactDownload(
+                      workspace: widget.workspace,
+                      source: ModelAcquisitionSource.github,
+                      repoId: _ghRepoCtrl.text.trim(),
+                      modelName: a.name,
+                      variant: a.name,
+                      format: a.format,
+                      quantization: a.quantization,
+                      downloadUrl: a.downloadUrl,
+                      targetDirectory: _storageDirCtrl.text.trim(),
+                      totalBytes: a.sizeBytes,
+                    ),
                   ),
                 ),
               ),
@@ -1450,66 +2220,209 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     key: const ValueKey('models-local-import-btn'),
                     label: 'Import Model Files',
                     icon: Icons.upload_file_rounded,
-                    onPressed: () async {
-                      final files = await ref
-                          .read(nativeFilePickerProvider)
-                          .pickFiles(
-                            allowMultiple: true,
-                            allowedExtensions: ['gguf', 'safetensors', 'onnx', 'bin'],
-                          );
-                      if (files.isEmpty) return;
-                      await widget.controller.registerLocalImport(
-                        workspace: widget.workspace,
-                        files: files,
-                      );
-                      if (mounted) {
-                        setState(() {
-                          _importIsError = false;
-                          _importNotice =
-                              'Registered ${files.length} local file(s) in-place (original files untouched).';
-                        });
-                      }
-                    },
+                    onPressed: _extractingArchive
+                        ? null
+                        : () async {
+                            final files = await ref
+                                .read(nativeFilePickerProvider)
+                                .pickFiles(
+                                  allowMultiple: true,
+                                  allowedExtensions: const [
+                                    'gguf',
+                                    'safetensors',
+                                    'onnx',
+                                    'bin',
+                                    'pt',
+                                    'pth',
+                                    'ckpt',
+                                    'json',
+                                    'zip',
+                                    'tar',
+                                    'gz',
+                                    'tgz',
+                                  ],
+                                );
+                            if (files.isEmpty) return;
+                            try {
+                              final results = await widget.controller
+                                  .registerLocalImport(
+                                    workspace: widget.workspace,
+                                    files: files,
+                                    archiveExtractRoot: _storageDirCtrl.text
+                                        .trim(),
+                                  );
+                              if (mounted) {
+                                final warnings = [
+                                  for (final r in results) ...r.warnings,
+                                ];
+                                setState(() {
+                                  _importIsError = false;
+                                  _importNotice = warnings.isEmpty
+                                      ? 'Registered ${results.length} logical model(s) from ${files.length} file(s).'
+                                      : 'Registered ${results.length} item(s) with notes: ${warnings.join(' ')}';
+                                });
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                setState(() {
+                                  _importIsError = true;
+                                  _importNotice = e.toString().replaceFirst(
+                                    'Exception: ',
+                                    '',
+                                  );
+                                });
+                              }
+                            }
+                          },
                   ),
                   AnticButton(
                     key: const ValueKey('models-local-folder-btn'),
                     label: 'Import Model Folder',
                     icon: Icons.folder_open_rounded,
                     variant: AnticButtonVariant.outline,
-                    onPressed: () async {
-                      final dir = await ref
-                          .read(nativeFilePickerProvider)
-                          .pickDirectory(
-                            initialDirectory: _storageDirCtrl.text,
-                          );
-                      if (dir == null) return;
-                      try {
-                        final info = await widget.controller
-                            .registerLocalDirectoryImport(
-                              workspace: widget.workspace,
-                              dirPath: dir,
-                            );
-                        if (mounted) {
-                          setState(() {
-                            _importIsError = false;
-                            _importNotice = info.warnings.isEmpty
-                                ? 'Imported "${info.name}" (${info.weightFiles.length} weights, ${info.companionFiles.length} config/tokenizer files).'
-                                : 'Imported "${info.name}" with warnings: ${info.warnings.join(' ')}';
-                          });
-                        }
-                      } catch (e) {
-                        if (mounted) {
-                          setState(() {
-                            _importIsError = true;
-                            _importNotice =
-                                e.toString().replaceFirst('Exception: ', '');
-                          });
-                        }
-                      }
-                    },
+                    onPressed: _extractingArchive
+                        ? null
+                        : () async {
+                            final dir = await ref
+                                .read(nativeFilePickerProvider)
+                                .pickDirectory(
+                                  initialDirectory: _storageDirCtrl.text,
+                                );
+                            if (dir == null) return;
+                            try {
+                              final info = await widget.controller
+                                  .registerLocalDirectoryImport(
+                                    workspace: widget.workspace,
+                                    dirPath: dir,
+                                  );
+                              if (mounted) {
+                                setState(() {
+                                  _importIsError = false;
+                                  _importNotice = info.warnings.isEmpty
+                                      ? 'Imported "${info.name}" (${info.primaryFormat.label} · ${info.weightFiles.length} weight(s), ${info.companionFiles.length} companion file(s)).'
+                                      : 'Imported "${info.name}" (${info.primaryFormat.label}) with notes: ${info.warnings.join(' ')}';
+                                });
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                setState(() {
+                                  _importIsError = true;
+                                  _importNotice = e.toString().replaceFirst(
+                                    'Exception: ',
+                                    '',
+                                  );
+                                });
+                              }
+                            }
+                          },
+                  ),
+                  AnticButton(
+                    key: const ValueKey('models-local-archive-btn'),
+                    label: 'Import Archive (.zip / .tar.gz)',
+                    icon: Icons.archive_outlined,
+                    variant: AnticButtonVariant.outline,
+                    onPressed: _extractingArchive
+                        ? null
+                        : () async {
+                            final files = await ref
+                                .read(nativeFilePickerProvider)
+                                .pickFiles(
+                                  allowMultiple: false,
+                                  allowedExtensions: const [
+                                    'zip',
+                                    'tar',
+                                    'gz',
+                                    'tgz',
+                                  ],
+                                );
+                            if (files.isEmpty) return;
+                            final cancel = CancelToken();
+                            setState(() {
+                              _extractingArchive = true;
+                              _archiveProgress = 0.05;
+                              _archiveStage = 'Preparing archive extraction…';
+                              _archiveCancel = cancel;
+                              _importNotice = null;
+                            });
+                            try {
+                              final info = await widget.controller
+                                  .registerLocalArchiveImport(
+                                    workspace: widget.workspace,
+                                    archivePath: files.first.path,
+                                    targetModelsRoot: _storageDirCtrl.text
+                                        .trim(),
+                                    cancelToken: cancel,
+                                    onProgress: (stage, prog) {
+                                      if (!mounted) return;
+                                      setState(() {
+                                        _archiveStage = stage;
+                                        _archiveProgress = prog;
+                                      });
+                                    },
+                                  );
+                              if (mounted) {
+                                setState(() {
+                                  _extractingArchive = false;
+                                  _archiveCancel = null;
+                                  _importIsError = false;
+                                  _importNotice = info.warnings.isEmpty
+                                      ? 'Extracted & registered "${info.name}" (${info.primaryFormat.label} · ${info.weightFiles.length} weight(s)).'
+                                      : 'Extracted "${info.name}" with notes: ${info.warnings.join(' ')}';
+                                });
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                setState(() {
+                                  _extractingArchive = false;
+                                  _archiveCancel = null;
+                                  _importIsError = true;
+                                  _importNotice = e.toString().replaceFirst(
+                                    'Exception: ',
+                                    '',
+                                  );
+                                });
+                              }
+                            }
+                          },
                   ),
                 ],
               ),
+              if (_extractingArchive) ...[
+                const SizedBox(height: Gap.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            _archiveStage,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AnticColors.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: _archiveProgress.clamp(0.0, 1.0),
+                              minHeight: 5,
+                              color: AnticColors.emerald,
+                              backgroundColor: AnticColors.hairline,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    TextButton(
+                      onPressed: () => _archiveCancel?.cancel('User cancelled'),
+                      child: const Text('Cancel'),
+                    ),
+                  ],
+                ),
+              ],
               if (_importNotice != null) ...[
                 const SizedBox(height: Gap.sm),
                 _importIsError
@@ -1738,12 +2651,14 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
 class _DownloadTaskTile extends StatelessWidget {
   const _DownloadTaskTile({
     required this.task,
+    required this.onPause,
     required this.onCancel,
     required this.onRetry,
     this.onDismiss,
   });
 
   final ModelDownloadTask task;
+  final VoidCallback onPause;
   final VoidCallback onCancel;
   final VoidCallback onRetry;
   final VoidCallback? onDismiss;
@@ -1752,6 +2667,34 @@ class _DownloadTaskTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final speedMb = task.speedBytesPerSec / (1024 * 1024);
     final eta = task.etaSeconds;
+    final pct = task.progress != null ? (task.progress! * 100).round() : null;
+    String fmtSz(int b) {
+      if (b <= 0) return '';
+      if (b >= 1024 * 1024 * 1024) {
+        return '${(b / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+      }
+      return '${(b / (1024 * 1024)).toStringAsFixed(0)} MB';
+    }
+
+    String fmtEta(int totalSeconds) {
+      final secs = totalSeconds < 0 ? 0 : totalSeconds;
+      final days = secs ~/ 86400;
+      final hours = (secs % 86400) ~/ 3600;
+      final minutes = (secs % 3600) ~/ 60;
+      final seconds = secs % 60;
+      final parts = <String>[
+        if (days > 0) '${days}d',
+        if (hours > 0 || days > 0) '${hours}h',
+        if (minutes > 0 || hours > 0 || days > 0) '${minutes}m',
+        '${seconds}s',
+      ];
+      return parts.join(' ');
+    }
+
+    final sizeSummary = task.totalBytes > 0
+        ? '${fmtSz(task.downloadedBytes)} / ${fmtSz(task.totalBytes)}'
+        : (task.downloadedBytes > 0 ? fmtSz(task.downloadedBytes) : '');
+
     return Container(
       margin: const EdgeInsets.only(bottom: Gap.sm),
       padding: const EdgeInsets.all(Gap.md),
@@ -1774,6 +2717,19 @@ class _DownloadTaskTile extends StatelessWidget {
                   ),
                 ),
               ),
+              if (pct != null &&
+                  (task.status.isActive ||
+                      task.status == DownloadStatus.paused)) ...[
+                Text(
+                  '$pct%',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AnticColors.emerald,
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               Text(
                 task.status.label,
                 style: TextStyle(
@@ -1786,22 +2742,43 @@ class _DownloadTaskTile extends StatelessWidget {
                 ),
               ),
               if (task.status.isActive) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 IconButton(
+                  key: ValueKey('download-pause-${task.id}'),
+                  tooltip: 'Pause download',
+                  constraints: const BoxConstraints(),
+                  padding: const EdgeInsets.all(4),
+                  icon: Icon(
+                    Icons.pause_circle_outline_rounded,
+                    size: 18,
+                    color: AnticColors.heritageGold,
+                  ),
+                  onPressed: onPause,
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  key: ValueKey('download-cancel-${task.id}'),
                   tooltip: 'Cancel download',
+                  constraints: const BoxConstraints(),
+                  padding: const EdgeInsets.all(4),
                   icon: Icon(
                     Icons.cancel_outlined,
-                    size: 17,
+                    size: 18,
                     color: AnticColors.danger,
                   ),
                   onPressed: onCancel,
                 ),
-              ] else if (task.status == DownloadStatus.failed ||
+              ] else if (task.status == DownloadStatus.paused ||
+                  task.status == DownloadStatus.failed ||
                   task.status == DownloadStatus.cancelled) ...[
                 const SizedBox(width: 8),
                 TextButton(
                   onPressed: onRetry,
-                  child: Text(task.canResume ? 'Resume' : 'Retry'),
+                  child: Text(
+                    task.status == DownloadStatus.paused || task.canResume
+                        ? 'Resume'
+                        : 'Retry',
+                  ),
                 ),
                 if (onDismiss != null)
                   IconButton(
@@ -1818,14 +2795,40 @@ class _DownloadTaskTile extends StatelessWidget {
               ],
             ],
           ),
+          if (task.status == DownloadStatus.paused) ...[
+            if (task.progress != null) ...[
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: task.progress,
+                  minHeight: 6,
+                ),
+              ),
+            ],
+            if (task.statusDetail.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                '${task.statusDetail}${sizeSummary.isEmpty ? '' : ' · $sizeSummary'}',
+                style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
+              ),
+            ],
+          ],
           if (task.status.isActive) ...[
             const SizedBox(height: 6),
-            LinearProgressIndicator(value: task.progress),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(
+                value: task.progress,
+                minHeight: 6,
+              ),
+            ),
             const SizedBox(height: 4),
             Text(
               '${task.statusDetail}'
+              '${sizeSummary.isEmpty ? '' : ' · $sizeSummary'}'
               '${speedMb > 0.05 ? ' · ${speedMb.toStringAsFixed(1)} MB/s' : ''}'
-              '${eta != null ? ' · ETA ${eta}s' : ''}',
+              '${eta != null ? ' · ETA ${fmtEta(eta)}' : ''}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
@@ -1863,6 +2866,7 @@ class _RegisteredModelTile extends StatelessWidget {
           model.sourceRepo.isNotEmpty ? model.sourceRepo : model.modelIdentifier,
       architecture: model.architecture,
     );
+    final modelSpec = ModelSpecificationResolver.resolve(model);
     final badgeColor = switch (model.category) {
       ModelCategory.remoteApi => AnticColors.heritageGold,
       ModelCategory.localArtifact => AnticColors.emerald,
@@ -1965,10 +2969,20 @@ class _RegisteredModelTile extends StatelessWidget {
               onPressed: onConfigureEngine,
             ),
             IconButton(
-              tooltip: 'Inspect details & manage files',
+              key: ValueKey('registry-model-info-${model.id}'),
+              tooltip: modelSpec.shortHoverSummary,
               icon: Icon(
                 Icons.info_outline_rounded,
                 size: 17,
+                color: AnticColors.emerald,
+              ),
+              onPressed: () => showModelInfoPanel(context, model: model),
+            ),
+            IconButton(
+              tooltip: 'Inspect provenance & manage files',
+              icon: Icon(
+                Icons.folder_open_outlined,
+                size: 16,
                 color: AnticColors.textSecondary,
               ),
               onPressed: onInspect,

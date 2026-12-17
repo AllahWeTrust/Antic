@@ -304,14 +304,20 @@ class WorkspaceService {
     return updated;
   }
 
-  /// Removes a workspace from the registry, optionally deleting local files.
+  /// Removes a workspace from the registry.
+  ///
+  /// Deletes the local folder if [deleteLocalFiles] is true OR if the folder
+  /// contains only ANTIC boilerplate (`antic-workspace.json` and empty
+  /// `media/`/`models/` folders) with no user files or downloaded models.
   Future<void> delete(String id, {bool deleteLocalFiles = false}) async {
     final existing = await _repository.findById(id);
     if (existing == null) return;
-    if (deleteLocalFiles &&
-        existing.deployment == DeploymentType.local &&
-        !existing.isDemo) {
-      await _local.delete(existing.location);
+    if (existing.deployment == DeploymentType.local && !existing.isDemo) {
+      final shouldDeleteFolder =
+          deleteLocalFiles || await _local.isBoilerplateOnly(existing.location);
+      if (shouldDeleteFolder) {
+        await _local.delete(existing.location);
+      }
     }
     await _repository.delete(id);
   }

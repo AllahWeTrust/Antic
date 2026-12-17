@@ -178,16 +178,271 @@ class HardwareProfile {
   String toJsonString() => jsonEncode(toJson());
 }
 
-/// Pinned dependency package plan selected for a specific hardware target.
+/// User-configurable hardware scale adjustments for the host machine
+/// (e.g. extra swap/pagefile memory, eGPU / multi-GPU VRAM override, or
+/// stricter/looser RAM safety headroom).
+class HardwareScaleConfig {
+  const HardwareScaleConfig({
+    this.extraMemoryGb = 0.0,
+    this.vramOverrideGb = 0.0,
+    this.ramBudgetPercent = 85,
+  });
+
+  /// Additional usable memory (e.g. Windows pagefile / swap / upgraded RAM).
+  final double extraMemoryGb;
+
+  /// Optional GPU VRAM override in GB (0 = use auto-detected VRAM).
+  final double vramOverrideGb;
+
+  /// Percentage of effective RAM allowed before flagging a model as exceeding
+  /// hardware (default 85%, range 50–100%).
+  final int ramBudgetPercent;
+
+  bool get hasOverrides =>
+      extraMemoryGb > 0 || vramOverrideGb > 0 || ramBudgetPercent != 85;
+
+  HardwareScaleConfig copyWith({
+    double? extraMemoryGb,
+    double? vramOverrideGb,
+    int? ramBudgetPercent,
+  }) => HardwareScaleConfig(
+    extraMemoryGb: extraMemoryGb ?? this.extraMemoryGb,
+    vramOverrideGb: vramOverrideGb ?? this.vramOverrideGb,
+    ramBudgetPercent:
+        (ramBudgetPercent ?? this.ramBudgetPercent).clamp(50, 100),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'extraMemoryGb': extraMemoryGb,
+    'vramOverrideGb': vramOverrideGb,
+    'ramBudgetPercent': ramBudgetPercent,
+  };
+
+  factory HardwareScaleConfig.fromJson(Map<String, dynamic> j) =>
+      HardwareScaleConfig(
+        extraMemoryGb: (j['extraMemoryGb'] as num?)?.toDouble() ?? 0.0,
+        vramOverrideGb: (j['vramOverrideGb'] as num?)?.toDouble() ?? 0.0,
+        ramBudgetPercent:
+            ((j['ramBudgetPercent'] as num?)?.toInt() ?? 85).clamp(50, 100),
+      );
+}
+
+enum HardwareFitLevel {
+  unknown('Unknown'),
+  comfortable('Fits Hardware'),
+  tight('Tight Fit'),
+  exceedsHardware('Exceeds Hardware');
+
+  const HardwareFitLevel(this.label);
+  final String label;
+
+  bool get shouldGateDownload => this == HardwareFitLevel.exceedsHardware;
+}
+
+/// Result of comparing a model's estimated size against host RAM, VRAM, and disk.
+class HardwareMemoryFit {
+  const HardwareMemoryFit({
+    required this.level,
+    required this.modelBytes,
+    required this.effectiveRamGb,
+    required this.usableRamBudgetGb,
+    required this.effectiveVramGb,
+    required this.availableDiskGb,
+    required this.summary,
+    this.warnings = const [],
+    this.blockingReasons = const [],
+  });
+
+  final HardwareFitLevel level;
+  final int modelBytes;
+  final double effectiveRamGb;
+  final double usableRamBudgetGb;
+  final double effectiveVramGb;
+  final double availableDiskGb;
+  final String summary;
+  final List<String> warnings;
+  final List<String> blockingReasons;
+
+  double get modelGb => modelBytes / (1024 * 1024 * 1024);
+  bool get shouldGateDownload => level.shouldGateDownload;
+}
+
+/// Universal pre-download hardware fit evaluator used across all acquisition
+/// sources (Hugging Face, Ollama, GitHub, Direct URL).
+class HardwareMemoryFitEvaluator {
+  const HardwareMemoryFitEvaluator._();
+
+  static HardwareMemoryFit evaluate({
+    required int modelBytes,
+    required HardwareProfile? hardware,
+    HardwareScaleConfig scale = const HardwareScaleConfig(),
+    List<String> extraBlockingIssues = const [],
+  }) {
+    if (hardware == null) {
+      return HardwareMemoryFit(
+        level: extraBlockingIssues.isNotEmpty
+            ? HardwareFitLevel.exceedsHardware
+            : HardwareFitLevel.unknown,
+        modelBytes: modelBytes,
+        effectiveRamGb: 0,
+        usableRamBudgetGb: 0,
+        effectiveVramGb: 0,
+        availableDiskGb: 0,
+        summary: extraBlockingIssues.isNotEmpty
+            ? extraBlockingIssues.first
+            : 'Hardware profile not yet detected.',
+        blockingReasons: extraBlockingIssues,
+      );
+    }
+
+    final detectedRamGb = hardware.totalRamGb;
+    final effectiveRamGb = detectedRamGb + scale.extraMemoryGb;
+    final usableRamBudgetGb = effectiveRamGb * (scale.ramBudgetPercent / 100.0);
+    final detectedVramGb = hardware.primaryGpu?.vramGb ?? 0.0;
+    final effectiveVramGb =
+        scale.vramOverrideGb > 0 ? scale.vramOverrideGb : detectedVramGb;
+    final availableDiskGb = hardware.availableDiskGb;
+    final modelGb = modelBytes / (1024 * 1024 * 1024);
+
+    final warnings = <String>[];
+    final blocking = <String>[...extraBlockingIssues];
+
+    if (modelBytes > 0) {
+      // 1. Disk space check (require at least 1.1× model size for staging).
+      if (availableDiskGb > 0 && modelGb * 1.1 > availableDiskGb) {
+        blocking.add(
+          'Insufficient disk space: model needs ~${modelGb.toStringAsFixed(1)} GB '
+          'but only ${availableDiskGb.toStringAsFixed(1)} GB is free.',
+        );
+      }
+
+      // 2. RAM / VRAM check: weights must fit in either GPU VRAM or usable RAM.
+      final fitsInVram = effectiveVramGb > 0 && modelGb <= effectiveVramGb * 0.9;
+      if (!fitsInVram && effectiveRamGb > 0) {
+        if (modelGb > usableRamBudgetGb) {
+          blocking.add(
+            'Model size (~${modelGb.toStringAsFixed(1)} GB) exceeds your machine\'s '
+            'usable memory budget (${usableRamBudgetGb.toStringAsFixed(1)} GB of '
+            '${effectiveRamGb.toStringAsFixed(1)} GB RAM'
+            '${effectiveVramGb > 0 ? ", ${effectiveVramGb.toStringAsFixed(1)} GB VRAM" : ""}). '
+            'Loading it will likely fail with out-of-memory unless you free RAM or scale hardware.',
+          );
+        } else if (modelGb > effectiveRamGb * 0.6) {
+          warnings.add(
+            'Tight memory fit (~${modelGb.toStringAsFixed(1)} GB on '
+            '${effectiveRamGb.toStringAsFixed(1)} GB RAM'
+            '${effectiveVramGb > 0 ? ", ${effectiveVramGb.toStringAsFixed(1)} GB VRAM" : ""}). '
+            'Close other heavy apps before loading.',
+          );
+        }
+      }
+    }
+
+    if (blocking.isNotEmpty) {
+      return HardwareMemoryFit(
+        level: HardwareFitLevel.exceedsHardware,
+        modelBytes: modelBytes,
+        effectiveRamGb: effectiveRamGb,
+        usableRamBudgetGb: usableRamBudgetGb,
+        effectiveVramGb: effectiveVramGb,
+        availableDiskGb: availableDiskGb,
+        summary: blocking.first,
+        warnings: warnings,
+        blockingReasons: blocking,
+      );
+    }
+
+    if (warnings.isNotEmpty) {
+      return HardwareMemoryFit(
+        level: HardwareFitLevel.tight,
+        modelBytes: modelBytes,
+        effectiveRamGb: effectiveRamGb,
+        usableRamBudgetGb: usableRamBudgetGb,
+        effectiveVramGb: effectiveVramGb,
+        availableDiskGb: availableDiskGb,
+        summary: warnings.first,
+        warnings: warnings,
+      );
+    }
+
+    final fitLabel = effectiveVramGb > 0 && modelGb > 0 && modelGb <= effectiveVramGb * 0.9
+        ? 'Fits GPU VRAM (${effectiveVramGb.toStringAsFixed(1)} GB)'
+        : modelGb > 0
+            ? 'Fits host memory (${effectiveRamGb.toStringAsFixed(1)} GB RAM'
+                '${effectiveVramGb > 0 ? " · ${effectiveVramGb.toStringAsFixed(1)} GB VRAM" : ""})'
+            : 'Compatible with host hardware';
+
+    return HardwareMemoryFit(
+      level: HardwareFitLevel.comfortable,
+      modelBytes: modelBytes,
+      effectiveRamGb: effectiveRamGb,
+      usableRamBudgetGb: usableRamBudgetGb,
+      effectiveVramGb: effectiveVramGb,
+      availableDiskGb: availableDiskGb,
+      summary: fitLabel,
+    );
+  }
+}
+
+/// User-configurable runtime package version preferences.
+///
+/// `'latest'` (default) always installs/upgrades to the newest compatible release
+/// from PyPI / PyTorch wheel index. Setting a concrete version string (e.g.
+/// `'0.43.0'`) pins that package to the user-selected version.
+class RuntimeVersionPreferences {
+  const RuntimeVersionPreferences({
+    this.autoUpdate = true,
+    this.diffusersVersion = 'latest',
+    this.transformersVersion = 'latest',
+    this.torchVersion = 'latest',
+  });
+
+  final bool autoUpdate;
+  final String diffusersVersion;
+  final String transformersVersion;
+  final String torchVersion;
+
+  static bool isLatest(String v) =>
+      v.trim().isEmpty || v.trim().toLowerCase() == 'latest';
+
+  RuntimeVersionPreferences copyWith({
+    bool? autoUpdate,
+    String? diffusersVersion,
+    String? transformersVersion,
+    String? torchVersion,
+  }) => RuntimeVersionPreferences(
+    autoUpdate: autoUpdate ?? this.autoUpdate,
+    diffusersVersion: diffusersVersion ?? this.diffusersVersion,
+    transformersVersion: transformersVersion ?? this.transformersVersion,
+    torchVersion: torchVersion ?? this.torchVersion,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'autoUpdate': autoUpdate,
+    'diffusersVersion': diffusersVersion,
+    'transformersVersion': transformersVersion,
+    'torchVersion': torchVersion,
+  };
+
+  factory RuntimeVersionPreferences.fromJson(Map<String, dynamic> j) =>
+      RuntimeVersionPreferences(
+        autoUpdate: j['autoUpdate'] != false,
+        diffusersVersion: j['diffusersVersion']?.toString() ?? 'latest',
+        transformersVersion: j['transformersVersion']?.toString() ?? 'latest',
+        torchVersion: j['torchVersion']?.toString() ?? 'latest',
+      );
+}
+
+/// Dependency package plan selected for a specific hardware target.
 class RuntimeDependencyPlan {
   const RuntimeDependencyPlan({
     required this.backend,
     required this.pytorchIndexUrl,
-    required this.torchVersion,
-    required this.diffusersVersion,
-    required this.transformersVersion,
-    required this.accelerateVersion,
-    required this.safetensorsVersion,
+    this.torchVersion = 'latest',
+    this.diffusersVersion = 'latest',
+    this.transformersVersion = 'latest',
+    this.accelerateVersion = 'latest',
+    this.safetensorsVersion = 'latest',
     required this.estimatedDownloadBytes,
     required this.estimatedDiskBytes,
     this.extraPackages = const [],
@@ -204,17 +459,39 @@ class RuntimeDependencyPlan {
   final int estimatedDiskBytes;
   final List<String> extraPackages;
 
-  List<String> get pinnedRequirements => [
-    'torch==$torchVersion',
-    'diffusers==$diffusersVersion',
-    'transformers==$transformersVersion',
-    'accelerate==$accelerateVersion',
-    'safetensors==$safetensorsVersion',
-    'pillow==11.1.0',
-    'sentencepiece==0.2.0',
-    'protobuf==5.29.3',
-    ...extraPackages,
-  ];
+  static String _spec(String pkg, String ver) =>
+      RuntimeVersionPreferences.isLatest(ver) ? pkg : '$pkg==${ver.trim()}';
+
+  /// Builds pip requirement specs honoring [prefs]. Defaults to latest
+  /// compatible releases from PyPI / the hardware-matched PyTorch wheel index
+  /// so new model architectures work out of the box without code changes.
+  List<String> requirementsFor([
+    RuntimeVersionPreferences prefs = const RuntimeVersionPreferences(),
+  ]) {
+    final torchSpec = !RuntimeVersionPreferences.isLatest(prefs.torchVersion)
+        ? 'torch==${prefs.torchVersion.trim()}'
+        : _spec('torch', torchVersion);
+    final diffSpec = !RuntimeVersionPreferences.isLatest(prefs.diffusersVersion)
+        ? 'diffusers==${prefs.diffusersVersion.trim()}'
+        : _spec('diffusers', diffusersVersion);
+    final transSpec =
+        !RuntimeVersionPreferences.isLatest(prefs.transformersVersion)
+            ? 'transformers==${prefs.transformersVersion.trim()}'
+            : _spec('transformers', transformersVersion);
+    return [
+      torchSpec,
+      diffSpec,
+      transSpec,
+      _spec('accelerate', accelerateVersion),
+      _spec('safetensors', safetensorsVersion),
+      'pillow',
+      'sentencepiece',
+      'protobuf',
+      ...extraPackages,
+    ];
+  }
+
+  List<String> get pinnedRequirements => requirementsFor();
 }
 
 /// Verified hardware compatibility assessment for ANTIC's managed local
@@ -288,7 +565,7 @@ class HardwareCompatibilityAnalyzer {
           profile: profile,
           gpu: gpu,
           backend: ExecutionBackendKind.cuda124,
-          torchVersion: '2.5.1+cu124',
+          torchVersion: 'latest',
           indexUrl: 'https://download.pytorch.org/whl/cu124',
           warnings: warnings,
           blocking: blocking,
@@ -298,7 +575,7 @@ class HardwareCompatibilityAnalyzer {
           profile: profile,
           gpu: gpu,
           backend: ExecutionBackendKind.cuda121,
-          torchVersion: '2.5.1+cu121',
+          torchVersion: 'latest',
           indexUrl: 'https://download.pytorch.org/whl/cu121',
           warnings: warnings,
           blocking: blocking,
@@ -312,7 +589,7 @@ class HardwareCompatibilityAnalyzer {
           profile: profile,
           gpu: gpu,
           backend: ExecutionBackendKind.cuda118,
-          torchVersion: '2.5.1+cu118',
+          torchVersion: 'latest',
           indexUrl: 'https://download.pytorch.org/whl/cu118',
           warnings: warnings,
           blocking: blocking,
@@ -340,11 +617,6 @@ class HardwareCompatibilityAnalyzer {
       final plan = const RuntimeDependencyPlan(
         backend: ExecutionBackendKind.mps,
         pytorchIndexUrl: 'https://pypi.org/simple',
-        torchVersion: '2.5.1',
-        diffusersVersion: '0.32.2',
-        transformersVersion: '4.48.3',
-        accelerateVersion: '1.3.0',
-        safetensorsVersion: '0.5.2',
         estimatedDownloadBytes: 650 * 1024 * 1024,
         estimatedDiskBytes: 2200 * 1024 * 1024,
       );
@@ -427,10 +699,6 @@ class HardwareCompatibilityAnalyzer {
       backend: backend,
       pytorchIndexUrl: indexUrl,
       torchVersion: torchVersion,
-      diffusersVersion: '0.32.2',
-      transformersVersion: '4.48.3',
-      accelerateVersion: '1.3.0',
-      safetensorsVersion: '0.5.2',
       estimatedDownloadBytes: 2650 * 1024 * 1024, // ~2.65 GB wheels + python
       estimatedDiskBytes: 6200 * 1024 * 1024, // ~6.2 GB unpacked
     );
@@ -490,11 +758,6 @@ class HardwareCompatibilityAnalyzer {
     final plan = const RuntimeDependencyPlan(
       backend: ExecutionBackendKind.cpu,
       pytorchIndexUrl: 'https://download.pytorch.org/whl/cpu',
-      torchVersion: '2.5.1+cpu',
-      diffusersVersion: '0.32.2',
-      transformersVersion: '4.48.3',
-      accelerateVersion: '1.3.0',
-      safetensorsVersion: '0.5.2',
       estimatedDownloadBytes: 420 * 1024 * 1024, // ~420 MB
       estimatedDiskBytes: 1500 * 1024 * 1024, // ~1.5 GB
     );

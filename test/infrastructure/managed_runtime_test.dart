@@ -231,7 +231,7 @@ void main() {
       contains('trust_remote_code=False'),
     );
     expect(env.downloadCalls, 1);
-    expect(env.pipInstallCalls, 1);
+    expect(env.pipInstallCalls, 2); // 1 for CUDA torch (--index-url) + 1 for HF packages
   });
 
   test('2: NVIDIA Windows with compatible drivers selects verified PyTorch cu124', () {
@@ -239,8 +239,10 @@ void main() {
     expect(assessment.canRunImageGeneration, isTrue);
     expect(assessment.canRunGpuAccelerated, isTrue);
     expect(assessment.selectedBackend, ExecutionBackendKind.cuda124);
-    expect(assessment.dependencyPlan!.torchVersion, '2.5.1+cu124');
+    expect(assessment.dependencyPlan!.torchVersion, 'latest');
     expect(assessment.dependencyPlan!.pytorchIndexUrl, contains('cu124'));
+    expect(assessment.dependencyPlan!.pinnedRequirements, contains('torch'));
+    expect(assessment.dependencyPlan!.pinnedRequirements, contains('diffusers'));
   });
 
   test('3: Unsupported GPU / low RAM explains limitation and never installs CUDA', () {
@@ -310,7 +312,8 @@ void main() {
     expect(assessment.canRunImageGeneration, isTrue);
     expect(assessment.canRunGpuAccelerated, isFalse);
     expect(assessment.selectedBackend, ExecutionBackendKind.cpu);
-    expect(assessment.dependencyPlan!.torchVersion, '2.5.1+cpu');
+    expect(assessment.dependencyPlan!.torchVersion, 'latest');
+    expect(assessment.dependencyPlan!.pytorchIndexUrl, contains('/cpu'));
     expect(assessment.warnings.join(' '), contains('CPU-only'));
   });
 
@@ -326,12 +329,12 @@ void main() {
     final firstReused = await mgr.installOrReuse();
     expect(firstReused, isFalse);
     expect(env.downloadCalls, 1);
-    expect(env.pipInstallCalls, 1);
+    expect(env.pipInstallCalls, 2);
 
     final secondReused = await mgr.installOrReuse();
     expect(secondReused, isTrue);
     expect(env.downloadCalls, 1);
-    expect(env.pipInstallCalls, 1);
+    expect(env.pipInstallCalls, 2);
   });
 
   test('7 & 8: Two workspaces share downloaded model; removing one ref or uninstalling runtime preserves weights', () async {
@@ -642,5 +645,89 @@ void main() {
         predicate<Object>((e) => e.toString().contains('not yet operational')),
       ),
     );
+  });
+
+  test('15: Version preferences pin user-selected versions and upgradePackages runs in-place', () async {
+    final env = _FakeRuntimeEnv(tempRoot.path);
+    final mgr = ManagedRuntimeManager(
+      dio: Dio(),
+      prefsStore: prefs,
+      hardwareDetector: _detectorForProfile(nvidiaWinProfile),
+      environment: env,
+    );
+    await mgr.initialize();
+    await mgr.installOrReuse();
+    expect(env.downloadCalls, 1);
+    expect(env.pipInstallCalls, 2);
+
+    final hw = HardwareCompatibilityAnalyzer.assess(nvidiaWinProfile);
+    final pinned = hw.dependencyPlan!.requirementsFor(
+      const RuntimeVersionPreferences(
+        diffusersVersion: '0.43.0',
+        transformersVersion: '4.51.0',
+        torchVersion: 'latest',
+      ),
+    );
+    expect(pinned, contains('diffusers==0.43.0'));
+    expect(pinned, contains('transformers==4.51.0'));
+    expect(pinned, contains('torch'));
+
+    // In-place upgrade does NOT re-download standalone Python
+    await mgr.upgradePackages(
+      preferences: const RuntimeVersionPreferences(
+        autoUpdate: true,
+        diffusersVersion: '0.43.0',
+      ),
+    );
+    expect(env.downloadCalls, 1);
+    expect(env.pipInstallCalls, 4);
+    expect(mgr.state.versionPreferences.diffusersVersion, '0.43.0');
+    expect(mgr.state.status, ManagedRuntimeStatus.installedStopped);
+  });
+
+  test('16: HardwareMemoryFitEvaluator gates oversized models and honors HardwareScaleConfig', () {
+    final laptop16Gb = HardwareProfile(
+      osName: 'windows',
+      osVersion: 'Windows 11',
+      cpuArch: 'x86_64',
+      cpuCores: 16,
+      totalRamMb: 16000,
+      availableRamMb: 8000,
+      availableDiskBytes: 50 * 1024 * 1024 * 1024,
+      gpus: const [
+        GpuDeviceInfo(
+          name: 'NVIDIA GeForce RTX 3050 Laptop GPU',
+          vendor: GpuVendor.nvidia,
+          vramMb: 4096,
+          driverVersion: '610.78',
+          maxCudaVersion: '13.3',
+        ),
+      ],
+      detectedAt: DateTime(2026),
+    );
+
+    // 15 GB model exceeds 85% usable budget of 16 GB RAM -> gated
+    final oversized = HardwareMemoryFitEvaluator.evaluate(
+      modelBytes: 15 * 1024 * 1024 * 1024,
+      hardware: laptop16Gb,
+    );
+    expect(oversized.level, HardwareFitLevel.exceedsHardware);
+    expect(oversized.shouldGateDownload, isTrue);
+
+    // 3 GB model fits comfortably in 4 GB VRAM -> allowed
+    final small = HardwareMemoryFitEvaluator.evaluate(
+      modelBytes: 3 * 1024 * 1024 * 1024,
+      hardware: laptop16Gb,
+    );
+    expect(small.level, HardwareFitLevel.comfortable);
+    expect(small.shouldGateDownload, isFalse);
+
+    // User adds +16 GB Hardware Scale (swap/pagefile/RAM upgrade) -> now allowed
+    final scaled = HardwareMemoryFitEvaluator.evaluate(
+      modelBytes: 15 * 1024 * 1024 * 1024,
+      hardware: laptop16Gb,
+      scale: const HardwareScaleConfig(extraMemoryGb: 16),
+    );
+    expect(scaled.shouldGateDownload, isFalse);
   });
 }

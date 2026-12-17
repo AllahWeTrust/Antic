@@ -172,6 +172,26 @@ class IoLocalWorkspaceStorage implements LocalWorkspaceStorage {
   }
 
   @override
+  Future<bool> isBoilerplateOnly(String location) async {
+    if (location.trim().isEmpty) return false;
+    try {
+      final dir = Directory(location);
+      if (!await dir.exists()) return false;
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        if (entity is File) {
+          final name = p.basename(entity.path).toLowerCase();
+          if (name != WorkspaceManifest.fileName.toLowerCase()) {
+            return false;
+          }
+        }
+      }
+      return true;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  @override
   Future<void> delete(String location) async {
     final dir = Directory(location);
     try {

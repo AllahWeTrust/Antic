@@ -40,7 +40,9 @@ enum ModelAcquisitionSource {
 enum ModelFormat {
   gguf('gguf', 'GGUF'),
   safetensors('safetensors', 'Safetensors'),
+  pytorch('pytorch', 'PyTorch'),
   onnx('onnx', 'ONNX'),
+  diffusers('diffusers', 'Diffusers'),
   ollamaBlob('ollama_blob', 'Ollama'),
   remoteApi('remote_api', 'API'),
   other('other', 'Other');
@@ -59,8 +61,22 @@ enum ModelFormat {
     final lower = name.toLowerCase();
     if (lower.endsWith('.gguf')) return ModelFormat.gguf;
     if (lower.endsWith('.safetensors')) return ModelFormat.safetensors;
+    if (lower.endsWith('.bin') ||
+        lower.endsWith('.pt') ||
+        lower.endsWith('.pth') ||
+        lower.endsWith('.ckpt')) {
+      return ModelFormat.pytorch;
+    }
     if (lower.endsWith('.onnx')) return ModelFormat.onnx;
     return ModelFormat.other;
+  }
+
+  static bool isArchiveFilename(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith('.zip') ||
+        lower.endsWith('.tar') ||
+        lower.endsWith('.tar.gz') ||
+        lower.endsWith('.tgz');
   }
 }
 

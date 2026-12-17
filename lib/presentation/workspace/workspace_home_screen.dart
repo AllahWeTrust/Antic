@@ -9,6 +9,7 @@ import '../../core/theme/antic_colors.dart';
 import '../../core/theme/antic_theme.dart';
 import '../../core/widgets/antic_brand.dart';
 import '../../core/widgets/antic_button.dart';
+import '../../core/widgets/antic_keyboard_scroll.dart';
 import '../../core/widgets/antic_panel.dart';
 import '../../core/widgets/deployment_style.dart';
 import '../../domain/workspace/deployment.dart';
@@ -88,12 +89,14 @@ class _Body extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ws = workspace;
-    return Center(
-      child: SingleChildScrollView(
+    return AnticKeyboardScrollScope(
+      builder: (context, scrollCtrl) => SingleChildScrollView(
+        controller: scrollCtrl,
         padding: EdgeInsets.symmetric(
           horizontal: tier.horizontalPadding,
           vertical: Gap.xl,
         ),
+        child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: Column(
@@ -171,6 +174,7 @@ class _Body extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }

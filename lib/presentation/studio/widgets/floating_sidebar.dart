@@ -43,6 +43,7 @@ class FloatingStudioSidebar extends StatefulWidget {
 class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
   Offset? _dragPos;
   SidebarDockSide? _liveSide;
+  DateTime? _handleDownAt;
 
   SidebarDockSide _nearestEdge(double cx, double cy) {
     final w = widget.containerSize.width;
@@ -66,16 +67,23 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
     final isHoriz = activeSide.isHorizontal;
     final margin = rs.gap(12);
 
-    final barW = isHoriz
-        ? math.min(widget.containerSize.width - margin * 2, 188.0)
-        : rs.sp(52).clamp(44.0, 56.0);
-    final barH = isHoriz ? rs.sp(48).clamp(42.0, 52.0) : 186.0;
+    final showLabels = widget.expanded && widget.containerSize.width >= 480;
+    double widthFor(bool horiz) => horiz
+        ? math.min(
+            widget.containerSize.width - margin * 2,
+            showLabels ? 304.0 : 188.0,
+          )
+        : (showLabels ? 184.0 : rs.sp(52).clamp(44.0, 56.0));
+    double heightFor(bool horiz) => horiz
+        ? (showLabels ? 62.0 : rs.sp(48).clamp(42.0, 52.0))
+        : 186.0;
+
+    final barW = widthFor(isHoriz);
+    final barH = heightFor(isHoriz);
 
     final dockedIsHoriz = widget.dockSide.isHorizontal;
-    final dockedBarW = dockedIsHoriz
-        ? math.min(widget.containerSize.width - margin * 2, 188.0)
-        : rs.sp(52).clamp(44.0, 56.0);
-    final dockedBarH = dockedIsHoriz ? rs.sp(48).clamp(42.0, 52.0) : 186.0;
+    final dockedBarW = widthFor(dockedIsHoriz);
+    final dockedBarH = heightFor(dockedIsHoriz);
 
     final dockedRect = EdgeDockResolver.sidebarRect(
       side: widget.dockSide,
@@ -96,6 +104,7 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
         icon: Icons.hub_outlined,
         label: 'Agent Overview',
         horizontalBar: isHoriz,
+        showLabel: showLabels,
         selected: widget.activeSection == StudioSection.agentStudio,
         onTap: () => widget.onSectionSelected(StudioSection.agentStudio),
       ),
@@ -104,6 +113,7 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
         icon: Icons.memory_rounded,
         label: 'Models',
         horizontalBar: isHoriz,
+        showLabel: showLabels,
         selected: widget.activeSection == StudioSection.models,
         onTap: () => widget.onSectionSelected(StudioSection.models),
       ),
@@ -112,23 +122,42 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
         icon: Icons.workspaces_outlined,
         label: 'Workspace',
         horizontalBar: isHoriz,
+        showLabel: showLabels,
         selected: widget.activeSection == StudioSection.workspace,
         onTap: () => widget.onSectionSelected(StudioSection.workspace),
       ),
     ];
 
     final handle = Tooltip(
-      message: 'Drag to dock to any edge',
+      message: showLabels
+          ? 'Click to collapse · Drag to dock to any edge'
+          : 'Click to expand · Drag to dock to any edge',
       child: MouseRegion(
         cursor: SystemMouseCursors.grab,
-        child: Container(
-          width: isHoriz ? 28 : null,
-          height: isHoriz ? 28 : rs.sp(28).clamp(24.0, 32.0),
-          alignment: Alignment.center,
-          child: Icon(
-            Icons.drag_indicator_rounded,
-            size: rs.sp(16).clamp(14.0, 18.0),
-            color: AnticColors.textMuted,
+        child: GestureDetector(
+          key: const ValueKey('sidebar-toggle-expand'),
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => _handleDownAt = DateTime.now(),
+          onTapCancel: () => _handleDownAt = null,
+          onTap: () {
+            final down = _handleDownAt;
+            _handleDownAt = null;
+            if (_dragPos != null) return;
+            if (down != null &&
+                DateTime.now().difference(down).inMilliseconds > 280) {
+              return;
+            }
+            widget.onToggleExpanded();
+          },
+          child: Container(
+            width: isHoriz ? 28 : double.infinity,
+            height: isHoriz ? 28 : rs.sp(28).clamp(24.0, 32.0),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.drag_indicator_rounded,
+              size: rs.sp(16).clamp(14.0, 18.0),
+              color: AnticColors.textMuted,
+            ),
           ),
         ),
       ),
@@ -150,10 +179,8 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
           final cy = cur.dy + barH / 2;
           final nextSide = _nearestEdge(cx, cy);
           final nextIsHoriz = nextSide.isHorizontal;
-          final nextW = nextIsHoriz
-              ? math.min(widget.containerSize.width - margin * 2, 188.0)
-              : rs.sp(52).clamp(44.0, 56.0);
-          final nextH = nextIsHoriz ? rs.sp(48).clamp(42.0, 52.0) : 186.0;
+          final nextW = widthFor(nextIsHoriz);
+          final nextH = heightFor(nextIsHoriz);
           final nextMaxLeft = math.max(
             margin,
             widget.containerSize.width - nextW - margin,
@@ -185,10 +212,8 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
           // Compute normalized 0..1 position along the target edge so the user
           // can freely position the sidebar anywhere along that edge.
           final targetIsHoriz = target.isHorizontal;
-          final targetBarW = targetIsHoriz
-              ? math.min(w - margin * 2, 188.0)
-              : rs.sp(52).clamp(44.0, 56.0);
-          final targetBarH = targetIsHoriz ? rs.sp(48).clamp(42.0, 52.0) : 186.0;
+          final targetBarW = widthFor(targetIsHoriz);
+          final targetBarH = heightFor(targetIsHoriz);
           final spanX = math.max(1.0, w - targetBarW - margin * 2);
           final spanY = math.max(1.0, h - targetBarH - margin * 2);
           final nextOffset = targetIsHoriz
@@ -242,6 +267,7 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
                   )
                 : Column(
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       handle,
                       const Divider(height: 10),
@@ -264,6 +290,7 @@ class _NavItem extends StatefulWidget {
     required this.icon,
     required this.label,
     required this.horizontalBar,
+    required this.showLabel,
     required this.selected,
     required this.onTap,
   });
@@ -271,6 +298,7 @@ class _NavItem extends StatefulWidget {
   final IconData icon;
   final String label;
   final bool horizontalBar;
+  final bool showLabel;
   final bool selected;
   final VoidCallback onTap;
 
@@ -290,8 +318,53 @@ class _NavItemState extends State<_NavItem> {
         ? AnticColors.marble
         : AnticColors.textSecondary;
 
+    final content = widget.showLabel
+        ? (widget.horizontalBar
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(widget.icon, size: 18, color: fg),
+                    const SizedBox(height: 2),
+                    Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                        color: fg,
+                      ),
+                    ),
+                  ],
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    Icon(widget.icon, size: 19, color: fg),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: active
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: fg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ))
+        : Center(
+            child: Icon(widget.icon, size: 19, color: fg),
+          );
+
     return Tooltip(
-      message: widget.label,
+      message: widget.showLabel ? '' : widget.label,
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
@@ -302,9 +375,14 @@ class _NavItemState extends State<_NavItem> {
             borderRadius: BorderRadius.circular(AnticRadii.control),
             child: AnimatedContainer(
               duration: AnticMotion.fast,
-              height: widget.horizontalBar ? 34 : 38,
+              height: widget.horizontalBar
+                  ? (widget.showLabel ? 48 : 34)
+                  : 38,
               padding: EdgeInsets.symmetric(
-                horizontal: widget.horizontalBar ? 10 : 0,
+                horizontal: widget.showLabel
+                    ? 10
+                    : (widget.horizontalBar ? 10 : 0),
+                vertical: widget.horizontalBar && widget.showLabel ? 4 : 0,
               ),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(AnticRadii.control),
@@ -317,9 +395,7 @@ class _NavItemState extends State<_NavItem> {
                   color: active ? AnticColors.goldLine : Colors.transparent,
                 ),
               ),
-              child: Center(
-                child: Icon(widget.icon, size: 19, color: fg),
-              ),
+              child: content,
             ),
           ),
         ),

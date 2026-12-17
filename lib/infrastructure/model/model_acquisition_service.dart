@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -11,8 +12,10 @@ import 'package:path_provider/path_provider.dart';
 import '../../domain/model/canonical_model.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_types.dart';
+import '../../domain/model/ollama_catalog.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
+import 'ollama_web_catalog_adapter.dart';
 
 /// Handles real model discovery, inspection, disk-space checks, resumable
 /// downloads, Ollama pulls, SHA-256 verification, and workspace-host routing.
@@ -20,9 +23,11 @@ import '../../domain/workspace/workspace.dart';
 /// Never fakes downloads, checksums, or availability. Never downloads
 /// self-hosted workspace models onto the client computer by mistake.
 class ModelAcquisitionService {
-  ModelAcquisitionService(this._dio);
+  ModelAcquisitionService(this._dio, {OllamaCatalogAdapter? ollamaCatalog})
+    : _ollamaCatalog = ollamaCatalog ?? OllamaWebCatalogAdapter(_dio);
 
   final Dio _dio;
+  final OllamaCatalogAdapter _ollamaCatalog;
   final Map<String, CancelToken> _cancelTokens = {};
 
   /// Default local storage folder for a local workspace's downloaded models.
@@ -174,12 +179,30 @@ class ModelAcquisitionService {
       final path = raw['path'] as String? ?? '';
       if (path.isEmpty) continue;
       final name = p.basename(path);
+      final lowerName = name.toLowerCase();
       final format = ModelFormat.inferFromFilename(name);
-      final isWeightOrConfig =
-          format != ModelFormat.other ||
-          name.endsWith('.json') ||
-          name.endsWith('.model');
-      if (!isWeightOrConfig) continue;
+      // Passe-partout filter: include all weights and all runtime companion
+      // files (configs, tokenizers, jinja templates, vocab, yaml, bpe, spm,
+      // etc.), excluding only non-runtime documentation/media/VCS junk.
+      const ignoredExts = {
+        '.md', '.markdown', '.rst', '.png', '.jpg', '.jpeg', '.webp', '.gif',
+        '.bmp', '.svg', '.ico', '.mp4', '.mov', '.webm', '.avi', '.pdf',
+        '.html', '.css', '.js', '.ipynb', '.wav', '.mp3', '.flac',
+      };
+      const ignoredExact = {
+        '.gitattributes', '.gitignore', 'license', 'license.txt', 'license.md',
+        'notice', 'notice.txt', '.ds_store', 'thumbs.db', 'readme', 'readme.txt',
+      };
+      final ext = p.extension(lowerName);
+      final isIgnoredJunk = ignoredExact.contains(lowerName) ||
+          ignoredExts.contains(ext) ||
+          lowerName.startsWith('license.');
+      if (isIgnoredJunk) continue;
+      final isBinaryWeight =
+          lowerName.endsWith('.bin') ||
+          lowerName.endsWith('.pt') ||
+          lowerName.endsWith('.pth') ||
+          lowerName.endsWith('.ckpt');
       final lfs = raw['lfs'] as Map<String, dynamic>?;
       final size =
           (lfs?['size'] as num?)?.toInt() ?? (raw['size'] as num?)?.toInt() ?? 0;
@@ -194,7 +217,7 @@ class ModelAcquisitionService {
           format: format,
           quantization: _inferQuantization(name),
           sha256: sha,
-          isCompanion: format == ModelFormat.other,
+          isCompanion: format == ModelFormat.other && !isBinaryWeight,
         ),
       );
     }
@@ -206,6 +229,115 @@ class ModelAcquisitionService {
       return b.sizeBytes.compareTo(a.sizeBytes);
     });
     return out;
+  }
+
+  /// Filters a Diffusers repository file list to the single cleanest runnable
+  /// weight set so ANTIC never downloads 30+ GB of duplicate `.bin`, `.ckpt`,
+  /// `onnx/`, `openvino/`, or redundant root single-file checkpoints alongside
+  /// subfolder weights.
+  static List<RemoteModelArtifact> selectEssentialDiffusersFiles(
+    List<RemoteModelArtifact> allFiles,
+  ) {
+    final hasModelIndex = allFiles.any(
+      (f) => f.path.toLowerCase() == 'model_index.json',
+    );
+    if (!hasModelIndex) return allFiles;
+
+    // Check whether Diffusers component subfolders contain weights (unet/,
+    // transformer/, vae/, text_encoder/, etc.).
+    final hasSubfolderWeights = allFiles.any((f) {
+      final norm = f.path.replaceAll('\\', '/').toLowerCase();
+      if (!norm.contains('/')) return false;
+      if (norm.startsWith('onnx/') ||
+          norm.startsWith('openvino/') ||
+          norm.startsWith('flax/') ||
+          norm.startsWith('coreml/')) {
+        return false;
+      }
+      return norm.endsWith('.safetensors') || norm.endsWith('.bin');
+    });
+
+    // Group weight files by directory to deduplicate variants (e.g. safetensors
+    // vs .bin, or fp32 vs fp16 in the same folder).
+    final dirHasSafetensors = <String, bool>{};
+    for (final f in allFiles) {
+      final norm = f.path.replaceAll('\\', '/').toLowerCase();
+      final dir = norm.contains('/')
+          ? norm.substring(0, norm.lastIndexOf('/'))
+          : '';
+      if (norm.endsWith('.safetensors')) {
+        dirHasSafetensors[dir] = true;
+      }
+    }
+
+    final selected = <RemoteModelArtifact>[];
+    for (final f in allFiles) {
+      final norm = f.path.replaceAll('\\', '/').toLowerCase();
+      // Skip non-Diffusers export folders.
+      if (norm.startsWith('onnx/') ||
+          norm.startsWith('openvino/') ||
+          norm.startsWith('flax/') ||
+          norm.startsWith('coreml/')) {
+        continue;
+      }
+
+      final isRoot = !norm.contains('/');
+      final isWeight =
+          norm.endsWith('.safetensors') ||
+          norm.endsWith('.bin') ||
+          norm.endsWith('.ckpt') ||
+          norm.endsWith('.pt') ||
+          norm.endsWith('.pth') ||
+          norm.endsWith('.onnx');
+
+      // When Diffusers subfolder weights exist, skip redundant root single-file
+      // checkpoints (e.g. sd_xl_turbo_1.0.safetensors = 6.9 GB duplicate).
+      if (isRoot && isWeight && hasSubfolderWeights) {
+        continue;
+      }
+
+      final dir = isRoot ? '' : norm.substring(0, norm.lastIndexOf('/'));
+
+      if (isWeight) {
+        // Prefer safetensors over legacy .bin/.ckpt/.pt in the same folder.
+        if (!norm.endsWith('.safetensors') &&
+            (dirHasSafetensors[dir] ?? false)) {
+          continue;
+        }
+        // If a folder has BOTH standard safetensors and fp16 safetensors
+        // (and not sharded), keep only the standard (non-variant) or fp16 set
+        // cleanly: prefer non-variant safetensors unless only fp16 exists,
+        // wait — for local consumer GPUs, fp16 is 2x smaller and standard in
+        // Diffusers, while standard non-fp16 is the default for from_pretrained
+        // without variant="fp16". Keep non-fp16 when present so
+        // from_pretrained(model_path) loads cleanly without variant flags!
+        final isVariantFile =
+            norm.contains('.fp16.') ||
+            norm.contains('_fp16.') ||
+            norm.contains('.bf16.') ||
+            norm.contains('.non_ema.') ||
+            norm.contains('.ema.');
+        final hasNonVariantInDir = allFiles.any((other) {
+          final oNorm = other.path.replaceAll('\\', '/').toLowerCase();
+          final oDir = oNorm.contains('/')
+              ? oNorm.substring(0, oNorm.lastIndexOf('/'))
+              : '';
+          if (oDir != dir || !oNorm.endsWith('.safetensors')) return false;
+          return !oNorm.contains('.fp16.') &&
+              !oNorm.contains('_fp16.') &&
+              !oNorm.contains('.bf16.') &&
+              !oNorm.contains('.non_ema.') &&
+              !oNorm.contains('.ema.');
+        });
+        if (isVariantFile && hasNonVariantInDir) {
+          continue;
+        }
+      }
+
+      selected.add(f);
+    }
+
+    return selected.isEmpty ? allFiles : selected;
   }
 
   // ── 2. GitHub Releases API (downloadable assets only, never runs scripts) ─
@@ -263,6 +395,60 @@ class ModelAcquisitionService {
   }
 
   // ── 3. Ollama API (inspect, list & pull with real streaming progress) ─────
+
+  /// Searches the official public Ollama library via the replaceable
+  /// [OllamaCatalogAdapter]. Never uses a hardcoded model list.
+  Future<OllamaCatalogSearchPage> searchOllamaCatalog(
+    String query, {
+    int page = 1,
+    CancelToken? cancelToken,
+  }) => _ollamaCatalog.searchModels(query, page: page, cancelToken: cancelToken);
+
+  /// Retrieves actual published variants/tags for an Ollama model family and
+  /// annotates which ones are already installed on the local Ollama daemon.
+  Future<({
+    List<OllamaCatalogVariant> variants,
+    bool endpointReachable,
+  })> listOllamaCatalogVariants(
+    String modelSlug, {
+    String endpointUrl = 'http://127.0.0.1:11434',
+    CancelToken? cancelToken,
+  }) async {
+    final variants = await _ollamaCatalog.listModelVariants(
+      modelSlug,
+      cancelToken: cancelToken,
+    );
+    final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
+    var reachable = false;
+    final installedNames = <String>{};
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '$base/api/tags',
+        cancelToken: cancelToken,
+        options: Options(
+          receiveTimeout: const Duration(seconds: 4),
+          sendTimeout: const Duration(seconds: 4),
+        ),
+      );
+      reachable = true;
+      final list = (res.data?['models'] as List?) ?? const [];
+      for (final m in list) {
+        if (m is Map<String, dynamic>) {
+          final n = (m['name'] as String? ?? '').trim();
+          if (n.isNotEmpty) installedNames.add(n);
+        }
+      }
+    } catch (_) {}
+
+    final merged = variants
+        .map(
+          (v) => v.copyWith(
+            alreadyInstalled: installedNames.contains(v.fullTag),
+          ),
+        )
+        .toList(growable: false);
+    return (variants: merged, endpointReachable: reachable);
+  }
 
   /// Inspects an Ollama Library model identifier (e.g. `llama3.2` or
   /// `qwen2.5-coder:7b`) by querying the Ollama OCI registry manifest for real
@@ -684,83 +870,271 @@ class ModelAcquisitionService {
         ),
       );
 
-      final headers = <String, dynamic>{
-        if (authToken != null && authToken.trim().isNotEmpty)
-          'Authorization': 'Bearer ${authToken.trim()}',
-        if (existingBytes > 0) 'Range': 'bytes=$existingBytes-',
-      };
-
-      final response = await _dio.get<ResponseBody>(
-        task.downloadUrl,
-        cancelToken: cancel,
-        options: Options(
-          headers: headers,
-          responseType: ResponseType.stream,
-          receiveTimeout: const Duration(hours: 6),
-          validateStatus: (code) => code == 200 || code == 206,
-        ),
-      );
-
-      final isResumed = response.statusCode == 206 && existingBytes > 0;
-      final contentLen =
-          int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
-      final totalBytes = isResumed
-          ? existingBytes + contentLen
-          : (contentLen > 0 ? contentLen : task.totalBytes);
-      final acceptsRanges =
-          response.headers.value('accept-ranges')?.toLowerCase() == 'bytes';
-
-      final sink = partFile.openWrite(
-        mode: isResumed ? FileMode.append : FileMode.write,
-      );
-      var received = isResumed ? existingBytes : 0;
-      final startedAt = DateTime.now();
+      // Stream with idle-stall protection:
+      // 1) For large files (>= 32 MB) where the server supports HTTP Range and
+      //    no single-stream `.part` is already in progress, open 6 parallel
+      //    HTTP Range connections (saturating bandwidth past per-stream CDN
+      //    throttling on Hugging Face / CloudFront).
+      // 2) Otherwise fall back to the single-stream resumable loop below.
+      var totalBytes = task.totalBytes;
+      var acceptsRanges = false;
+      var received = existingBytes;
       var lastEmit = DateTime.now();
+      var windowStart = DateTime.now();
+      var windowBytes = 0;
+      var smoothedSpeed = 0.0;
 
-      try {
-        final stream = response.data?.stream;
-        if (stream == null) throw Exception('Empty download stream.');
-        await for (final chunk in stream) {
-          sink.add(chunk);
-          received += chunk.length;
-          final now = DateTime.now();
-          if (now.difference(lastEmit).inMilliseconds >= 180) {
-            lastEmit = now;
-            final elapsed =
-                now.difference(startedAt).inMilliseconds / 1000.0;
-            final sessionBytes = received - (isResumed ? existingBytes : 0);
-            final speed = elapsed > 0.1 ? sessionBytes / elapsed : 0.0;
-            final eta = speed > 10 && totalBytes > received
-                ? ((totalBytes - received) / speed).round()
-                : null;
+      const parallelThresholdBytes = 32 * 1024 * 1024;
+      const parallelStreams = 4;
+      final hasExistingSegments =
+          File('${partFile.path}.seg0').existsSync();
+      final canTryParallel =
+          (existingBytes == 0 || hasExistingSegments) &&
+          (task.totalBytes == 0 || task.totalBytes >= parallelThresholdBytes);
+
+      var completedViaParallel = false;
+      if (canTryParallel && !cancel.isCancelled) {
+        final probe = await _probeRangeSupport(
+          url: task.downloadUrl,
+          authToken: authToken,
+          cancel: cancel,
+        );
+        if (probe.supportsRanges &&
+            probe.totalBytes >= parallelThresholdBytes &&
+            !cancel.isCancelled) {
+          totalBytes = probe.totalBytes;
+          acceptsRanges = true;
+          try {
+            final parallelReceived = await _downloadParallelRanges(
+              url: task.downloadUrl,
+              partFile: partFile,
+              totalBytes: totalBytes,
+              streamCount: parallelStreams,
+              authToken: authToken,
+              cancel: cancel,
+              onUpdate: onUpdate,
+            );
+            received = parallelReceived;
+            completedViaParallel = true;
+          } catch (e) {
+            // If cancelled or unauthorized (401/403), propagate immediately.
+            final isAuthErr = e is DioException &&
+                (e.response?.statusCode == 401 ||
+                    e.response?.statusCode == 403);
+            if (cancel.isCancelled || isAuthErr) rethrow;
+            // Otherwise clean up partial segments and transparently fall back
+            // to the resilient single-stream downloader.
+            for (var i = 0; i < parallelStreams; i++) {
+              final seg = File('${partFile.path}.seg$i');
+              if (seg.existsSync()) {
+                try {
+                  seg.deleteSync();
+                } catch (_) {}
+              }
+            }
             onUpdate(
               (t) => t.copyWith(
-                totalBytes: totalBytes,
-                downloadedBytes: received,
-                speedBytesPerSec: speed,
-                etaSeconds: () => eta,
-                canResume: acceptsRanges || isResumed,
-                statusDetail: 'Downloading…',
+                status: DownloadStatus.downloading,
+                speedBytesPerSec: 0,
+                statusDetail: 'Switching to single-stream download…',
               ),
             );
           }
         }
-      } finally {
-        await sink.flush();
-        await sink.close();
       }
 
-      // Optional SHA-256 verification when checksum is known.
+      if (!completedViaParallel) {
+      for (var attempt = 0; attempt < 5; attempt++) {
+        if (cancel.isCancelled) break;
+        var resumeFrom = partFile.existsSync() ? partFile.lengthSync() : 0;
+        // If .part is already 100% on disk (interrupted right before rename),
+        // skip HTTP completely and proceed straight to SHA-256 + rename.
+        if (task.totalBytes > 0 && resumeFrom == task.totalBytes) {
+          totalBytes = task.totalBytes;
+          received = resumeFrom;
+          break;
+        }
+        // If .part somehow grew larger than expected, reset it cleanly.
+        if (task.totalBytes > 0 && resumeFrom > task.totalBytes) {
+          try {
+            partFile.deleteSync();
+          } catch (_) {}
+          resumeFrom = 0;
+        }
+        final headers = <String, dynamic>{
+          if (authToken != null && authToken.trim().isNotEmpty)
+            'Authorization': 'Bearer ${authToken.trim()}',
+          if (resumeFrom > 0) 'Range': 'bytes=$resumeFrom-',
+        };
+
+        final response = await _dio.get<ResponseBody>(
+          task.downloadUrl,
+          cancelToken: cancel,
+          options: Options(
+            headers: headers,
+            responseType: ResponseType.stream,
+            receiveTimeout: const Duration(hours: 6),
+            validateStatus: (code) => code == 200 || code == 206 || code == 416,
+          ),
+        );
+
+        if (response.statusCode == 416) {
+          try {
+            await response.data?.stream.drain<void>();
+          } catch (_) {}
+          final cr = response.headers.value('content-range') ?? '';
+          final slash = cr.lastIndexOf('/');
+          final serverTotal = slash > 0
+              ? int.tryParse(cr.substring(slash + 1).trim()) ?? 0
+              : 0;
+          if (serverTotal > 0 && resumeFrom == serverTotal) {
+            totalBytes = serverTotal;
+            received = resumeFrom;
+            break;
+          }
+          // Stale or oversize .part — wipe and restart cleanly from byte 0.
+          try {
+            if (partFile.existsSync()) partFile.deleteSync();
+          } catch (_) {}
+          received = 0;
+          continue;
+        }
+
+        final isResumed = response.statusCode == 206 && resumeFrom > 0;
+        final contentLen =
+            int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
+        totalBytes = isResumed
+            ? resumeFrom + contentLen
+            : (contentLen > 0 ? contentLen : task.totalBytes);
+        acceptsRanges =
+            response.headers.value('accept-ranges')?.toLowerCase() == 'bytes';
+
+        final raf = await partFile.open(
+          mode: isResumed ? FileMode.append : FileMode.write,
+        );
+        received = isResumed ? resumeFrom : 0;
+        windowStart = DateTime.now();
+        windowBytes = 0;
+        final writeBuf = BytesBuilder(copy: false);
+        var stalled = false;
+
+        try {
+          final stream = response.data?.stream;
+          if (stream == null) throw Exception('Empty download stream.');
+          await for (final chunk in stream.timeout(
+            const Duration(seconds: 25),
+          )) {
+            if (cancel.isCancelled) break;
+            writeBuf.add(chunk);
+            received += chunk.length;
+            windowBytes += chunk.length;
+            // Write in 2 MB blocks via RandomAccessFile (no fsync stall on
+            // OneDrive/antivirus filter drivers while keeping RAM low).
+            if (writeBuf.length >= 2 * 1024 * 1024) {
+              await raf.writeFrom(writeBuf.takeBytes());
+            }
+            if (cancel.isCancelled) break;
+            final now = DateTime.now();
+            final emitMs = now.difference(lastEmit).inMilliseconds;
+            if (emitMs >= 500) {
+              lastEmit = now;
+              final winSec =
+                  now.difference(windowStart).inMilliseconds / 1000.0;
+              if (winSec >= 0.4) {
+                final instant = windowBytes / winSec;
+                smoothedSpeed = smoothedSpeed <= 0
+                    ? instant
+                    : (smoothedSpeed * 0.6 + instant * 0.4);
+                if (winSec >= 3.0) {
+                  windowStart = now;
+                  windowBytes = 0;
+                }
+              }
+              final eta = smoothedSpeed > 10 && totalBytes > received
+                  ? ((totalBytes - received) / smoothedSpeed).round()
+                  : null;
+              onUpdate(
+                (t) => t.copyWith(
+                  totalBytes: totalBytes,
+                  downloadedBytes: received,
+                  speedBytesPerSec: smoothedSpeed,
+                  etaSeconds: () => eta,
+                  canResume: acceptsRanges || isResumed,
+                  statusDetail: 'Downloading…',
+                ),
+              );
+            }
+          }
+          if (writeBuf.isNotEmpty) {
+            await raf.writeFrom(writeBuf.takeBytes());
+          }
+        } on TimeoutException {
+          if (writeBuf.isNotEmpty) {
+            await raf.writeFrom(writeBuf.takeBytes());
+          }
+          stalled = true;
+        } finally {
+          await raf.close();
+        }
+
+        if (cancel.isCancelled) break;
+        if (!stalled) break;
+        if (attempt == 4) {
+          throw Exception(
+            'Download stalled (no data received for 25s). Click Resume to continue.',
+          );
+        }
+        onUpdate(
+          (t) => t.copyWith(
+            status: DownloadStatus.downloading,
+            downloadedBytes: received,
+            speedBytesPerSec: 0,
+            statusDetail: 'Connection stalled — auto-resuming (${attempt + 1}/4)…',
+          ),
+        );
+      }
+      }
+
+      if (cancel.isCancelled) {
+        final isPaused = cancel.cancelError?.error?.toString() == 'paused';
+        if (!isPaused) {
+          for (var i = 0; i < parallelStreams; i++) {
+            final seg = File('${partFile.path}.seg$i');
+            if (seg.existsSync()) {
+              try {
+                seg.deleteSync();
+              } catch (_) {}
+            }
+          }
+        }
+        onUpdate(
+          (t) => t.copyWith(
+            status: isPaused ? DownloadStatus.paused : DownloadStatus.cancelled,
+            downloadedBytes: received,
+            speedBytesPerSec: 0,
+            etaSeconds: () => null,
+            canResume: true,
+            statusDetail: isPaused
+                ? 'Paused — click Resume to continue.'
+                : 'Cancelled.',
+          ),
+        );
+        return null;
+      }
+
+      // Optional SHA-256 verification on a background Isolate so hashing
+      // multi-GB .safetensors/.gguf files NEVER freezes the Flutter UI thread.
       var verified = false;
       if (task.expectedSha256.trim().isNotEmpty) {
         onUpdate(
           (t) => t.copyWith(
+            totalBytes: totalBytes > 0 ? totalBytes : received,
+            downloadedBytes: received,
             status: DownloadStatus.verifying,
             statusDetail: 'Verifying SHA-256 integrity…',
           ),
         );
-        final digest = await sha256.bind(partFile.openRead()).first;
-        final actual = digest.toString().toLowerCase();
+        final actual = await compute(_computeFileSha256, partFile.path);
         final expected = task.expectedSha256.trim().toLowerCase();
         if (actual != expected) {
           onUpdate(
@@ -792,10 +1166,15 @@ class ModelAcquisitionService {
       return targetPath;
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
+        final isPaused = e.error?.toString() == 'paused';
         onUpdate(
           (t) => t.copyWith(
-            status: DownloadStatus.cancelled,
-            statusDetail: 'Cancelled (partial file kept for resume)',
+            status: isPaused ? DownloadStatus.paused : DownloadStatus.cancelled,
+            speedBytesPerSec: 0,
+            etaSeconds: () => null,
+            statusDetail: isPaused
+                ? 'Paused — click Resume to continue.'
+                : 'Cancelled.',
             canResume: true,
           ),
         );
@@ -1021,9 +1400,37 @@ class ModelAcquisitionService {
     );
   }
 
-  /// Inspects a local model directory on the host without moving or deleting
-  /// any user files. Detects weight files, companion config/tokenizer files,
-  /// architecture (from config.json when present), and validation warnings.
+  static const Set<String> _knownComponentDirs = {
+    'unet',
+    'transformer',
+    'vae',
+    'text_encoder',
+    'text_encoder_2',
+    'text_encoder_3',
+    'tokenizer',
+    'tokenizer_2',
+    'tokenizer_3',
+    'scheduler',
+    'feature_extractor',
+    'image_encoder',
+    'safety_checker',
+    'controlnet',
+  };
+
+  /// Matches numbered shard patterns:
+  /// - `model-00001-of-00003.safetensors`
+  /// - `pytorch_model-00001-of-00002.bin`
+  /// - `qwen-q4_k_m-00001-of-00004.gguf`
+  static final RegExp _shardPattern = RegExp(
+    r'^(.+?)-(\d{2,6})-of-(\d{2,6})(\.[a-z0-9]+)$',
+    caseSensitive: false,
+  );
+
+  /// Recursively inspects a local model directory on the host without moving
+  /// or deleting any user files. Recognizes nested Diffusers pipelines,
+  /// Safetensors/GGUF/PyTorch/ONNX weights, multi-shard completeness,
+  /// `model_index.json`, `config.json`, `adapter_config.json`, and runs the
+  /// unified [ModelCapabilityClassifier] pipeline.
   Future<LocalImportInspection> inspectLocalDirectory(String dirPath) async {
     if (kIsWeb) {
       throw Exception('Local directory inspection is not available on web.');
@@ -1032,28 +1439,105 @@ class ModelAcquisitionService {
     if (!await dir.exists()) {
       throw Exception('Directory does not exist: $dirPath');
     }
+
     final weightFiles = <String>[];
     final companionFiles = <String>[];
+    final allRelPaths = <String>[];
+    final componentDirs = <String>{};
+    final indexExpectedFiles = <String>{};
     ModelFormat primaryFormat = ModelFormat.other;
     String quantization = '';
     int totalBytes = 0;
     String architecture = '';
+    String pipelineClassName = '';
+    String baseModelName = '';
+    bool hasModelIndex = false;
+    bool hasAdapterConfig = false;
     bool metadataVerified = false;
+    final warnings = <String>[];
 
-    await for (final entity in dir.list(recursive: false, followLinks: false)) {
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
       if (entity is! File) continue;
+      final relPath = p
+          .relative(entity.path, from: dir.path)
+          .replaceAll('\\', '/');
+      if (relPath.startsWith('.git/') ||
+          relPath.contains('/.git/') ||
+          relPath.endsWith('.part')) {
+        continue;
+      }
+
+      allRelPaths.add(relPath);
+      final segments = relPath.split('/');
+      if (segments.length > 1) {
+        final topDir = segments.first.toLowerCase();
+        if (_knownComponentDirs.contains(topDir)) {
+          componentDirs.add(segments.first);
+        }
+      }
+
       final name = p.basename(entity.path);
+      final lowerName = name.toLowerCase();
       final stat = await entity.stat();
       final fmt = ModelFormat.inferFromFilename(name);
+
       if (fmt != ModelFormat.other) {
-        weightFiles.add(name);
+        weightFiles.add(relPath);
         totalBytes += stat.size;
-        if (primaryFormat == ModelFormat.other) primaryFormat = fmt;
+        if (primaryFormat == ModelFormat.other) {
+          primaryFormat = fmt;
+        } else if (primaryFormat == ModelFormat.pytorch &&
+            (fmt == ModelFormat.safetensors || fmt == ModelFormat.gguf)) {
+          primaryFormat = fmt;
+        }
         if (quantization.isEmpty) quantization = _inferQuantization(name);
-      } else if (name.endsWith('.json') || name.endsWith('.model')) {
-        companionFiles.add(name);
+
+        // Verify GGUF binary header magic when file has content.
+        if (fmt == ModelFormat.gguf && stat.size >= 4) {
+          try {
+            final raf = await entity.open(mode: FileMode.read);
+            final header = await raf.read(4);
+            await raf.close();
+            if (header.length == 4 &&
+                String.fromCharCodes(header) == 'GGUF') {
+              metadataVerified = true;
+            }
+          } catch (_) {}
+        }
+      } else if (lowerName.endsWith('.json') ||
+          lowerName.endsWith('.model') ||
+          lowerName == 'merges.txt' ||
+          lowerName == 'vocab.txt' ||
+          lowerName == 'tokenizer.txt') {
+        companionFiles.add(relPath);
         totalBytes += stat.size;
-        if (name == 'config.json') {
+
+        if (lowerName == 'model_index.json' && segments.length == 1) {
+          hasModelIndex = true;
+          try {
+            final parsed =
+                jsonDecode(await entity.readAsString()) as Map<String, dynamic>;
+            final cls = parsed['_class_name']?.toString().trim() ?? '';
+            if (cls.isNotEmpty) {
+              pipelineClassName = cls;
+              if (architecture.isEmpty) architecture = cls;
+              metadataVerified = true;
+            }
+          } catch (_) {}
+        } else if (lowerName == 'adapter_config.json') {
+          hasAdapterConfig = true;
+          try {
+            final parsed =
+                jsonDecode(await entity.readAsString()) as Map<String, dynamic>;
+            baseModelName =
+                parsed['base_model_name_or_path']?.toString().trim() ?? '';
+            final peftType = parsed['peft_type']?.toString().trim() ?? '';
+            if (peftType.isNotEmpty && architecture.isEmpty) {
+              architecture = '$peftType Adapter';
+            }
+            metadataVerified = true;
+          } catch (_) {}
+        } else if (lowerName == 'config.json' && segments.length == 1) {
           try {
             final parsed =
                 jsonDecode(await entity.readAsString()) as Map<String, dynamic>;
@@ -1066,37 +1550,796 @@ class ModelAcquisitionService {
               metadataVerified = true;
             }
           } catch (_) {}
+        } else if (lowerName.endsWith('.index.json')) {
+          try {
+            final parsed =
+                jsonDecode(await entity.readAsString()) as Map<String, dynamic>;
+            final weightMap = parsed['weight_map'];
+            if (weightMap is Map) {
+              final dirPrefix = segments.length > 1
+                  ? '${segments.sublist(0, segments.length - 1).join('/')}/'
+                  : '';
+              for (final v in weightMap.values) {
+                final shardRel = '$dirPrefix${v.toString()}';
+                indexExpectedFiles.add(shardRel);
+              }
+            }
+          } catch (_) {}
         }
       }
     }
 
-    final warnings = <String>[];
+    if (hasModelIndex && weightFiles.isNotEmpty) {
+      primaryFormat = ModelFormat.diffusers;
+    }
+
+    // Validate shard completeness (both numbered shard filenames and *.index.json).
+    final shardGroups = <String, List<String>>{};
+    final missingShards = <String>[];
+    final presentLower = weightFiles.map((w) => w.toLowerCase()).toSet();
+
+    for (final expected in indexExpectedFiles) {
+      if (!presentLower.contains(expected.toLowerCase())) {
+        missingShards.add(expected);
+      }
+    }
+
+    final numberedSets =
+        <String, ({int total, Set<int> found, String ext, String dir})>{};
+    for (final rel in weightFiles) {
+      final base = p.basename(rel);
+      final m = _shardPattern.firstMatch(base);
+      if (m != null) {
+        final stem = m.group(1)!;
+        final idx = int.tryParse(m.group(2)!) ?? 0;
+        final total = int.tryParse(m.group(3)!) ?? 0;
+        final ext = m.group(4)!;
+        final relDir = rel.contains('/')
+            ? rel.substring(0, rel.lastIndexOf('/'))
+            : '';
+        final groupKey = relDir.isEmpty ? '$stem$ext' : '$relDir/$stem$ext';
+        shardGroups.putIfAbsent(groupKey, () => <String>[]).add(rel);
+        final entry = numberedSets.putIfAbsent(
+          groupKey,
+          () => (total: total, found: <int>{}, ext: ext, dir: relDir),
+        );
+        entry.found.add(idx);
+      }
+    }
+
+    for (final entry in numberedSets.entries) {
+      final total = entry.value.total;
+      if (total <= 1) continue;
+      final pad = total.toString().length.clamp(5, 6);
+      final stem = entry.key.substring(
+        0,
+        entry.key.length - entry.value.ext.length,
+      );
+      for (var i = 1; i <= total; i++) {
+        if (!entry.value.found.contains(i)) {
+          final miss =
+              '$stem-${i.toString().padLeft(pad, '0')}-of-${total.toString().padLeft(pad, '0')}${entry.value.ext}';
+          if (!missingShards.contains(miss)) {
+            missingShards.add(miss);
+          }
+        }
+      }
+    }
+
     if (weightFiles.isEmpty) {
       warnings.add(
-        'No recognizable model weights (GGUF, Safetensors, or ONNX) found in this folder.',
+        'No recognizable model weights (GGUF, Safetensors, PyTorch, or ONNX) found in this folder.',
       );
     }
-    if (primaryFormat == ModelFormat.safetensors) {
-      if (!companionFiles.contains('config.json')) {
+    if (missingShards.isNotEmpty) {
+      warnings.add(
+        'Incomplete sharded model: missing ${missingShards.length} shard file(s) (${missingShards.take(3).join(', ')}).',
+      );
+    }
+    if (primaryFormat == ModelFormat.safetensors &&
+        !hasModelIndex &&
+        !hasAdapterConfig) {
+      if (!companionFiles.any((f) => p.basename(f).toLowerCase() == 'config.json')) {
         warnings.add('Missing config.json companion file.');
       }
-      if (!companionFiles.any((f) => f.contains('tokenizer'))) {
+      if (!companionFiles.any((f) => f.toLowerCase().contains('tokenizer'))) {
         warnings.add('Missing tokenizer configuration file.');
       }
     }
 
+    final folderName = p.basename(dirPath);
+    final capProfile = ModelCapabilityClassifier.classify(
+      repoOrIdentifier: folderName,
+      pipelineClassName: pipelineClassName,
+      architecture: architecture,
+      filePaths: allRelPaths,
+    );
+    final artifactRole = hasAdapterConfig
+        ? ModelArtifactRole.loraAdapter
+        : capProfile.artifactRole;
+
+    if (artifactRole == ModelArtifactRole.loraAdapter) {
+      warnings.add(
+        baseModelName.isNotEmpty
+            ? 'Detected LoRA / PEFT adapter (base model: $baseModelName) — component, not a standalone model.'
+            : 'Detected LoRA / PEFT adapter — component, not a standalone model.',
+      );
+    } else if (artifactRole == ModelArtifactRole.vaeComponent ||
+        artifactRole == ModelArtifactRole.controlNet ||
+        artifactRole == ModelArtifactRole.tokenizerOnly) {
+      warnings.add(
+        'Detected ${artifactRole.label} — supporting component, not a standalone executable model.',
+      );
+    }
+
+    final isComplete = weightFiles.isNotEmpty && missingShards.isEmpty;
+
     return LocalImportInspection(
       directoryPath: dirPath,
-      name: p.basename(dirPath),
+      name: folderName,
       primaryFormat: primaryFormat,
       quantization: quantization,
       architecture: architecture,
+      pipelineClassName: pipelineClassName,
+      artifactRole: artifactRole,
+      capabilityProfile: capProfile.copyWith(artifactRole: artifactRole),
       metadataVerified: metadataVerified,
       weightFiles: weightFiles,
       companionFiles: companionFiles,
+      componentDirs: componentDirs.toList(growable: false),
+      shardGroups: shardGroups,
+      missingShards: missingShards,
+      hasModelIndex: hasModelIndex,
+      hasAdapterConfig: hasAdapterConfig,
+      baseModelName: baseModelName,
+      isComplete: isComplete,
       totalBytes: totalBytes,
       warnings: warnings,
     );
+  }
+
+  /// Groups an arbitrary multi-file selection (such as multi-shard Safetensors,
+  /// split GGUFs, index JSONs, and companion config/tokenizer files) into
+  /// coherent logical [LocalImportInspection] entries instead of registering
+  /// each shard as a separate model.
+  Future<List<LocalImportInspection>> inspectLocalFiles(
+    List<String> filePaths,
+  ) async {
+    if (filePaths.isEmpty) return const [];
+
+    final companions = <String>[];
+    final groupedWeights = <String, List<String>>{};
+    final standaloneFiles = <String>[];
+
+    for (final fp in filePaths) {
+      final name = p.basename(fp);
+      final fmt = ModelFormat.inferFromFilename(name);
+      if (fmt == ModelFormat.other) {
+        companions.add(fp);
+        continue;
+      }
+      final m = _shardPattern.firstMatch(name);
+      if (m != null) {
+        final stem = m.group(1)!;
+        final ext = m.group(4)!;
+        final dir = p.dirname(fp);
+        final key = '$dir::$stem$ext';
+        groupedWeights.putIfAbsent(key, () => <String>[]).add(fp);
+      } else {
+        standaloneFiles.add(fp);
+      }
+    }
+
+    // If user selected multiple non-shard files in one folder together with
+    // config.json / adapter_config.json, attach companions from same directory.
+    final results = <LocalImportInspection>[];
+
+    Future<LocalImportInspection> buildInspection({
+      required String name,
+      required String primaryPath,
+      required List<String> weights,
+      required List<String> relatedCompanions,
+    }) async {
+      var totalBytes = 0;
+      var primaryFormat = ModelFormat.other;
+      var quantization = '';
+      var architecture = '';
+      var baseModelName = '';
+      var hasAdapterConfig = false;
+      var metadataVerified = false;
+      final weightNames = <String>[];
+      final companionNames = <String>[];
+      final expectedFromIndex = <String>{};
+      final warnings = <String>[];
+
+      for (final wf in weights) {
+        final f = File(wf);
+        final bn = p.basename(wf);
+        weightNames.add(bn);
+        final fmt = ModelFormat.inferFromFilename(bn);
+        if (primaryFormat == ModelFormat.other) primaryFormat = fmt;
+        if (quantization.isEmpty) quantization = _inferQuantization(bn);
+        if (f.existsSync()) {
+          final sz = f.lengthSync();
+          totalBytes += sz;
+          if (fmt == ModelFormat.gguf && sz >= 4) {
+            try {
+              final raf = await f.open(mode: FileMode.read);
+              final hdr = await raf.read(4);
+              await raf.close();
+              if (hdr.length == 4 && String.fromCharCodes(hdr) == 'GGUF') {
+                metadataVerified = true;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+
+      for (final cf in relatedCompanions) {
+        final f = File(cf);
+        final bn = p.basename(cf);
+        final lower = bn.toLowerCase();
+        companionNames.add(bn);
+        if (!f.existsSync()) continue;
+        totalBytes += f.lengthSync();
+        if (lower == 'config.json') {
+          try {
+            final parsed =
+                jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+            final archs = parsed['architectures'] as List<dynamic>?;
+            if (archs != null && archs.isNotEmpty) {
+              architecture = archs.first.toString();
+              metadataVerified = true;
+            } else if (parsed['model_type'] != null) {
+              architecture = parsed['model_type'].toString();
+              metadataVerified = true;
+            }
+          } catch (_) {}
+        } else if (lower == 'adapter_config.json') {
+          hasAdapterConfig = true;
+          try {
+            final parsed =
+                jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+            baseModelName =
+                parsed['base_model_name_or_path']?.toString().trim() ?? '';
+            metadataVerified = true;
+          } catch (_) {}
+        } else if (lower.endsWith('.index.json')) {
+          try {
+            final parsed =
+                jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+            final wm = parsed['weight_map'];
+            if (wm is Map) {
+              for (final v in wm.values) {
+                expectedFromIndex.add(v.toString());
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      // Shard completeness check
+      final missingShards = <String>[];
+      final shardGroups = <String, List<String>>{};
+      final presentLower = weightNames.map((w) => w.toLowerCase()).toSet();
+      for (final exp in expectedFromIndex) {
+        if (!presentLower.contains(exp.toLowerCase())) {
+          missingShards.add(exp);
+        }
+      }
+      int? expectedShardTotal;
+      final foundIdx = <int>{};
+      String shardStem = '';
+      String shardExt = '';
+      for (final wn in weightNames) {
+        final m = _shardPattern.firstMatch(wn);
+        if (m != null) {
+          shardStem = m.group(1)!;
+          foundIdx.add(int.tryParse(m.group(2)!) ?? 0);
+          expectedShardTotal = int.tryParse(m.group(3)!);
+          shardExt = m.group(4)!;
+        }
+      }
+      if (expectedShardTotal != null && expectedShardTotal > 1) {
+        shardGroups['$shardStem$shardExt'] = weightNames;
+        final pad = expectedShardTotal.toString().length.clamp(5, 6);
+        for (var i = 1; i <= expectedShardTotal; i++) {
+          if (!foundIdx.contains(i)) {
+            final miss =
+                '$shardStem-${i.toString().padLeft(pad, '0')}-of-${expectedShardTotal.toString().padLeft(pad, '0')}$shardExt';
+            if (!missingShards.contains(miss)) missingShards.add(miss);
+          }
+        }
+      }
+
+      if (primaryFormat == ModelFormat.other) {
+        warnings.add('Unrecognized model file format.');
+      }
+      if (missingShards.isNotEmpty) {
+        warnings.add(
+          'Incomplete sharded model: missing ${missingShards.length} shard(s) (${missingShards.take(3).join(', ')}).',
+        );
+      }
+
+      final allFiles = [...weightNames, ...companionNames];
+      final capProfile = ModelCapabilityClassifier.classify(
+        repoOrIdentifier: name,
+        architecture: architecture,
+        filePaths: allFiles,
+      );
+      final role = hasAdapterConfig
+          ? ModelArtifactRole.loraAdapter
+          : capProfile.artifactRole;
+      if (role == ModelArtifactRole.loraAdapter) {
+        warnings.add(
+          baseModelName.isNotEmpty
+              ? 'Detected LoRA / PEFT adapter (base model: $baseModelName) — component, not a standalone model.'
+              : 'Detected LoRA / PEFT adapter — component, not a standalone model.',
+        );
+      }
+
+      return LocalImportInspection(
+        directoryPath: primaryPath,
+        name: name,
+        primaryFormat: primaryFormat,
+        quantization: quantization,
+        architecture: architecture,
+        artifactRole: role,
+        capabilityProfile: capProfile.copyWith(artifactRole: role),
+        metadataVerified: metadataVerified,
+        weightFiles: weightNames,
+        companionFiles: companionNames,
+        shardGroups: shardGroups,
+        missingShards: missingShards,
+        hasAdapterConfig: hasAdapterConfig,
+        baseModelName: baseModelName,
+        isComplete:
+            primaryFormat != ModelFormat.other && missingShards.isEmpty,
+        totalBytes: totalBytes,
+        warnings: warnings,
+      );
+    }
+
+    for (final entry in groupedWeights.entries) {
+      final weights = entry.value..sort();
+      final dir = p.dirname(weights.first);
+      final m = _shardPattern.firstMatch(p.basename(weights.first));
+      final stem = m != null ? m.group(1)! : p.basenameWithoutExtension(weights.first);
+      final ext = m != null ? m.group(4)! : '';
+      final dirCompanions =
+          companions.where((c) => p.dirname(c) == dir).toList(growable: false);
+      results.add(
+        await buildInspection(
+          name: '$stem$ext',
+          primaryPath: weights.length > 1 ? dir : weights.first,
+          weights: weights,
+          relatedCompanions: dirCompanions,
+        ),
+      );
+    }
+
+    for (final sf in standaloneFiles) {
+      final dir = p.dirname(sf);
+      final dirCompanions =
+          companions.where((c) => p.dirname(c) == dir).toList(growable: false);
+      results.add(
+        await buildInspection(
+          name: p.basename(sf),
+          primaryPath: sf,
+          weights: [sf],
+          relatedCompanions: dirCompanions,
+        ),
+      );
+    }
+
+    return results;
+  }
+
+  /// Validates archive entry paths listed by `tar -tvf` to block zip-slip,
+  /// path traversal (`..`), absolute paths, drive prefixes, and symlinks.
+  static ({bool safe, int estimatedBytes, String? rejectionReason})
+      validateArchiveListing(String tarVerboseOutput) {
+    var totalEstimated = 0;
+    for (final rawLine in tarVerboseOutput.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      // Reject symlinks / hardlinks (`l` mode prefix or ` -> ` target).
+      if (line.startsWith('l') || line.contains(' -> ')) {
+        return (
+          safe: false,
+          estimatedBytes: 0,
+          rejectionReason:
+              'Archive rejected for security: symbolic links are not allowed ($line).',
+        );
+      }
+      // bsdtar -tvf format: `-rw-r--r--  0 user group  12345 Dec 16 2026 path/to/file`
+      final parts = line.split(RegExp(r'\s+'));
+      if (parts.length < 8) continue;
+      final size = int.tryParse(parts[4]) ?? 0;
+      totalEstimated += size;
+      // Entry path starts after the date/time tokens (index 8 in standard bsdtar, or 7).
+      final entryPath = parts.sublist(8).join(' ').trim();
+      if (entryPath.isEmpty) continue;
+      final normalized = entryPath.replaceAll('\\', '/');
+      if (normalized.startsWith('/') ||
+          RegExp(r'^[A-Za-z]:').hasMatch(normalized) ||
+          normalized.contains('\u0000') ||
+          normalized.split('/').any((seg) => seg == '..')) {
+        return (
+          safe: false,
+          estimatedBytes: 0,
+          rejectionReason:
+              'Archive rejected for security: unsafe path traversal entry "$entryPath".',
+        );
+      }
+    }
+    return (safe: true, estimatedBytes: totalEstimated, rejectionReason: null);
+  }
+
+  /// Safely validates and extracts a `.zip`, `.tar`, `.tar.gz`, or `.tgz`
+  /// model archive into managed host model storage, then runs
+  /// [inspectLocalDirectory] on the extracted model directory.
+  Future<LocalImportInspection> extractAndInspectArchive({
+    required String archivePath,
+    required String modelsRootDirectory,
+    void Function(String stage, double progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    if (kIsWeb) {
+      throw Exception('Archive import is not available on web.');
+    }
+    final archiveFile = File(archivePath);
+    if (!await archiveFile.exists()) {
+      throw Exception('Archive does not exist: $archivePath');
+    }
+    if (!ModelFormat.isArchiveFilename(archivePath)) {
+      throw Exception(
+        'Unsupported archive format. Supported: .zip, .tar, .tar.gz, .tgz.',
+      );
+    }
+
+    onProgress?.call('Inspecting archive entries for safety…', 0.10);
+    final listRes = await Process.run('tar', ['-tvf', archivePath]);
+    if (listRes.exitCode != 0) {
+      throw Exception(
+        'Unable to read archive "${p.basename(archivePath)}": ${listRes.stderr.toString().trim()}',
+      );
+    }
+    if (cancelToken?.isCancelled == true) {
+      throw Exception('Archive import cancelled.');
+    }
+
+    final check = validateArchiveListing(listRes.stdout.toString());
+    if (!check.safe) {
+      throw Exception(check.rejectionReason ?? 'Unsafe archive rejected.');
+    }
+
+    // Check available disk space before extraction (with 64 MB headroom).
+    final rootDir = Directory(modelsRootDirectory);
+    if (!await rootDir.exists()) {
+      await rootDir.create(recursive: true);
+    }
+    final freeBytes = await checkAvailableDiskBytes(rootDir.path);
+    if (freeBytes != null &&
+        check.estimatedBytes > 0 &&
+        freeBytes < check.estimatedBytes + 64 * 1024 * 1024) {
+      throw Exception(
+        'Insufficient disk space to extract archive. Need ${_fmtBytes(check.estimatedBytes)}, available ${_fmtBytes(freeBytes)}.',
+      );
+    }
+
+    // Create a unique destination folder so unrelated existing models are never overwritten.
+    var baseName = p.basename(archivePath);
+    for (final ext in ['.tar.gz', '.tgz', '.tar', '.zip']) {
+      if (baseName.toLowerCase().endsWith(ext)) {
+        baseName = baseName.substring(0, baseName.length - ext.length);
+        break;
+      }
+    }
+    final safeFolder = _safeFileName(baseName.isEmpty ? 'imported-model' : baseName);
+    var destDir = Directory(p.join(rootDir.path, safeFolder));
+    if (await destDir.exists()) {
+      destDir = Directory(
+        p.join(
+          rootDir.path,
+          '${safeFolder}_${DateTime.now().millisecondsSinceEpoch}',
+        ),
+      );
+    }
+    await destDir.create(recursive: true);
+
+    onProgress?.call('Extracting archive into managed model storage…', 0.35);
+    final proc = await Process.start(
+      'tar',
+      ['-xf', archivePath, '-C', destDir.path],
+    );
+    if (cancelToken != null) {
+      unawaited(cancelToken.whenCancel.then((_) => proc.kill()));
+    }
+    final stderrBuf = StringBuffer();
+    proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
+    final exitCode = await proc.exitCode;
+
+    if (cancelToken?.isCancelled == true) {
+      try {
+        await destDir.delete(recursive: true);
+      } catch (_) {}
+      throw Exception('Archive extraction cancelled.');
+    }
+    if (exitCode != 0) {
+      try {
+        await destDir.delete(recursive: true);
+      } catch (_) {}
+      throw Exception(
+        'Failed to extract archive "${p.basename(archivePath)}": ${stderrBuf.toString().trim()}',
+      );
+    }
+
+    // If the archive wrapped all files inside a single top-level directory,
+    // inspect that inner model directory directly.
+    var inspectTarget = destDir.path;
+    final topEntries = await destDir.list(followLinks: false).toList();
+    if (topEntries.length == 1 && topEntries.first is Directory) {
+      inspectTarget = topEntries.first.path;
+    }
+
+    onProgress?.call('Inspecting extracted model contents…', 0.80);
+    final inspection = await inspectLocalDirectory(inspectTarget);
+    onProgress?.call('Extraction complete', 1.0);
+    return inspection;
+  }
+
+  /// Lightweight 1-byte Range probe to verify whether the CDN/origin supports
+  /// multi-connection HTTP Range requests and determine exact byte length.
+  Future<({bool supportsRanges, int totalBytes})> _probeRangeSupport({
+    required String url,
+    required String? authToken,
+    required CancelToken cancel,
+  }) async {
+    try {
+      final res = await _dio.get<ResponseBody>(
+        url,
+        cancelToken: cancel,
+        options: Options(
+          headers: {
+            if (authToken != null && authToken.trim().isNotEmpty)
+              'Authorization': 'Bearer ${authToken.trim()}',
+            'Range': 'bytes=0-0',
+          },
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(seconds: 12),
+          validateStatus: (code) => code == 206 || code == 200,
+        ),
+      );
+      // Drain the 1-byte probe stream cleanly so the socket returns to pool.
+      try {
+        await res.data?.stream.drain<void>();
+      } catch (_) {}
+      if (res.statusCode != 206) {
+        return (supportsRanges: false, totalBytes: 0);
+      }
+      final cr = res.headers.value('content-range') ?? '';
+      // Format: `bytes 0-0/6938078334`
+      final slashIdx = cr.lastIndexOf('/');
+      final total = slashIdx > 0
+          ? int.tryParse(cr.substring(slashIdx + 1).trim()) ?? 0
+          : 0;
+      return (supportsRanges: total > 0, totalBytes: total);
+    } catch (_) {
+      return (supportsRanges: false, totalBytes: 0);
+    }
+  }
+
+  /// Downloads a large file across [streamCount] concurrent HTTP `Range`
+  /// connections (one `.seg<i>` file per slice), reporting live combined
+  /// throughput/ETA, supporting per-segment pause/resume and stall retries,
+  /// then assembling the slices sequentially into [partFile].
+  Future<int> _downloadParallelRanges({
+    required String url,
+    required File partFile,
+    required int totalBytes,
+    required int streamCount,
+    required String? authToken,
+    required CancelToken cancel,
+    required void Function(ModelDownloadTask Function(ModelDownloadTask))
+        onUpdate,
+  }) async {
+    final sliceSize = (totalBytes / streamCount).ceil();
+    final segFiles = <File>[];
+    final segStarts = <int>[];
+    final segEnds = <int>[];
+    final segReceived = List<int>.filled(streamCount, 0);
+
+    for (var i = 0; i < streamCount; i++) {
+      final start = i * sliceSize;
+      if (start >= totalBytes) break;
+      final end = ((i + 1) * sliceSize - 1).clamp(start, totalBytes - 1);
+      final f = File('${partFile.path}.seg$i');
+      segFiles.add(f);
+      segStarts.add(start);
+      segEnds.add(end);
+      segReceived[i] = f.existsSync() ? f.lengthSync() : 0;
+    }
+    final activeCount = segFiles.length;
+
+    var windowStart = DateTime.now();
+    var windowBytes = 0;
+    var smoothedSpeed = 0.0;
+
+    final progressTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
+      if (cancel.isCancelled) return;
+      final totalDone = segReceived.fold<int>(0, (a, b) => a + b);
+      final now = DateTime.now();
+      final winSec = now.difference(windowStart).inMilliseconds / 1000.0;
+      if (winSec >= 0.4) {
+        final instant = windowBytes / winSec;
+        smoothedSpeed = smoothedSpeed <= 0
+            ? instant
+            : (smoothedSpeed * 0.55 + instant * 0.45);
+        if (winSec >= 3.0) {
+          windowStart = now;
+          windowBytes = 0;
+        }
+      }
+      final eta = smoothedSpeed > 10 && totalBytes > totalDone
+          ? ((totalBytes - totalDone) / smoothedSpeed).round()
+          : null;
+      onUpdate(
+        (t) => t.copyWith(
+          totalBytes: totalBytes,
+          downloadedBytes: totalDone,
+          speedBytesPerSec: smoothedSpeed,
+          etaSeconds: () => eta,
+          canResume: true,
+          statusDetail: 'Downloading ($activeCount× parallel)…',
+        ),
+      );
+    });
+
+    Future<void> downloadSegment(int idx) async {
+      // Stagger starts slightly to avoid burst 429 rate-limits on CDN edges.
+      if (idx > 0) {
+        await Future<void>.delayed(Duration(milliseconds: idx * 150));
+      }
+      final segFile = segFiles[idx];
+      final segStart = segStarts[idx];
+      final segEnd = segEnds[idx];
+      final expectedLen = segEnd - segStart + 1;
+
+      for (var attempt = 0; attempt < 5; attempt++) {
+        if (cancel.isCancelled) return;
+        final existing = segFile.existsSync() ? segFile.lengthSync() : 0;
+        if (existing >= expectedLen) {
+          segReceived[idx] = expectedLen;
+          return;
+        }
+        final reqStart = segStart + existing;
+        Response<ResponseBody> response;
+        try {
+          response = await _dio.get<ResponseBody>(
+            url,
+            cancelToken: cancel,
+            options: Options(
+              headers: {
+                if (authToken != null && authToken.trim().isNotEmpty)
+                  'Authorization': 'Bearer ${authToken.trim()}',
+                'Range': 'bytes=$reqStart-$segEnd',
+              },
+              responseType: ResponseType.stream,
+              receiveTimeout: const Duration(hours: 6),
+              validateStatus: (code) => code == 206,
+            ),
+          );
+        } on DioException catch (e) {
+          if (cancel.isCancelled || CancelToken.isCancel(e)) return;
+          final code = e.response?.statusCode;
+          if (code == 401 || code == 403 || attempt == 4) rethrow;
+          await Future<void>.delayed(Duration(milliseconds: 1200 * (attempt + 1)));
+          continue;
+        }
+
+        final raf = await segFile.open(
+          mode: existing > 0 ? FileMode.append : FileMode.write,
+        );
+        final writeBuf = BytesBuilder(copy: false);
+        var segDone = existing;
+        var transientErr = false;
+
+        try {
+          final stream = response.data?.stream;
+          if (stream == null) throw Exception('Empty segment stream.');
+          await for (final chunk in stream.timeout(
+            const Duration(seconds: 25),
+          )) {
+            if (cancel.isCancelled) break;
+            writeBuf.add(chunk);
+            segDone += chunk.length;
+            segReceived[idx] = segDone;
+            windowBytes += chunk.length;
+            if (writeBuf.length >= 1024 * 1024) {
+              await raf.writeFrom(writeBuf.takeBytes());
+            }
+          }
+          if (writeBuf.isNotEmpty) {
+            await raf.writeFrom(writeBuf.takeBytes());
+          }
+        } on TimeoutException {
+          if (writeBuf.isNotEmpty) {
+            await raf.writeFrom(writeBuf.takeBytes());
+          }
+          transientErr = true;
+        } on SocketException {
+          if (writeBuf.isNotEmpty) {
+            await raf.writeFrom(writeBuf.takeBytes());
+          }
+          transientErr = true;
+        } on HttpException {
+          if (writeBuf.isNotEmpty) {
+            await raf.writeFrom(writeBuf.takeBytes());
+          }
+          transientErr = true;
+        } finally {
+          await raf.close();
+        }
+
+        if (cancel.isCancelled) return;
+        if (!transientErr && segDone >= expectedLen) return;
+        if (attempt == 4) {
+          throw Exception(
+            'Segment ${idx + 1}/$activeCount failed after retries.',
+          );
+        }
+        await Future<void>.delayed(Duration(milliseconds: 1200 * (attempt + 1)));
+      }
+    }
+
+    try {
+      await Future.wait([
+        for (var i = 0; i < activeCount; i++) downloadSegment(i),
+      ]);
+    } finally {
+      progressTimer.cancel();
+    }
+
+    final finalReceived = segReceived.fold<int>(0, (a, b) => a + b);
+    if (cancel.isCancelled) return finalReceived;
+
+    // Assemble segments sequentially into partFile in 4 MB chunks.
+    onUpdate(
+      (t) => t.copyWith(
+        totalBytes: totalBytes,
+        downloadedBytes: totalBytes,
+        speedBytesPerSec: 0,
+        etaSeconds: () => null,
+        statusDetail: 'Assembling downloaded segments…',
+      ),
+    );
+    final outRaf = await partFile.open(mode: FileMode.write);
+    try {
+      for (final segFile in segFiles) {
+        final inRaf = await segFile.open(mode: FileMode.read);
+        try {
+          while (true) {
+            final block = await inRaf.read(4 * 1024 * 1024);
+            if (block.isEmpty) break;
+            await outRaf.writeFrom(block);
+          }
+        } finally {
+          await inRaf.close();
+        }
+        try {
+          await segFile.delete();
+        } catch (_) {}
+      }
+    } finally {
+      await outRaf.close();
+    }
+
+    return finalReceived;
+  }
+
+  void pauseDownload(String taskId) {
+    _cancelTokens[taskId]?.cancel('paused');
   }
 
   void cancelDownload(String taskId) {
@@ -1120,4 +2363,37 @@ class ModelAcquisitionService {
     }
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
+}
+
+/// Fast SHA-256 helper: uses native hardware-accelerated OS tools (`certutil`
+/// on Windows, `shasum`/`sha256sum` on macOS/Linux) which hash 8 GB in ~3s
+/// instead of 3 minutes in pure-Dart JIT, falling back to `package:crypto`.
+Future<String> _computeFileSha256(String filePath) async {
+  try {
+    if (Platform.isWindows) {
+      final res = await Process.run('certutil', ['-hashfile', filePath, 'SHA256']);
+      if (res.exitCode == 0) {
+        for (final line in res.stdout.toString().split(RegExp(r'\r?\n'))) {
+          final cleaned = line.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+          if (RegExp(r'^[a-f0-9]{64}$').hasMatch(cleaned)) {
+            return cleaned;
+          }
+        }
+      }
+    } else if (Platform.isMacOS) {
+      final res = await Process.run('shasum', ['-a', '256', filePath]);
+      if (res.exitCode == 0) {
+        final hash = res.stdout.toString().trim().split(RegExp(r'\s+')).first.toLowerCase();
+        if (RegExp(r'^[a-f0-9]{64}$').hasMatch(hash)) return hash;
+      }
+    } else if (Platform.isLinux) {
+      final res = await Process.run('sha256sum', [filePath]);
+      if (res.exitCode == 0) {
+        final hash = res.stdout.toString().trim().split(RegExp(r'\s+')).first.toLowerCase();
+        if (RegExp(r'^[a-f0-9]{64}$').hasMatch(hash)) return hash;
+      }
+    }
+  } catch (_) {}
+  final digest = await sha256.bind(File(filePath).openRead()).first;
+  return digest.toString().toLowerCase();
 }

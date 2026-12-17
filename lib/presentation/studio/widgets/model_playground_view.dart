@@ -15,11 +15,13 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../core/widgets/provider_logo.dart';
 import '../../../domain/media/media_generation.dart';
 import '../../../domain/model/model_capabilities.dart';
 import '../../../domain/model/model_entities.dart';
+import '../../../domain/model/model_specification.dart';
 import '../../../domain/model/model_types.dart';
 import '../../../domain/platform/tts_service.dart';
 import '../../../domain/playground/playground_tools.dart';
@@ -30,7 +32,9 @@ import '../../../infrastructure/model/attachment_processor.dart';
 import '../../../infrastructure/platform/clipboard_image_service.dart';
 import 'live_voice_bar.dart';
 import 'media_generation_view.dart';
+import 'model_info_panel.dart';
 import 'rich_message_renderer.dart';
+import 'shared_chat_widgets.dart';
 
 /// Full-featured Model Playground chat view (strictly isolated from Agent Studio):
 /// - Model switching mid-conversation preserving history & recording per-message modelRef
@@ -60,6 +64,7 @@ class ModelPlaygroundView extends ConsumerStatefulWidget {
 
 class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   String? _selectedModelId;
+  PlaygroundAttachment? _fullscreenImage;
   final _draftCtrl = TextEditingController();
   late final FocusNode _draftFocusNode = FocusNode(
     onKeyEvent: (node, event) {
@@ -101,30 +106,38 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   double _imgDenoise = 0.75;
   final _imgNegPromptCtrl = TextEditingController();
   final _imgSeedCtrl = TextEditingController();
+  final _chatScrollCtrl = ScrollController();
+  final Set<String> _expandedImageIds = {};
+  bool _queueExpanded = true;
 
-  static const _imgAspectSizes = <String, (int, int)>{
-    '1:1 (1024×1024)': (1024, 1024),
-    '1:1 (512×512)': (512, 512),
-    '16:9 (1024×576)': (1024, 576),
-    '9:16 (576×1024)': (576, 1024),
-    '4:3 (768×576)': (768, 576),
-  };
+  ModelCompatibilitySpec _imageSpecFor(WorkspaceModel m) =>
+      ModelCompatibilityRegistry.resolveImageSpecForModel(
+        repoOrId: m.sourceRepo.isNotEmpty ? m.sourceRepo : m.modelIdentifier,
+        architecture: m.architecture,
+      );
+
+  void _pageScrollChat(int direction) {
+    if (!_chatScrollCtrl.hasClients) return;
+    final pos = _chatScrollCtrl.position;
+    final delta = pos.viewportDimension * 0.85 * direction;
+    final target = (pos.pixels + delta).clamp(
+      pos.minScrollExtent,
+      pos.maxScrollExtent,
+    );
+    _chatScrollCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   void _syncImageDefaultsForModel(WorkspaceModel m) {
-    final spec = ModelCompatibilityRegistry.findByRepoOrId(
-      m.sourceRepo.isNotEmpty ? m.sourceRepo : m.modelIdentifier,
-    );
-    if (spec == null) {
-      _imgAspect = '1:1 (512×512)';
-      _imgSteps = 20;
-      _imgCfg = 7.0;
-      return;
-    }
-    _imgSteps = spec.defaultSteps;
-    _imgCfg = spec.defaultGuidanceScale;
-    _imgAspect = spec.defaultWidth >= 1024
-        ? '1:1 (1024×1024)'
-        : '1:1 (512×512)';
+    final spec = _imageSpecFor(m);
+    _imgSteps = spec.defaultSteps.clamp(spec.minSteps, spec.maxSteps);
+    _imgCfg = spec.defaultGuidanceScale.clamp(0.0, spec.maxGuidanceScale);
+    _imgAspect = spec.supportedResolutions.isNotEmpty
+        ? spec.supportedResolutions.first.$1
+        : (spec.defaultWidth >= 1024 ? '1:1 (1024×1024)' : '1:1 (512×512)');
   }
 
   // TTS state (decoupled from LLM generation settings)
@@ -205,6 +218,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     _sysPromptCtrl.dispose();
     _imgNegPromptCtrl.dispose();
     _imgSeedCtrl.dispose();
+    _chatScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -379,22 +393,46 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     final isImageModel = caps.supports(ModelModalityCapability.imageGeneration);
     PlaygroundImageParams? imgParams;
     if (isImageModel) {
-      final (w, h) = _imgAspectSizes[_imgAspect] ?? (1024, 1024);
-      final spec = ModelCompatibilityRegistry.findByRepoOrId(
-        model.sourceRepo.isNotEmpty ? model.sourceRepo : model.modelIdentifier,
-      );
+      final spec = _imageSpecFor(model);
+      final matchedRes = spec.supportedResolutions
+          .where((r) => r.$1 == _imgAspect)
+          .firstOrNull;
+      final w = matchedRes?.$2 ?? spec.defaultWidth;
+      final h = matchedRes?.$3 ?? spec.defaultHeight;
       imgParams = PlaygroundImageParams(
         negativePrompt: _imgNegPromptCtrl.text.trim(),
         width: w,
         height: h,
         steps: _imgSteps,
-        cfgScale: (spec?.supportsGuidanceScale ?? true) ? _imgCfg : 0.0,
+        cfgScale: spec.supportsGuidanceScale ? _imgCfg : 0.0,
         seed: int.tryParse(_imgSeedCtrl.text.trim()),
         batchSize: _imgBatchSize,
         denoiseStrength: _imgDenoise,
-        supportsNegativePrompt: spec?.supportsNegativePrompt ?? true,
+        supportsNegativePrompt: spec.supportsNegativePrompt,
       );
     }
+    // If the model is currently working in this conversation, enqueue the
+    // message (Antigravity-style) so it runs automatically next or can be
+    // reordered / steered immediately.
+    final activeConvId = widget.hub.activePlaygroundConvId;
+    if (widget.hub.isSendingPlayground && activeConvId != null) {
+      widget.controller.enqueuePlaygroundMessage(
+        conversationId: activeConvId,
+        model: model,
+        prompt: text,
+        systemPrompt: _sysPromptCtrl.text,
+        temperature: _temperature,
+        topP: _topP,
+        maxTokens: _maxTokens,
+        reasoningEffort: _reasoningEffort,
+        attachments: toSend,
+        mode: _mode,
+        workspaceRootPath: wsRoot ?? '',
+        imageParams: imgParams,
+      );
+      return;
+    }
+
     await widget.controller.sendPlaygroundPrompt(
       model: model,
       prompt: text,
@@ -429,16 +467,29 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     }
   }
 
+  List<PlaygroundAttachment> _relevantInputAttachments(WorkspaceModel? model) {
+    if (model == null) return _stagedAttachments;
+    final conn = _connectionFor(model);
+    final caps = ModelCapabilitiesResolver.resolve(model, connection: conn);
+    if (caps.supports(ModelModalityCapability.imageGeneration)) {
+      // Image-generation pipelines are stateless per turn: only staged
+      // attachments are sent as conditioning inputs for the next generation.
+      return List<PlaygroundAttachment>.from(_stagedAttachments);
+    }
+    return <PlaygroundAttachment>[
+      ..._stagedAttachments,
+      for (final m in widget.hub.activePlaygroundMessages)
+        if (m.role == 'user') ...m.attachments,
+    ];
+  }
+
   List<String> _compatibilityWarnings(WorkspaceModel? model) {
     if (model == null) return const [];
     final conn = _connectionFor(model);
-    final allAtts = <PlaygroundAttachment>[
-      ..._stagedAttachments,
-      for (final m in widget.hub.activePlaygroundMessages) ...m.attachments,
-    ];
+    final relevant = _relevantInputAttachments(model);
     return ModelCapabilitiesResolver.checkAttachmentCompatibility(
       model: model,
-      attachments: allAtts,
+      attachments: relevant,
       connection: conn,
     );
   }
@@ -451,10 +502,13 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         ? const ModelCapabilities()
         : ModelCapabilitiesResolver.resolve(model, connection: conn);
     final warnings = _compatibilityWarnings(model);
-    final allAttsForCheck = <PlaygroundAttachment>[
-      ..._stagedAttachments,
-      for (final m in widget.hub.activePlaygroundMessages) ...m.attachments,
-    ];
+    final allAttsForCheck = _relevantInputAttachments(model);
+    final imageInputRole = model == null
+        ? ModelImageInputRole.unsupported
+        : ModelCapabilitiesResolver.resolveImageInputRole(
+            model: model,
+            connection: conn,
+          );
     final compatibleAlternatives = warnings.isEmpty
         ? const <WorkspaceModel>[]
         : ModelCapabilitiesResolver.findCompatibleModels(
@@ -471,16 +525,27 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         !isImageModel &&
         (caps.supports(ModelModalityCapability.textToVideo) ||
             caps.supports(ModelModalityCapability.imageToVideo));
-    final activeImageSpec = model == null
-        ? null
-        : ModelCompatibilityRegistry.findByRepoOrId(
-            model.sourceRepo.isNotEmpty
-                ? model.sourceRepo
-                : model.modelIdentifier,
-          );
+    final activeImageSpec =
+        model != null && isImageModel ? _imageSpecFor(model) : null;
 
-    return Column(
-      children: [
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.pageUp): () =>
+            _pageScrollChat(-1),
+        const SingleActivator(LogicalKeyboardKey.pageDown): () =>
+            _pageScrollChat(1),
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_fullscreenImage != null) {
+            setState(() => _fullscreenImage = null);
+          } else if (_showSettingsPopup) {
+            setState(() => _showSettingsPopup = false);
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Column(
+          children: [
         // Single unified header bar: Back + Model Name + Raw/Agentic Switch + Permissions
         Padding(
           padding: const EdgeInsets.fromLTRB(Gap.md, Gap.sm, Gap.md, Gap.sm),
@@ -496,16 +561,44 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                 const SizedBox(width: Gap.md),
               ],
               Expanded(
-                child: Text(
-                  model?.name ?? 'Model Playground',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AnticTheme.displayFont,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: AnticColors.textPrimary,
-                  ),
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        model?.name ?? 'Model Playground',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AnticTheme.displayFont,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                    if (model != null) ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        key: const ValueKey('pg-model-info-btn'),
+                        tooltip: ModelSpecificationResolver.resolve(
+                          model,
+                          connection: conn,
+                        ).shortHoverSummary,
+                        constraints: const BoxConstraints(),
+                        padding: const EdgeInsets.all(4),
+                        icon: Icon(
+                          Icons.info_outline_rounded,
+                          size: 16,
+                          color: AnticColors.emerald,
+                        ),
+                        onPressed: () => showModelInfoPanel(
+                          context,
+                          model: model,
+                          connection: conn,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               if (isImageModel) ...[
@@ -880,20 +973,26 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                             ),
                           );
                         }
-                        return SelectionArea(
-                          child: ListView.builder(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: Gap.lg,
-                              vertical: Gap.lg,
-                            ),
-                            scrollCacheExtent: const ScrollCacheExtent.pixels(220),
-                            itemCount: msgs.length + (isStreaming ? 1 : 0),
+                        return AnticKeyboardScrollScope(
+                          controller: _chatScrollCtrl,
+                          builder: (context, scrollCtrl) => SelectionArea(
+                            child: ListView.builder(
+                              controller: scrollCtrl,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Gap.lg,
+                                vertical: Gap.lg,
+                              ),
+                              scrollCacheExtent:
+                                  const ScrollCacheExtent.pixels(220),
+                              itemCount: msgs.length + (isStreaming ? 1 : 0),
                             itemBuilder: (context, i) {
                               final Widget item;
                               if (i == msgs.length && isStreaming) {
                                 item = _buildStreamingBubble(
                                   streamingText,
                                   model?.name ?? '',
+                                  isImageModel: isImageModel,
+                                  isVideoModel: isVideoOnlyModel,
                                 );
                               } else {
                                 final m = msgs[i];
@@ -914,6 +1013,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                 ),
                               );
                             },
+                          ),
                           ),
                         );
                       },
@@ -979,7 +1079,43 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                   Gap.md,
                                   Gap.md,
                                 ),
-                                child: Container(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (widget.hub.activeQueuedMessages.isNotEmpty &&
+                                        widget.hub.activePlaygroundConvId !=
+                                            null) ...[
+                                      _QueuedMessagesPanel(
+                                        items: widget.hub.activeQueuedMessages,
+                                        expanded: _queueExpanded,
+                                        onToggleExpanded: () => setState(
+                                          () => _queueExpanded = !_queueExpanded,
+                                        ),
+                                        onReorder: (oldIdx, newIdx) => widget
+                                            .controller
+                                            .reorderQueuedPlaygroundMessage(
+                                              widget.hub.activePlaygroundConvId!,
+                                              oldIdx,
+                                              newIdx,
+                                            ),
+                                        onSteer: (msgId) => widget.controller
+                                            .steerQueuedPlaygroundMessage(
+                                              widget.hub.activePlaygroundConvId!,
+                                              msgId,
+                                            ),
+                                        onEdit: (item) =>
+                                            _editQueuedMessageDialog(item),
+                                        onDelete: (msgId) => widget.controller
+                                            .removeQueuedPlaygroundMessage(
+                                              widget.hub.activePlaygroundConvId!,
+                                              msgId,
+                                            ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                    ],
+                                    Container(
                           padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
                           decoration: BoxDecoration(
                             color: AnticColors.surfaceRaised,
@@ -1011,6 +1147,29 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       for (final att in _stagedAttachments)
                                         _AttachmentChip(
                                           attachment: att,
+                                          roleBadgeLabel:
+                                              att.kind ==
+                                                      PlaygroundAttachmentKind
+                                                          .image
+                                                  ? switch (imageInputRole) {
+                                                      ModelImageInputRole
+                                                          .imageToImage =>
+                                                        'Image-to-Image Input',
+                                                      ModelImageInputRole
+                                                          .imageUnderstanding =>
+                                                        'Image Understanding',
+                                                      ModelImageInputRole
+                                                          .unsupported =>
+                                                        'Unsupported by ${model?.name ?? 'model'}',
+                                                    }
+                                                  : null,
+                                          isRoleUnsupported:
+                                              att.kind ==
+                                                  PlaygroundAttachmentKind
+                                                      .image &&
+                                              imageInputRole ==
+                                                  ModelImageInputRole
+                                                      .unsupported,
                                           onRemove: () => setState(
                                             () => _stagedAttachments.removeWhere(
                                               (a) => a.id == att.id,
@@ -1049,21 +1208,33 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                               const SizedBox(height: 4),
                               Row(
                                 children: [
-                                  IconButton(
-                                    key: const ValueKey('playground-attach'),
-                                    tooltip: 'Attach files (images, docs, audio)',
-                                    constraints: const BoxConstraints(),
-                                    padding: const EdgeInsets.all(6),
-                                    icon: Icon(
-                                      Icons.add_rounded,
-                                      size: 19,
-                                      color: AnticColors.textSecondary,
+                                  if (model != null &&
+                                      !isVideoOnlyModel &&
+                                      (!isImageModel ||
+                                          imageInputRole ==
+                                              ModelImageInputRole.imageToImage))
+                                    IconButton(
+                                      key: const ValueKey('playground-attach'),
+                                      tooltip: isImageModel
+                                          ? 'Attach reference image for image-to-image'
+                                          : caps.supportsVision
+                                              ? (caps.supportsAudio
+                                                  ? 'Attach images, documents, or audio'
+                                                  : 'Attach images or documents')
+                                              : (caps.supportsAudio
+                                                  ? 'Attach documents or audio'
+                                                  : 'Attach text documents'),
+                                      constraints: const BoxConstraints(),
+                                      padding: const EdgeInsets.all(6),
+                                      icon: Icon(
+                                        Icons.add_rounded,
+                                        size: 19,
+                                        color: AnticColors.textSecondary,
+                                      ),
+                                      onPressed: widget.hub.isSendingPlayground
+                                          ? null
+                                          : _pickAttachments,
                                     ),
-                                    onPressed: model == null ||
-                                            widget.hub.isSendingPlayground
-                                        ? null
-                                        : _pickAttachments,
-                                  ),
                                   const SizedBox(width: 4),
                                   if (model != null)
                                     Tooltip(
@@ -1195,7 +1366,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                         : spCtrl.startRecording,
                                   ),
                                   const SizedBox(width: 6),
-                                  if (widget.hub.isSendingPlayground)
+                                  if (widget.hub.isSendingPlayground) ...[
                                     InkWell(
                                       key: const ValueKey('playground-stop'),
                                       onTap: widget
@@ -1221,8 +1392,33 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                           color: AnticColors.textPrimary,
                                         ),
                                       ),
-                                    )
-                                  else
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: 'Queue message (Enter)',
+                                      child: InkWell(
+                                        key: const ValueKey('playground-queue'),
+                                        onTap: model == null ? null : _send,
+                                        borderRadius: BorderRadius.circular(
+                                          AnticRadii.pill,
+                                        ),
+                                        child: Container(
+                                          width: 32,
+                                          height: 32,
+                                          decoration: BoxDecoration(
+                                            color: AnticColors.emerald,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: Icon(
+                                            Icons.arrow_forward_rounded,
+                                            size: 17,
+                                            color: AnticColors.onPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ] else
                                     InkWell(
                                       key: const ValueKey('playground-send'),
                                       onTap: model == null ? null : _send,
@@ -1253,6 +1449,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                             ],
                           ),
                         ),
+                                  ],
+                                ),
                       ),
                             ),
                           );
@@ -1300,8 +1498,22 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                               capabilities: caps,
                               isImageModel: isImageModel,
                               imageSpec: activeImageSpec,
-                              imgAspect: _imgAspect,
-                              imgAspectOptions: _imgAspectSizes.keys.toList(),
+                              imgAspect:
+                                  activeImageSpec != null &&
+                                      activeImageSpec.supportedResolutions.any(
+                                        (r) => r.$1 == _imgAspect,
+                                      )
+                                  ? _imgAspect
+                                  : (activeImageSpec
+                                            ?.supportedResolutions
+                                            .firstOrNull
+                                            ?.$1 ??
+                                        _imgAspect),
+                              imgAspectOptions:
+                                  activeImageSpec?.supportedResolutions
+                                      .map((r) => r.$1)
+                                      .toList(growable: false) ??
+                                  const ['1:1 (512×512)', '1:1 (1024×1024)'],
                               imgSteps: _imgSteps,
                               imgCfg: _imgCfg,
                               imgBatchSize: _imgBatchSize,
@@ -1354,13 +1566,19 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                     },
                   ),
                 ),
+              if (_fullscreenImage != null)
+                Positioned.fill(
+                  child: _buildInChatFullscreenViewer(_fullscreenImage!),
+                ),
             ],
           ),
         ),
       ],
     ),
-        ),
-      ],
+          ),
+        ],
+      ),
+      ),
     );
   }
 
@@ -1636,86 +1854,140 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   for (final att in m.attachments.where(
                     (a) => a.kind == PlaygroundAttachmentKind.image,
                   ))
-                    Container(
-                      key: ValueKey('generated-img-${att.id}'),
-                      constraints: const BoxConstraints(maxWidth: 360),
-                      decoration: BoxDecoration(
-                        color: AnticColors.surfaceInput,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AnticColors.hairline),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          ClipRRect(
-                            borderRadius: const BorderRadius.vertical(
-                              top: Radius.circular(9),
-                            ),
-                            child: !kIsWeb && File(att.path).existsSync()
-                                ? ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxHeight: 340,
-                                    ),
-                                    child: Image.file(
-                                      File(att.path),
-                                      fit: BoxFit.contain,
-                                    ),
-                                  )
-                                : Container(
-                                    height: 160,
-                                    alignment: Alignment.center,
-                                    child: Icon(
-                                      Icons.image_outlined,
-                                      size: 36,
-                                      color: AnticColors.emerald,
-                                    ),
-                                  ),
+                    Builder(
+                      builder: (context) {
+                        final expanded = _expandedImageIds.contains(att.id);
+                        final hasFile = !kIsWeb && File(att.path).existsSync();
+                        return AnimatedContainer(
+                          key: ValueKey('generated-img-${att.id}'),
+                          duration: AnticMotion.fast,
+                          curve: AnticMotion.curve,
+                          constraints: BoxConstraints(
+                            maxWidth: expanded ? 680 : 360,
                           ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 5,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    att.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      color: AnticColors.textMuted,
+                          decoration: BoxDecoration(
+                            color: AnticColors.surfaceInput,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AnticColors.hairline),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              GestureDetector(
+                                onTap: hasFile
+                                    ? () => _showImageLightbox(att)
+                                    : null,
+                                child: MouseRegion(
+                                  cursor: hasFile
+                                      ? SystemMouseCursors.click
+                                      : SystemMouseCursors.basic,
+                                  child: ClipRRect(
+                                    borderRadius: const BorderRadius.vertical(
+                                      top: Radius.circular(9),
                                     ),
+                                    child: hasFile
+                                        ? ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxHeight: expanded ? 640 : 340,
+                                            ),
+                                            child: Image.file(
+                                              File(att.path),
+                                              fit: BoxFit.contain,
+                                            ),
+                                          )
+                                        : Container(
+                                            height: 160,
+                                            alignment: Alignment.center,
+                                            child: Icon(
+                                              Icons.image_outlined,
+                                              size: 36,
+                                              color: AnticColors.emerald,
+                                            ),
+                                          ),
                                   ),
                                 ),
-                                IconButton(
-                                  tooltip: 'Save image as…',
-                                  constraints: const BoxConstraints(),
-                                  padding: const EdgeInsets.all(4),
-                                  icon: Icon(
-                                    Icons.download_rounded,
-                                    size: 15,
-                                    color: AnticColors.emerald,
-                                  ),
-                                  onPressed: () async {
-                                    if (kIsWeb ||
-                                        !File(att.path).existsSync()) {
-                                      return;
-                                    }
-                                    final loc = await getSaveLocation(
-                                      suggestedName: att.name,
-                                    );
-                                    if (loc != null && loc.path.isNotEmpty) {
-                                      await File(att.path).copy(loc.path);
-                                    }
-                                  },
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 5,
                                 ),
-                              ],
-                            ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        att.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: AnticColors.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                    if (hasFile) ...[
+                                      IconButton(
+                                        key: ValueKey('img-expand-${att.id}'),
+                                        tooltip: expanded
+                                            ? 'Collapse image'
+                                            : 'Expand image',
+                                        constraints: const BoxConstraints(),
+                                        padding: const EdgeInsets.all(4),
+                                        icon: Icon(
+                                          expanded
+                                              ? Icons.close_fullscreen_rounded
+                                              : Icons.open_in_full_rounded,
+                                          size: 14,
+                                          color: AnticColors.textSecondary,
+                                        ),
+                                        onPressed: () => setState(() {
+                                          if (expanded) {
+                                            _expandedImageIds.remove(att.id);
+                                          } else {
+                                            _expandedImageIds.add(att.id);
+                                          }
+                                        }),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'View full screen',
+                                        constraints: const BoxConstraints(),
+                                        padding: const EdgeInsets.all(4),
+                                        icon: Icon(
+                                          Icons.fullscreen_rounded,
+                                          size: 16,
+                                          color: AnticColors.textSecondary,
+                                        ),
+                                        onPressed: () =>
+                                            _showImageLightbox(att),
+                                      ),
+                                    ],
+                                    IconButton(
+                                      tooltip: 'Save image as…',
+                                      constraints: const BoxConstraints(),
+                                      padding: const EdgeInsets.all(4),
+                                      icon: Icon(
+                                        Icons.download_rounded,
+                                        size: 15,
+                                        color: AnticColors.emerald,
+                                      ),
+                                      onPressed: () async {
+                                        if (!hasFile) return;
+                                        final loc = await getSaveLocation(
+                                          suggestedName: att.name,
+                                        );
+                                        if (loc != null &&
+                                            loc.path.isNotEmpty) {
+                                          await File(att.path).copy(loc.path);
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                 ],
               ),
@@ -1726,9 +1998,169 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     );
   }
 
-  Widget _buildStreamingBubble(String text, String modelName) {
+  Future<void> _editQueuedMessageDialog(QueuedPlaygroundMessage item) async {
+    final ctrl = TextEditingController(text: item.prompt);
+    final result = await showDialog<String>(
+      context: context,
+      barrierColor: AnticColors.barrier,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnticColors.obsidian,
+        title: const Text(
+          'Edit Queued Message',
+          style: TextStyle(fontSize: 15),
+        ),
+        content: SizedBox(
+          width: 440,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 6,
+            decoration: const InputDecoration(
+              labelText: 'Message',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          AnticButton(
+            label: 'Save',
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result != null) {
+      widget.controller.editQueuedPlaygroundMessage(
+        item.conversationId,
+        item.id,
+        result,
+      );
+    }
+  }
+
+  void _showImageLightbox(PlaygroundAttachment att) {
+    setState(() => _fullscreenImage = att);
+  }
+
+  Widget _buildInChatFullscreenViewer(PlaygroundAttachment att) {
+    return Container(
+      key: const ValueKey('in-chat-fullscreen-image'),
+      color: AnticColors.obsidian.withValues(alpha: 0.96),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 6.0,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 56, 20, 20),
+                  child: Image.file(
+                    File(att.path),
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    AnticColors.obsidian.withValues(alpha: 0.92),
+                    AnticColors.obsidian.withValues(alpha: 0.0),
+                  ],
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.image_outlined,
+                    size: 16,
+                    color: AnticColors.emerald,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      att.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AnticColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Save image as…',
+                    icon: Icon(
+                      Icons.download_rounded,
+                      size: 19,
+                      color: AnticColors.emerald,
+                    ),
+                    onPressed: () async {
+                      if (kIsWeb || !File(att.path).existsSync()) return;
+                      final loc = await getSaveLocation(
+                        suggestedName: att.name,
+                      );
+                      if (loc != null && loc.path.isNotEmpty) {
+                        await File(att.path).copy(loc.path);
+                      }
+                    },
+                  ),
+                  IconButton(
+                    key: const ValueKey('in-chat-fullscreen-close'),
+                    tooltip: 'Exit full screen (Esc)',
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 20,
+                      color: AnticColors.textPrimary,
+                    ),
+                    onPressed: () => setState(() => _fullscreenImage = null),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStreamingBubble(
+    String text,
+    String modelName, {
+    bool isImageModel = false,
+    bool isVideoModel = false,
+  }) {
     final liveTools = widget.hub.liveToolTimeline;
     final liveReasoning = widget.hub.streamingPlaygroundReasoning;
+    final isMediaGen = isImageModel || isVideoModel;
+    final aspectSpec = _imgAspect.contains('16:9')
+        ? 16 / 9
+        : _imgAspect.contains('9:16')
+        ? 9 / 16
+        : _imgAspect.contains('3:2')
+        ? 3 / 2
+        : _imgAspect.contains('2:3')
+        ? 2 / 3
+        : _imgAspect.contains('4:3')
+        ? 4 / 3
+        : 1.0;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Container(
@@ -1760,38 +2192,54 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ],
                 ),
               ),
-            if (liveReasoning.isNotEmpty || (text.isEmpty && liveTools.isEmpty))
-              AnticThinkingAccordion(
-                thinkingText: liveReasoning,
-                isStreaming: true,
-              ),
-            if (liveTools.isNotEmpty) ...[
-              _ToolActivityTimeline(records: liveTools, initiallyExpanded: true),
-              const SizedBox(height: 6),
-            ],
-            if (text.isEmpty && liveTools.isNotEmpty)
-              Row(
-                children: [
-                  SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AnticColors.emerald,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Executing tools…',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: AnticColors.textMuted,
-                    ),
-                  ),
-                ],
+            if (isMediaGen)
+              _MediaGenerationPlaceholderCard(
+                statusText: text.isNotEmpty
+                    ? text
+                    : (isVideoModel
+                          ? 'Generating video…'
+                          : 'Generating image…'),
+                isVideo: isVideoModel,
+                aspectRatio: aspectSpec,
               )
-            else if (text.isNotEmpty)
-              RichMessageRenderer(content: text),
+            else ...[
+              if (liveReasoning.isNotEmpty ||
+                  (text.isEmpty && liveTools.isEmpty))
+                AnticThinkingAccordion(
+                  thinkingText: liveReasoning,
+                  isStreaming: true,
+                ),
+              if (liveTools.isNotEmpty) ...[
+                _ToolActivityTimeline(
+                  records: liveTools,
+                  initiallyExpanded: true,
+                ),
+                const SizedBox(height: 6),
+              ],
+              if (text.isEmpty && liveTools.isNotEmpty)
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AnticColors.emerald,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Executing tools…',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                  ],
+                )
+              else if (text.isNotEmpty)
+                RichMessageRenderer(content: text),
+            ],
           ],
         ),
       ),
@@ -2136,10 +2584,17 @@ class _ToolActivityTimeline extends StatelessWidget {
 }
 
 class _AttachmentChip extends StatelessWidget {
-  const _AttachmentChip({required this.attachment, this.onRemove});
+  const _AttachmentChip({
+    required this.attachment,
+    this.onRemove,
+    this.roleBadgeLabel,
+    this.isRoleUnsupported = false,
+  });
 
   final PlaygroundAttachment attachment;
   final VoidCallback? onRemove;
+  final String? roleBadgeLabel;
+  final bool isRoleUnsupported;
 
   @override
   Widget build(BuildContext context) {
@@ -2155,7 +2610,11 @@ class _AttachmentChip extends StatelessWidget {
       decoration: BoxDecoration(
         color: AnticColors.surfaceRaised,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AnticColors.hairline),
+        border: Border.all(
+          color: isRoleUnsupported
+              ? AnticColors.warning.withValues(alpha: 0.7)
+              : AnticColors.hairline,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -2194,8 +2653,19 @@ class _AttachmentChip extends StatelessWidget {
                   style: const TextStyle(fontSize: 11),
                 ),
                 Text(
-                  attachment.formattedSize,
-                  style: TextStyle(fontSize: 9.5, color: AnticColors.textMuted),
+                  roleBadgeLabel != null
+                      ? '${attachment.formattedSize} · $roleBadgeLabel'
+                      : attachment.formattedSize,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    color: isRoleUnsupported
+                        ? AnticColors.warning
+                        : roleBadgeLabel != null
+                            ? AnticColors.emerald
+                            : AnticColors.textMuted,
+                  ),
                 ),
               ],
             ),
@@ -2292,7 +2762,6 @@ class _BottomRightModelSettingsPopupState
     extends State<_BottomRightModelSettingsPopup> {
   WorkspaceModel? _flyoutModel;
   ModelCapabilities? _flyoutCaps;
-  double _flyoutTopOffset = 28;
 
   @override
   Widget build(BuildContext context) {
@@ -2377,10 +2846,6 @@ class _BottomRightModelSettingsPopupState
                           setState(() {
                             _flyoutModel = m;
                             _flyoutCaps = mCaps;
-                            _flyoutTopOffset = (26.0 + i * 32.0).clamp(
-                              12.0,
-                              150.0,
-                            );
                           });
                         } else if (_flyoutModel != null) {
                           setState(() {
@@ -2397,10 +2862,6 @@ class _BottomRightModelSettingsPopupState
                             setState(() {
                               _flyoutModel = m;
                               _flyoutCaps = mCaps;
-                              _flyoutTopOffset = (26.0 + i * 32.0).clamp(
-                                12.0,
-                                150.0,
-                              );
                             });
                           }
                         },
@@ -2455,6 +2916,29 @@ class _BottomRightModelSettingsPopupState
                                     ),
                                   ),
                                 ),
+                              Tooltip(
+                                message: ModelSpecificationResolver.resolve(
+                                  m,
+                                  connection: conn,
+                                ).shortHoverSummary,
+                                child: InkWell(
+                                  key: ValueKey('dropdown-model-info-${m.id}'),
+                                  borderRadius: BorderRadius.circular(4),
+                                  onTap: () => showModelInfoPanel(
+                                    context,
+                                    model: m,
+                                    connection: conn,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(3),
+                                    child: Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 14,
+                                      color: AnticColors.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ),
                               if (selected && !isHovered)
                                 Icon(
                                   Icons.check_rounded,
@@ -2523,7 +3007,21 @@ class _BottomRightModelSettingsPopupState
                       Row(
                         children: [
                           const Text('Steps', style: TextStyle(fontSize: 11.5)),
-                          const Spacer(),
+                          if (widget.imageSpec != null) ...[
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '(default ${widget.imageSpec!.defaultSteps} · ${widget.imageSpec!.minSteps}–${widget.imageSpec!.maxSteps})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: AnticColors.textMuted,
+                                ),
+                              ),
+                            ),
+                          ] else
+                            const Spacer(),
                           Text(
                             '${widget.imgSteps}',
                             style: TextStyle(
@@ -2534,10 +3032,17 @@ class _BottomRightModelSettingsPopupState
                         ],
                       ),
                       Slider(
-                        value: widget.imgSteps.toDouble().clamp(1, 60),
-                        min: 1,
-                        max: 60,
-                        divisions: 59,
+                        value: widget.imgSteps
+                            .toDouble()
+                            .clamp(
+                              (widget.imageSpec?.minSteps ?? 1).toDouble(),
+                              (widget.imageSpec?.maxSteps ?? 50).toDouble(),
+                            ),
+                        min: (widget.imageSpec?.minSteps ?? 1).toDouble(),
+                        max: (widget.imageSpec?.maxSteps ?? 50).toDouble(),
+                        divisions: ((widget.imageSpec?.maxSteps ?? 50) -
+                                (widget.imageSpec?.minSteps ?? 1))
+                            .clamp(1, 100),
                         onChanged: (v) =>
                             widget.onImgStepsChanged?.call(v.round()),
                       ),
@@ -2548,7 +3053,21 @@ class _BottomRightModelSettingsPopupState
                               'Guidance Scale',
                               style: TextStyle(fontSize: 11.5),
                             ),
-                            const Spacer(),
+                            if (widget.imageSpec != null) ...[
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '(default ${widget.imageSpec!.defaultGuidanceScale.toStringAsFixed(1)})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: AnticColors.textMuted,
+                                  ),
+                                ),
+                              ),
+                            ] else
+                              const Spacer(),
                             Text(
                               widget.imgCfg.toStringAsFixed(1),
                               style: TextStyle(
@@ -2559,10 +3078,16 @@ class _BottomRightModelSettingsPopupState
                           ],
                         ),
                         Slider(
-                          value: widget.imgCfg.clamp(0.0, 15.0),
+                          value: widget.imgCfg.clamp(
+                            0.0,
+                            widget.imageSpec?.maxGuidanceScale ?? 15.0,
+                          ),
                           min: 0.0,
-                          max: 15.0,
-                          divisions: 30,
+                          max: widget.imageSpec?.maxGuidanceScale ?? 15.0,
+                          divisions:
+                              ((widget.imageSpec?.maxGuidanceScale ?? 15.0) * 2)
+                                  .round()
+                                  .clamp(2, 60),
                           onChanged: (v) => widget.onImgCfgChanged?.call(v),
                         ),
                       ],
@@ -2623,7 +3148,8 @@ class _BottomRightModelSettingsPopupState
                         onChanged: (v) =>
                             widget.onImgBatchChanged?.call(v.round()),
                       ),
-                      if (widget.hasStagedReferenceImage) ...[
+                      if (widget.hasStagedReferenceImage &&
+                          (widget.imageSpec?.supportsImageToImage ?? false)) ...[
                         Row(
                           children: [
                             const Text(
@@ -2700,15 +3226,14 @@ class _BottomRightModelSettingsPopupState
 
     return Row(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         mainCard,
         if (flyoutModel != null &&
             flyoutCaps != null &&
-            flyoutCaps.supportsReasoning) ...[
-          const SizedBox(width: 6),
+            flyoutCaps.supportsReasoning)
           Padding(
-            padding: EdgeInsets.only(top: _flyoutTopOffset),
+            padding: const EdgeInsets.only(left: 6),
             child: Material(
               color: AnticColors.obsidian,
               elevation: 14,
@@ -2772,10 +3297,15 @@ class _BottomRightModelSettingsPopupState
                               currentEffort.toLowerCase() ==
                               level.toLowerCase();
                           return InkWell(
-                            key: ValueKey('effort-option-${level.toLowerCase()}'),
+                            key: ValueKey(
+                              'effort-option-${level.toLowerCase()}',
+                            ),
                             borderRadius: BorderRadius.circular(8),
                             onTap: () {
-                              widget.onSelectModelAndEffort(flyoutModel, level);
+                              widget.onSelectModelAndEffort(
+                                flyoutModel,
+                                level,
+                              );
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(
@@ -2821,8 +3351,228 @@ class _BottomRightModelSettingsPopupState
               ),
             ),
           ),
-        ],
       ],
+    );
+  }
+}
+
+/// Animated shimmering aurora-gradient placeholder canvas displayed in chat
+/// while an image or video is being generated.
+class _MediaGenerationPlaceholderCard extends StatefulWidget {
+  const _MediaGenerationPlaceholderCard({
+    required this.statusText,
+    required this.isVideo,
+    required this.aspectRatio,
+  });
+
+  final String statusText;
+  final bool isVideo;
+  final double aspectRatio;
+
+  @override
+  State<_MediaGenerationPlaceholderCard> createState() =>
+      _MediaGenerationPlaceholderCardState();
+}
+
+class _MediaGenerationPlaceholderCardState
+    extends State<_MediaGenerationPlaceholderCard>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 6500),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  double? _extractProgress(String text) {
+    final m = RegExp(r'\((\d{1,3})%\)').firstMatch(text);
+    if (m == null) return null;
+    final pct = int.tryParse(m.group(1) ?? '');
+    if (pct == null) return null;
+    return (pct / 100.0).clamp(0.0, 1.0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final ratio = widget.aspectRatio.clamp(0.55, 1.85);
+    final width = ratio >= 1.0 ? 340.0 : (340.0 * ratio).clamp(210.0, 340.0);
+    final height = (width / ratio).clamp(190.0, 360.0);
+    final progress = _extractProgress(widget.statusText);
+    final cleanLabel = widget.statusText
+        .replaceAll(RegExp(r'\s*\(\d{1,3}%\)'), '')
+        .trim();
+
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, _) {
+        // Strictly two-color Google Flow–style ambient mist: dark obsidian
+        // canvas + two soft circular emerald light lobes drifting seamlessly
+        // on continuous periodic orbits (identical at t=0 and t=1).
+        final theta = _ctrl.value * 2 * pi;
+        final orb1 = Alignment(
+          cos(theta) * 0.65,
+          0.15 + sin(theta) * 0.55,
+        );
+        final orb2 = Alignment(
+          cos(theta + pi) * 0.60,
+          -0.10 + sin(theta + pi) * 0.50,
+        );
+
+        return Container(
+          key: const ValueKey('media-generation-loading-canvas'),
+          width: width,
+          height: height,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            color: AnticColors.obsidian,
+            border: Border.all(
+              color: AnticColors.hairline.withValues(alpha: 0.7),
+            ),
+          ),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: orb1,
+                      radius: 0.95,
+                      colors: [
+                        AnticColors.emerald.withValues(alpha: 0.36),
+                        AnticColors.emerald.withValues(alpha: 0.12),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.50, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: orb2,
+                      radius: 0.85,
+                      colors: [
+                        AnticColors.emerald.withValues(alpha: 0.24),
+                        AnticColors.emerald.withValues(alpha: 0.06),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.55, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+              // Subtle top-left media icon (Google Flow layout)
+              Positioned(
+                top: 12,
+                left: 12,
+                child: Icon(
+                  widget.isVideo
+                      ? Icons.movie_creation_outlined
+                      : Icons.image_outlined,
+                  size: 16,
+                  color: AnticColors.textPrimary.withValues(alpha: 0.75),
+                ),
+              ),
+              // Clean bottom-left percentage & stage (Google Flow layout)
+              Positioned(
+                left: 14,
+                right: 14,
+                bottom: 12,
+                child: Row(
+                  children: [
+                    Text(
+                      progress != null
+                          ? '${(progress * 100).round()}%'
+                          : (cleanLabel.isEmpty ? 'Queued' : cleanLabel),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: AnticColors.textPrimary,
+                      ),
+                    ),
+                    if (progress != null && cleanLabel.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          cleanLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: AnticColors.textSecondary.withValues(
+                              alpha: 0.85,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Thin adapter delegating to the DRY [AnticQueuedMessagesPanel] shared with
+/// Agent Chat.
+class _QueuedMessagesPanel extends StatelessWidget {
+  const _QueuedMessagesPanel({
+    required this.items,
+    required this.expanded,
+    required this.onToggleExpanded,
+    required this.onReorder,
+    required this.onSteer,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final List<QueuedPlaygroundMessage> items;
+  final bool expanded;
+  final VoidCallback onToggleExpanded;
+  final void Function(int oldIndex, int newIndex) onReorder;
+  final ValueChanged<String> onSteer;
+  final ValueChanged<QueuedPlaygroundMessage> onEdit;
+  final ValueChanged<String> onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnticQueuedMessagesPanel(
+      items: [
+        for (final item in items)
+          AnticQueuedChatItem(
+            id: item.id,
+            prompt: item.prompt,
+            attachmentCount: item.attachments.length,
+          ),
+      ],
+      expanded: expanded,
+      subtitle: 'Sends after model finishes working · Drag to reorder',
+      onToggleExpanded: onToggleExpanded,
+      onReorder: onReorder,
+      onSteer: onSteer,
+      onEdit: (q) {
+        final match = items.where((i) => i.id == q.id).firstOrNull;
+        if (match != null) onEdit(match);
+      },
+      onDelete: onDelete,
     );
   }
 }

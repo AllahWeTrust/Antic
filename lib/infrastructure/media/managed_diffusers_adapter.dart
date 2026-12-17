@@ -53,7 +53,9 @@ class ManagedDiffusersMediaAdapter {
       ),
     );
     await _runtimeManager.start();
-    final base = _runtimeManager.state.endpointUrl;
+    final isRemote = _runtimeManager.state.isUsingRemoteWorker;
+    final base = _runtimeManager.state.activeEndpointUrl;
+    final authHeaders = _runtimeManager.remoteAuthHeaders();
 
     final mediaDir = Directory(p.join(workspaceRootPath, 'media'));
     if (!await mediaDir.exists()) {
@@ -87,9 +89,13 @@ class ManagedDiffusersMediaAdapter {
           'input_image_path': request.inputImagePath,
         'cpu_offload': request.cpuOffload,
         'output_dir': mediaDir.path,
+        if (isRemote) 'return_base64': true,
       },
       cancelToken: cancelToken,
-      options: Options(receiveTimeout: const Duration(seconds: 30)),
+      options: Options(
+        headers: authHeaders,
+        receiveTimeout: const Duration(seconds: 30),
+      ),
     );
 
     final jobId = submitRes.data?['job_id']?.toString() ?? '';
@@ -104,7 +110,10 @@ class ManagedDiffusersMediaAdapter {
         cancelToken.whenCancel.then((_) {
           unawaited(
             _dio
-                .post<dynamic>('$base/jobs/$jobId/cancel')
+                .post<dynamic>(
+                  '$base/jobs/$jobId/cancel',
+                  options: Options(headers: authHeaders),
+                )
                 .catchError((_) => Response(requestOptions: RequestOptions())),
           );
         }),
@@ -112,18 +121,26 @@ class ManagedDiffusersMediaAdapter {
     }
 
     // Poll /jobs/<jobId> until completed, failed, or cancelled.
+    // Never abort an actively-sampling CPU generation after a short fixed cutoff:
+    // keep polling as long as the worker reports running (up to 45 minutes max).
     List<String> outputPaths = const [];
-    for (var i = 0; i < 1800; i++) {
+    Map<String, dynamic> runtimeDiagnostics = const {};
+    var lastStatus = 'running';
+    for (var i = 0; i < 5400; i++) {
       if (cancelToken?.isCancelled == true) {
         throw Exception('Generation cancelled.');
       }
       final pollRes = await _dio.get<Map<String, dynamic>>(
         '$base/jobs/$jobId',
         cancelToken: cancelToken,
-        options: Options(receiveTimeout: const Duration(seconds: 10)),
+        options: Options(
+          headers: authHeaders,
+          receiveTimeout: const Duration(seconds: 15),
+        ),
       );
       final job = pollRes.data ?? const {};
       final status = job['status']?.toString() ?? 'running';
+      lastStatus = status;
       final stage = job['stage']?.toString() ?? 'Generating…';
       final prog = (job['progress'] as num?)?.toDouble() ?? 0.2;
 
@@ -132,6 +149,8 @@ class ManagedDiffusersMediaAdapter {
           stage: stage,
           progress: prog.clamp(0.0, 1.0),
           promptId: jobId,
+          previewPath: job['preview_path']?.toString(),
+          previewStep: (job['preview_step'] as num?)?.toInt() ?? 0,
         ),
       );
 
@@ -140,6 +159,22 @@ class ManagedDiffusersMediaAdapter {
           for (final item in (job['output_paths'] as List? ?? const []))
             item.toString(),
         ];
+        final b64Images = job['output_images_b64'];
+        if (b64Images is List && b64Images.isNotEmpty) {
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          final savedLocal = <String>[];
+          for (var idx = 0; idx < b64Images.length; idx++) {
+            final bytes = base64Decode(b64Images[idx].toString());
+            final localFile = File(p.join(mediaDir.path, 'antic_${ts}_$idx.png'));
+            await localFile.writeAsBytes(bytes, flush: true);
+            savedLocal.add(localFile.path);
+          }
+          outputPaths = savedLocal;
+        }
+        final rawDiag = job['diagnostics'];
+        if (rawDiag is Map) {
+          runtimeDiagnostics = Map<String, dynamic>.from(rawDiag);
+        }
         break;
       }
       if (status == 'cancelled') {
@@ -150,10 +185,15 @@ class ManagedDiffusersMediaAdapter {
           'Managed Diffusers generation failed: ${job['error'] ?? 'Unknown error'}',
         );
       }
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await Future<void>.delayed(const Duration(milliseconds: 500));
     }
 
     if (outputPaths.isEmpty) {
+      if (lastStatus != 'completed') {
+        throw Exception(
+          'Generation timed out while still $lastStatus (try fewer steps or smaller resolution on CPU).',
+        );
+      }
       throw Exception(
         'ANTIC Managed Runtime finished without saving any output images.',
       );
@@ -166,6 +206,7 @@ class ManagedDiffusersMediaAdapter {
       'guidance_scale': request.cfgScale,
       if (request.seed != null) 'seed': request.seed,
       'batch_size': request.batchSize,
+      if (runtimeDiagnostics.isNotEmpty) 'diagnostics': runtimeDiagnostics,
     });
 
     final items = <GeneratedMediaItem>[];
