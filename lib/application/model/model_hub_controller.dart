@@ -2048,45 +2048,82 @@ class ModelHubController extends Notifier<ModelHubState> {
       if (task.targetFilePath.isNotEmpty) {
         final part = File('${task.targetFilePath}.part');
         if (await part.exists()) await part.delete();
+        for (var s = 0; s < 8; s++) {
+          final seg = File('${task.targetFilePath}.part.seg$s');
+          if (await seg.exists()) await seg.delete();
+        }
         return;
       }
-      final dir = Directory(task.targetDirectory);
+      if (task.targetDirectory.isEmpty) return;
+
+      // Resolve the exact repo subfolder (never delete the parent `models/` root).
+      Directory? repoDir;
+      if (task.isMultiFileRepo && task.repoId.isNotEmpty) {
+        final safeRepo = task.repoId.replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '__');
+        final direct = Directory(task.targetDirectory);
+        if (p.basename(direct.path).toLowerCase() == safeRepo.toLowerCase()) {
+          repoDir = direct;
+        } else {
+          final nested = Directory(p.join(task.targetDirectory, safeRepo));
+          if (await nested.exists()) repoDir = nested;
+        }
+      }
+
+      if (repoDir != null && await repoDir.exists()) {
+        final repoPathLower = repoDir.path.toLowerCase();
+        final registered = state.models.any(
+          (m) => m.localPath.toLowerCase() == repoPathLower,
+        );
+        if (!registered) {
+          await repoDir.delete(recursive: true);
+          return;
+        }
+      }
+
+      final dir = repoDir ?? Directory(task.targetDirectory);
       if (!await dir.exists()) return;
-      final registered = state.models.any(
-        (m) => m.localPath.toLowerCase() == task.targetDirectory.toLowerCase(),
-      );
-      if (!registered && task.isMultiFileRepo) {
-        await dir.delete(recursive: true);
-      } else {
-        await for (final entity in dir.list(recursive: true)) {
-          if (entity is File && entity.path.endsWith('.part')) {
-            await entity.delete();
-          }
+      await for (final entity in dir.list(recursive: true)) {
+        if (entity is File &&
+            (entity.path.endsWith('.part') ||
+                entity.path.contains('.part.seg'))) {
+          await entity.delete();
         }
       }
     } catch (_) {}
   }
 
   void dismissFailedDownloads() {
+    final failed = state.downloads
+        .where((t) => t.status == DownloadStatus.failed)
+        .toList(growable: false);
     state = state.copyWith(
       downloads: state.downloads
           .where((t) => t.status != DownloadStatus.failed)
           .toList(growable: false),
     );
     _persistDownloads(force: true);
+    if (!kIsWeb) {
+      for (final task in failed) {
+        unawaited(_cleanupPartialFiles(task));
+      }
+    }
   }
 
-  void dismissDownload(String taskId) {
+  void dismissDownload(String taskId, {bool deletePartialFiles = true}) {
+    final task = state.downloads.where((t) => t.id == taskId).firstOrNull;
     state = state.copyWith(
       downloads: state.downloads
           .where((t) => t.id != taskId)
           .toList(growable: false),
     );
     _persistDownloads(force: true);
+    if (deletePartialFiles && !kIsWeb && task != null) {
+      unawaited(_cleanupPartialFiles(task));
+    }
   }
 
   Future<void> retryDownload(Workspace workspace, ModelDownloadTask task) async {
-    dismissDownload(task.id);
+    dismissDownload(task.id, deletePartialFiles: false);
     if (task.source == ModelAcquisitionSource.ollamaLibrary) {
       return startOllamaPull(
         workspace: workspace,

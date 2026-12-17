@@ -161,6 +161,78 @@ class WorkspaceService {
     }
   }
 
+  /// Registers and opens an existing local directory as a workspace.
+  ///
+  /// - If a workspace is already registered at [location], returns it cleanly.
+  /// - If `antic-workspace.json` already exists in [location], imports its
+  ///   metadata without overwriting anything.
+  /// - Otherwise, initializes `antic-workspace.json` inside the existing
+  ///   (possibly non-empty) folder using the folder name.
+  Future<Workspace> openExistingLocalFolder({
+    required String location,
+    String? name,
+    String? description,
+  }) async {
+    final cleanPath = location.trim();
+    if (cleanPath.isEmpty) {
+      throw const WorkspaceValidationException('Select a valid folder path.');
+    }
+    final existing = await _repository.findByLocation(
+      DeploymentType.local,
+      cleanPath,
+    );
+    final now = _clock();
+    if (existing != null) {
+      final touched = existing.copyWith(
+        status: ConnectionStatus.ready,
+        lastUsedAt: now,
+      );
+      await _repository.save(touched);
+      return touched;
+    }
+
+    final manifest = await _local.readManifest(cleanPath);
+    final folderName = _folderBasename(cleanPath);
+    final resolvedName = _validateName(
+      _normalize(name) ?? manifest?.name ?? folderName,
+    );
+    final resolvedDesc = _normalize(description) ?? manifest?.description;
+    final id = (manifest?.id.trim().isNotEmpty == true)
+        ? manifest!.id
+        : _uuid.v4();
+    final createdAt = manifest?.createdAt ?? now;
+
+    await _local.initializeExisting(
+      cleanPath,
+      WorkspaceManifest(
+        id: id,
+        name: resolvedName,
+        description: resolvedDesc,
+        deployment: DeploymentType.local,
+        createdAt: createdAt.toUtc(),
+      ),
+    );
+
+    final ws = Workspace(
+      id: id,
+      name: resolvedName,
+      description: resolvedDesc,
+      deployment: DeploymentType.local,
+      location: cleanPath,
+      status: ConnectionStatus.ready,
+      createdAt: createdAt,
+      lastUsedAt: now,
+    );
+    await _repository.save(ws);
+    return ws;
+  }
+
+  static String _folderBasename(String path) {
+    final trimmed = path.replaceAll(RegExp(r'[/\\]+$'), '');
+    final parts = trimmed.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).toList();
+    return parts.isNotEmpty ? parts.last : 'Workspace';
+  }
+
   /// Bootstraps ANTIC on a fresh server via SSH and initializes a workspace.
   /// Kept separate from normal API connections.
   Future<Workspace> provisionViaSsh(

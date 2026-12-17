@@ -85,6 +85,15 @@ class _FakeStorage implements LocalWorkspaceStorage {
   Future<void> initialize(String location, WorkspaceManifest manifest) async {}
 
   @override
+  Future<WorkspaceManifest?> readManifest(String location) async => null;
+
+  @override
+  Future<void> initializeExisting(
+    String location,
+    WorkspaceManifest manifest,
+  ) async {}
+
+  @override
   Future<bool> exists(String location) async => true;
 
   @override

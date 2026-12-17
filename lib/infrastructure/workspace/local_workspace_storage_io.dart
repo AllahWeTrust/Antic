@@ -76,6 +76,54 @@ class IoLocalWorkspaceStorage implements LocalWorkspaceStorage {
   }
 
   @override
+  Future<WorkspaceManifest?> readManifest(String location) async {
+    if (location.trim().isEmpty) return null;
+    try {
+      final manifestFile = File(p.join(location, WorkspaceManifest.fileName));
+      if (!await manifestFile.exists()) return null;
+      final decoded = jsonDecode(await manifestFile.readAsString());
+      if (decoded is Map<String, dynamic>) {
+        return WorkspaceManifest.fromJson(decoded);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> initializeExisting(
+    String location,
+    WorkspaceManifest manifest,
+  ) async {
+    if (location.trim().isEmpty || !p.isAbsolute(location)) {
+      throw const WorkspaceStorageException(
+        'Choose an absolute folder path for the workspace.',
+      );
+    }
+    final dir = Directory(location);
+    if (!await dir.exists()) {
+      throw const WorkspaceStorageException(
+        'Selected folder does not exist on disk.',
+      );
+    }
+    final manifestFile = File(p.join(dir.path, WorkspaceManifest.fileName));
+    if (await manifestFile.exists()) return;
+    try {
+      final tmp = File('${manifestFile.path}.tmp');
+      await tmp.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(manifest.toJson()),
+        flush: true,
+      );
+      await tmp.rename(manifestFile.path);
+    } on FileSystemException catch (e) {
+      throw WorkspaceStorageException(
+        'Could not initialize workspace in folder: ${e.osError?.message ?? e.message}',
+      );
+    }
+  }
+
+  @override
   Future<bool> exists(String location) async {
     try {
       return await File(p.join(location, WorkspaceManifest.fileName)).exists();

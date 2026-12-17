@@ -795,6 +795,7 @@ class ModelAcquisitionService {
     String? authToken,
     required void Function(ModelDownloadTask Function(ModelDownloadTask) update)
         onUpdate,
+    bool allowChecksumRetry = true,
   }) async {
     // Host guard: NEVER download a self-hosted workspace's model onto the client.
     if (workspace.deployment != DeploymentType.local) {
@@ -1137,11 +1138,39 @@ class ModelAcquisitionService {
         final actual = await compute(_computeFileSha256, partFile.path);
         final expected = task.expectedSha256.trim().toLowerCase();
         if (actual != expected) {
+          // Delete the corrupted .part file (and any segment files).
+          try {
+            if (await partFile.exists()) await partFile.delete();
+            for (var s = 0; s < 8; s++) {
+              final seg = File('${partFile.path}.seg$s');
+              if (await seg.exists()) await seg.delete();
+            }
+          } catch (_) {}
+          // Automatically re-download cleanly once instead of making the user
+          // click Resume a second time.
+          if (allowChecksumRetry && !cancel.isCancelled) {
+            _cancelTokens.remove(task.id);
+            onUpdate(
+              (t) => t.copyWith(
+                downloadedBytes: 0,
+                status: DownloadStatus.downloading,
+                statusDetail:
+                    'Corrupted partial file cleared — re-downloading cleanly…',
+              ),
+            );
+            return await downloadArtifact(
+              workspace: workspace,
+              task: task,
+              authToken: authToken,
+              onUpdate: onUpdate,
+              allowChecksumRetry: false,
+            );
+          }
           onUpdate(
             (t) => t.copyWith(
               status: DownloadStatus.failed,
               errorMessage: () =>
-                  'Checksum mismatch: expected ${expected.substring(0, 12)}…, got ${actual.substring(0, 12)}…',
+                  'Checksum mismatch after clean retry: expected ${expected.substring(0, 12)}…, got ${actual.substring(0, 12)}…',
             ),
           );
           return null;

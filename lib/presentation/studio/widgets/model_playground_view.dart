@@ -709,10 +709,11 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
               : Row(
       children: [
         // 1. Conversation Sidebar (with optional model filter, never forcibly isolated)
-        Container(
+        SizedBox(
           width: 230,
-          color: AnticColors.surfaceInput,
-          child: Column(
+          child: Material(
+            color: AnticColors.surfaceInput,
+            child: Column(
             children: [
               Padding(
                 padding: const EdgeInsets.all(Gap.sm),
@@ -875,6 +876,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                       ),
               ),
             ],
+          ),
           ),
         ),
         const VerticalDivider(width: 1),
@@ -3494,16 +3496,28 @@ class _MediaGenerationPlaceholderCardState
                 bottom: 12,
                 child: Row(
                   children: [
-                    Text(
-                      progress != null
-                          ? '${(progress * 100).round()}%'
-                          : (cleanLabel.isEmpty ? 'Queued' : cleanLabel),
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: AnticColors.textPrimary,
+                    if (progress != null)
+                      Text(
+                        '${(progress * 100).round()}%',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.textPrimary,
+                        ),
+                      )
+                    else
+                      Expanded(
+                        child: Text(
+                          cleanLabel.isEmpty ? 'Queued' : cleanLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: AnticColors.textPrimary,
+                          ),
+                        ),
                       ),
-                    ),
                     if (progress != null && cleanLabel.isNotEmpty) ...[
                       const SizedBox(width: 8),
                       Expanded(

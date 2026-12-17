@@ -101,7 +101,12 @@ class _KeyboardScrollDispatcher {
     unregisterIfIdle();
   }
 
-  static int? _directionForEvent(KeyEvent event) {
+  /// Returns scroll command:
+  /// - `-1`: PageUp (scroll up 85% viewport)
+  /// - `+1`: PageDown (scroll down 85% viewport)
+  /// - `-2`: Home (scroll to top, unless editing non-empty text in a TextField)
+  /// - `+2`: End (scroll to bottom, unless editing non-empty text in a TextField)
+  static int? _scrollActionForEvent(KeyEvent event) {
     final l = event.logicalKey;
     final p = event.physicalKey;
     if (l == LogicalKeyboardKey.pageUp || p == PhysicalKeyboardKey.pageUp) {
@@ -110,7 +115,21 @@ class _KeyboardScrollDispatcher {
     if (l == LogicalKeyboardKey.pageDown || p == PhysicalKeyboardKey.pageDown) {
       return 1;
     }
+    if (l == LogicalKeyboardKey.home || p == PhysicalKeyboardKey.home) {
+      return _isEditingNonEmptyTextField() ? null : -2;
+    }
+    if (l == LogicalKeyboardKey.end || p == PhysicalKeyboardKey.end) {
+      return _isEditingNonEmptyTextField() ? null : 2;
+    }
     return null;
+  }
+
+  static bool _isEditingNonEmptyTextField() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    final editable = ctx.findAncestorStateOfType<EditableTextState>();
+    if (editable == null) return false;
+    return editable.textEditingValue.text.isNotEmpty;
   }
 
   static bool _isElementVisible(Element element) {
@@ -139,17 +158,12 @@ class _KeyboardScrollDispatcher {
   }
 
   static bool _onGlobalHardwareKey(KeyEvent event) {
-    final direction = _directionForEvent(event);
-    if (direction == null) return false;
-    if (HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isAltPressed ||
-        HardwareKeyboard.instance.isMetaPressed) {
-      return false;
-    }
-    // Consume KeyUpEvent for PageUp/PageDown too so focused TextFields don't
-    // react to the key-up after we already scrolled.
+    final action = _scrollActionForEvent(event);
+    if (action == null) return false;
     if (event is KeyUpEvent) return true;
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    final direction = action < 0 ? -1 : 1;
+    final jumpToEdge = action.abs() == 2;
 
     final host = _AnticGlobalKeyboardScrollState._activeHost;
     final rootElem = (host != null && host.mounted)
@@ -218,14 +232,18 @@ class _KeyboardScrollDispatcher {
               if (byOrder != 0) return byOrder;
               return b.depth.compareTo(a.depth);
             });
-            _animatePosition(hovered.first.state, direction);
+            _animatePosition(
+              hovered.first.state,
+              direction,
+              jumpToEdge: jumpToEdge,
+            );
             return true;
           }
         }
 
         // 2. Next, check any visible explicit AnticKeyboardScrollScope that
         //    can scroll in `direction`.
-        if (_scrollTopmostScope(direction)) {
+        if (_scrollTopmostScope(direction, jumpToEdge: jumpToEdge)) {
           return true;
         }
 
@@ -236,15 +254,19 @@ class _KeyboardScrollDispatcher {
             .toList(growable: false);
         final pool = movable.isNotEmpty ? movable : candidates;
         final sorted = [...pool]..sort((a, b) => b.area.compareTo(a.area));
-        _animatePosition(sorted.first.state, direction);
+        _animatePosition(
+          sorted.first.state,
+          direction,
+          jumpToEdge: jumpToEdge,
+        );
         return true;
       }
     }
 
-    return _scrollTopmostScope(direction);
+    return _scrollTopmostScope(direction, jumpToEdge: jumpToEdge);
   }
 
-  static bool _scrollTopmostScope(int direction) {
+  static bool _scrollTopmostScope(int direction, {bool jumpToEdge = false}) {
     for (var i = _scopes.length - 1; i >= 0; i--) {
       final scope = _scopes[i];
       if (!scope.mounted) continue;
@@ -256,24 +278,29 @@ class _KeyboardScrollDispatcher {
           ? pos.pixels > pos.minScrollExtent + 0.5
           : pos.pixels < pos.maxScrollExtent - 0.5;
       if (!canMove) continue;
-      scope._pageScroll(direction);
+      scope._pageScroll(direction, jumpToEdge: jumpToEdge);
       return true;
     }
     return false;
   }
 
-  static void _animatePosition(ScrollableState scrollable, int direction) {
+  static void _animatePosition(
+    ScrollableState scrollable,
+    int direction, {
+    bool jumpToEdge = false,
+  }) {
     final pos = scrollable.position;
     final visualDir =
         scrollable.axisDirection == AxisDirection.up ? -direction : direction;
-    final delta = pos.viewportDimension * 0.85 * visualDir;
-    final target = (pos.pixels + delta).clamp(
-      pos.minScrollExtent,
-      pos.maxScrollExtent,
-    );
+    final target = jumpToEdge
+        ? (visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent)
+        : (pos.pixels + pos.viewportDimension * 0.85 * visualDir).clamp(
+            pos.minScrollExtent,
+            pos.maxScrollExtent,
+          );
     pos.animateTo(
       target,
-      duration: const Duration(milliseconds: 160),
+      duration: Duration(milliseconds: jumpToEdge ? 220 : 160),
       curve: Curves.easeOutCubic,
     );
   }
@@ -320,17 +347,18 @@ class _AnticKeyboardScrollScopeState extends State<AnticKeyboardScrollScope> {
     super.dispose();
   }
 
-  void _pageScroll(int direction) {
+  void _pageScroll(int direction, {bool jumpToEdge = false}) {
     if (!_ctrl.hasClients) return;
     final pos = _ctrl.position;
-    final delta = pos.viewportDimension * 0.85 * direction;
-    final target = (pos.pixels + delta).clamp(
-      pos.minScrollExtent,
-      pos.maxScrollExtent,
-    );
+    final target = jumpToEdge
+        ? (direction < 0 ? pos.minScrollExtent : pos.maxScrollExtent)
+        : (pos.pixels + pos.viewportDimension * 0.85 * direction).clamp(
+            pos.minScrollExtent,
+            pos.maxScrollExtent,
+          );
     _ctrl.animateTo(
       target,
-      duration: const Duration(milliseconds: 160),
+      duration: Duration(milliseconds: jumpToEdge ? 220 : 160),
       curve: Curves.easeOutCubic,
     );
   }

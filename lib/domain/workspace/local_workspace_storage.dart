@@ -16,6 +16,14 @@ abstract interface class LocalWorkspaceStorage {
   /// Throws [WorkspaceStorageException] if the location is unusable.
   Future<void> initialize(String location, WorkspaceManifest manifest);
 
+  /// Reads an existing `antic-workspace.json` manifest at [location], or
+  /// returns `null` if none exists yet.
+  Future<WorkspaceManifest?> readManifest(String location);
+
+  /// Ensures `antic-workspace.json` exists inside an existing (possibly
+  /// non-empty) directory [location] without overwriting existing files.
+  Future<void> initializeExisting(String location, WorkspaceManifest manifest);
+
   /// Whether a workspace still exists at [location].
   Future<bool> exists(String location);
 

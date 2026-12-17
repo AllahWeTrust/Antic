@@ -54,6 +54,17 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.pageUp);
     await tester.pumpAndSettle();
     expect(ctrl.offset, closeTo(0.0, 1.0));
+
+    // Home / End jump to top / bottom across any scrollable.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.end);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.end);
+    await tester.pumpAndSettle();
+    expect(ctrl.offset, closeTo(ctrl.position.maxScrollExtent, 1.0));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.home);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.home);
+    await tester.pumpAndSettle();
+    expect(ctrl.offset, closeTo(0.0, 1.0));
   });
 
   testWidgets('2: Scrolls real AppSettingsScreen pushed via GoRouter over another route, even with TextField focused', (tester) async {

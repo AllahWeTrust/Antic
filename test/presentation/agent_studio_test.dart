@@ -47,6 +47,10 @@ class _StubStorage implements LocalWorkspaceStorage {
   @override
   Future<void> initialize(String location, WorkspaceManifest manifest) async {}
   @override
+  Future<WorkspaceManifest?> readManifest(String location) async => null;
+  @override
+  Future<void> initializeExisting(String location, WorkspaceManifest manifest) async {}
+  @override
   Future<bool> exists(String location) async => true;
   @override
   Future<void> updateManifest(String l, WorkspaceManifest m) async {}

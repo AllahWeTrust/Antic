@@ -1,3 +1,4 @@
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -75,6 +76,31 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
   }
 
   void _open(Workspace ws) => context.go(AppRoutes.workspace(ws.id));
+
+  Future<void> _openExistingFolder() async {
+    final path = await getDirectoryPath(
+      confirmButtonText: 'Open Workspace Folder',
+    );
+    if (path == null || path.trim().isEmpty || !mounted) return;
+    final service = ref.read(workspaceServiceProvider);
+    try {
+      final ws = await service.openExistingLocalFolder(location: path);
+      if (!mounted) return;
+      _closeOverlay();
+      await ref.read(workspaceListControllerProvider.notifier).refresh();
+      if (mounted) _open(ws);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not open folder as workspace: '
+            '${e.toString().replaceFirst("Exception: ", "")}',
+          ),
+        ),
+      );
+    }
+  }
 
   void _focusSearch() {
     _closeOverlay();
@@ -259,7 +285,10 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
               _ActionRow(
                 activeForm: form,
                 compact: widget.compact,
+                supportsOpenFolder:
+                    ref.read(workspaceServiceProvider).supportsCustomLocalPath,
                 onSelect: _toggleForm,
+                onOpenFolder: _openExistingFolder,
               ),
               SizedBox(height: widget.compact ? Gap.md : Gap.xl),
               Stack(
@@ -380,12 +409,16 @@ class _ActionRow extends StatelessWidget {
   const _ActionRow({
     required this.activeForm,
     required this.compact,
+    required this.supportsOpenFolder,
     required this.onSelect,
+    required this.onOpenFolder,
   });
 
   final WorkspaceActionForm? activeForm;
   final bool compact;
+  final bool supportsOpenFolder;
   final ValueChanged<WorkspaceActionForm> onSelect;
+  final VoidCallback onOpenFolder;
 
   @override
   Widget build(BuildContext context) {
@@ -417,6 +450,21 @@ class _ActionRow extends StatelessWidget {
           'Create Workspace',
           'Create',
         ),
+        if (supportsOpenFolder) ...[
+          SizedBox(width: gap),
+          Expanded(
+            child: _ActionTab(
+              key: const ValueKey('action-open-folder'),
+              icon: Icons.folder_open_rounded,
+              label: compact ? 'Open' : 'Open Folder',
+              semanticLabel: 'Open Existing Folder',
+              selected: false,
+              emphasized: false,
+              compact: compact,
+              onTap: onOpenFolder,
+            ),
+          ),
+        ],
         SizedBox(width: gap),
         tab(
           WorkspaceActionForm.connect,

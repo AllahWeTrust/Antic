@@ -301,18 +301,53 @@ def _run_generation_job(job_id: str, req: dict):
             raw_img = Image.open(in_path)
             orig_fmt = str(raw_img.format or "").upper()
             orig_w, orig_h = raw_img.size
-            # Preserve original aspect ratio snapped to multiples of 8 (min 64px)
-            max_side = max(width, height)
-            scale = min(1.0, max_side / float(max(orig_w, orig_h))) if max(orig_w, orig_h) > max_side else (max_side / float(max(orig_w, orig_h)))
-            out_w = max(64, int(round((orig_w * scale) / 8.0)) * 8)
-            out_h = max(64, int(round((orig_h * scale) / 8.0)) * 8)
-            init_img = raw_img.convert("RGB").resize((out_w, out_h), Image.LANCZOS)
+            target_w = _snap_dim(width, 16)
+            target_h = _snap_dim(height, 16)
+            # Check if the loaded pipeline accepts explicit output width/height
+            # alongside a reference image (e.g. Flux2KleinPipeline). If so, keep
+            # the reference image in its natural aspect ratio (capped to max_side)
+            # and pass target_w/target_h for the output aspect ratio. Otherwise,
+            # center-crop+resize the init image to target_w x target_h (no stretching).
+            accepts_wh = False
+            try:
+                _params = inspect.signature(LOADED_PIPELINE.__call__).parameters
+                accepts_wh = "width" in _params and "height" in _params
+            except Exception:
+                accepts_wh = False
+
+            rgb_img = raw_img.convert("RGB")
+            if accepts_wh:
+                max_side = max(target_w, target_h)
+                scale = min(1.0, max_side / float(max(orig_w, orig_h)))
+                ref_w = _snap_dim(int(round(orig_w * scale)), 16)
+                ref_h = _snap_dim(int(round(orig_h * scale)), 16)
+                init_img = rgb_img.resize((ref_w, ref_h), Image.LANCZOS)
+                kwargs["width"] = target_w
+                kwargs["height"] = target_h
+            else:
+                # Center-crop to requested aspect ratio without distorting subject.
+                target_ar = target_w / float(target_h)
+                orig_ar = orig_w / float(orig_h)
+                if orig_ar > target_ar:
+                    crop_w = int(round(orig_h * target_ar))
+                    left = max(0, (orig_w - crop_w) // 2)
+                    cropped = rgb_img.crop((left, 0, left + crop_w, orig_h))
+                else:
+                    crop_h = int(round(orig_w / target_ar))
+                    top = max(0, (orig_h - crop_h) // 2)
+                    cropped = rgb_img.crop((0, top, orig_w, top + crop_h))
+                init_img = cropped.resize((target_w, target_h), Image.LANCZOS)
+
+            out_w = target_w
+            out_h = target_h
             kwargs["image"] = init_img
             kwargs["strength"] = max(0.05, min(0.98, strength))
             ref_used = True
         else:
-            kwargs["width"] = _snap_dim(width, 16)
-            kwargs["height"] = _snap_dim(height, 16)
+            out_w = _snap_dim(width, 16)
+            out_h = _snap_dim(height, 16)
+            kwargs["width"] = out_w
+            kwargs["height"] = out_h
 
         job["stage"] = "Refining reference image..." if ref_used else "Generating image..."
         job["progress"] = 0.15
