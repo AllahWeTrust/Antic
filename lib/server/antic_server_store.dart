@@ -22,6 +22,7 @@ abstract interface class AnticServerStore {
     required String email,
     required String salt,
     required String passwordHash,
+    bool mustChangePassword = false,
   });
 
   Future<void> insertSession(Map<String, dynamic> session);
@@ -95,6 +96,7 @@ class SqliteServerStore implements AnticServerStore {
         salt TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'owner',
+        must_change_password INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS server_sessions (
@@ -123,13 +125,18 @@ class SqliteServerStore implements AnticServerStore {
         created_at TEXT NOT NULL
       );
     ''');
+    try {
+      db.execute(
+        'ALTER TABLE server_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;',
+      );
+    } catch (_) {}
     return SqliteServerStore._(db);
   }
 
   @override
   Future<Map<String, dynamic>?> getAdminUser() async {
     final rows = _db.select(
-      "SELECT id, name, email, salt, password_hash, role, updated_at FROM server_users WHERE role = 'owner' LIMIT 1",
+      "SELECT id, name, email, salt, password_hash, role, must_change_password, updated_at FROM server_users WHERE role = 'owner' LIMIT 1",
     );
     if (rows.isEmpty) return null;
     final r = rows.first;
@@ -140,6 +147,7 @@ class SqliteServerStore implements AnticServerStore {
       'salt': r['salt'],
       'passwordHash': r['password_hash'],
       'role': r['role'],
+      'mustChangePassword': r['must_change_password'] == 1,
       'updatedAt': r['updated_at'],
     };
   }
@@ -150,20 +158,29 @@ class SqliteServerStore implements AnticServerStore {
     required String email,
     required String salt,
     required String passwordHash,
+    bool mustChangePassword = false,
   }) async {
     final now = DateTime.now().toUtc().toIso8601String();
     _db.execute(
       '''
-      INSERT INTO server_users (id, name, email, salt, password_hash, role, updated_at)
-      VALUES ('owner', ?, ?, ?, ?, 'owner', ?)
+      INSERT INTO server_users (id, name, email, salt, password_hash, role, must_change_password, updated_at)
+      VALUES ('owner', ?, ?, ?, ?, 'owner', ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         email = excluded.email,
         salt = excluded.salt,
         password_hash = excluded.password_hash,
+        must_change_password = excluded.must_change_password,
         updated_at = excluded.updated_at
       ''',
-      [name.trim(), email.trim().toLowerCase(), salt, passwordHash, now],
+      [
+        name.trim(),
+        email.trim().toLowerCase(),
+        salt,
+        passwordHash,
+        mustChangePassword ? 1 : 0,
+        now,
+      ],
     );
   }
 
@@ -406,9 +423,15 @@ class PostgresServerStore implements AnticServerStore {
         salt TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'owner',
+        must_change_password INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       )
     ''');
+    try {
+      await pool.execute(
+        'ALTER TABLE server_users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0',
+      );
+    } catch (_) {}
     await pool.execute('''
       CREATE TABLE IF NOT EXISTS server_sessions (
         id TEXT PRIMARY KEY,
@@ -447,7 +470,7 @@ class PostgresServerStore implements AnticServerStore {
   @override
   Future<Map<String, dynamic>?> getAdminUser() async {
     final res = await _pool.execute(
-      "SELECT id, name, email, salt, password_hash, role, updated_at FROM server_users WHERE role = 'owner' LIMIT 1",
+      "SELECT id, name, email, salt, password_hash, role, must_change_password, updated_at FROM server_users WHERE role = 'owner' LIMIT 1",
     );
     if (res.isEmpty) return null;
     final r = res.first;
@@ -458,7 +481,8 @@ class PostgresServerStore implements AnticServerStore {
       'salt': r[3],
       'passwordHash': r[4],
       'role': r[5],
-      'updatedAt': r[6],
+      'mustChangePassword': r[6] == 1 || r[6] == true,
+      'updatedAt': r[7],
     };
   }
 
@@ -468,16 +492,18 @@ class PostgresServerStore implements AnticServerStore {
     required String email,
     required String salt,
     required String passwordHash,
+    bool mustChangePassword = false,
   }) async {
     await _pool.execute(
       pg.Sql.named('''
-        INSERT INTO server_users (id, name, email, salt, password_hash, role, updated_at)
-        VALUES ('owner', @name, @email, @salt, @hash, 'owner', @updatedAt)
+        INSERT INTO server_users (id, name, email, salt, password_hash, role, must_change_password, updated_at)
+        VALUES ('owner', @name, @email, @salt, @hash, 'owner', @mustChange, @updatedAt)
         ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
           email = EXCLUDED.email,
           salt = EXCLUDED.salt,
           password_hash = EXCLUDED.password_hash,
+          must_change_password = EXCLUDED.must_change_password,
           updated_at = EXCLUDED.updated_at
       '''),
       parameters: {
@@ -485,6 +511,7 @@ class PostgresServerStore implements AnticServerStore {
         'email': email.trim().toLowerCase(),
         'salt': salt,
         'hash': passwordHash,
+        'mustChange': mustChangePassword ? 1 : 0,
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
       },
     );
@@ -741,9 +768,15 @@ class MysqlServerStore implements AnticServerStore {
         salt VARCHAR(255) NOT NULL,
         password_hash VARCHAR(255) NOT NULL,
         role VARCHAR(32) NOT NULL DEFAULT 'owner',
+        must_change_password TINYINT(1) NOT NULL DEFAULT 0,
         updated_at VARCHAR(64) NOT NULL
       )
     ''');
+    try {
+      await pool.execute(
+        'ALTER TABLE server_users ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0',
+      );
+    } catch (_) {}
     await pool.execute('''
       CREATE TABLE IF NOT EXISTS server_sessions (
         id VARCHAR(64) PRIMARY KEY,
@@ -784,10 +817,11 @@ class MysqlServerStore implements AnticServerStore {
   @override
   Future<Map<String, dynamic>?> getAdminUser() async {
     final res = await _pool.execute(
-      "SELECT id, name, email, salt, password_hash, role, updated_at FROM server_users WHERE role = 'owner' LIMIT 1",
+      "SELECT id, name, email, salt, password_hash, role, must_change_password, updated_at FROM server_users WHERE role = 'owner' LIMIT 1",
     );
     if (res.rows.isEmpty) return null;
     final r = res.rows.first;
+    final mc = r.colByName('must_change_password');
     return {
       'id': r.colByName('id'),
       'name': r.colByName('name'),
@@ -795,6 +829,7 @@ class MysqlServerStore implements AnticServerStore {
       'salt': r.colByName('salt'),
       'passwordHash': r.colByName('password_hash'),
       'role': r.colByName('role'),
+      'mustChangePassword': mc == '1' || mc == 'true',
       'updatedAt': r.colByName('updated_at'),
     };
   }
@@ -805,16 +840,18 @@ class MysqlServerStore implements AnticServerStore {
     required String email,
     required String salt,
     required String passwordHash,
+    bool mustChangePassword = false,
   }) async {
     await _pool.execute(
       '''
-      INSERT INTO server_users (id, name, email, salt, password_hash, role, updated_at)
-      VALUES ('owner', :name, :email, :salt, :hash, 'owner', :updatedAt)
+      INSERT INTO server_users (id, name, email, salt, password_hash, role, must_change_password, updated_at)
+      VALUES ('owner', :name, :email, :salt, :hash, 'owner', :mustChange, :updatedAt)
       ON DUPLICATE KEY UPDATE
         name = VALUES(name),
         email = VALUES(email),
         salt = VALUES(salt),
         password_hash = VALUES(password_hash),
+        must_change_password = VALUES(must_change_password),
         updated_at = VALUES(updated_at)
       ''',
       {
@@ -822,6 +859,7 @@ class MysqlServerStore implements AnticServerStore {
         'email': email.trim().toLowerCase(),
         'salt': salt,
         'hash': passwordHash,
+        'mustChange': mustChangePassword ? 1 : 0,
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
       },
     );

@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:antic/server/antic_http_server.dart';
 
 Future<void> main(List<String> args) async {
-  final env = Platform.environment;
+  final env = AnticServer.loadEnv([
+    '${Directory.current.path}${Platform.pathSeparator}.env',
+  ]);
   final host = env['ANTIC_HOST']?.trim().isNotEmpty == true
       ? env['ANTIC_HOST']!.trim()
       : '0.0.0.0';

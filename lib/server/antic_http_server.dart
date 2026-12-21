@@ -33,6 +33,8 @@ class AnticServer {
     this.maxFailedLoginAttempts = 5,
     this.lockoutDuration = const Duration(minutes: 15),
     this.storeOverride,
+    this.onListWorkspaces,
+    this.onCreateWorkspace,
   });
 
   final String host;
@@ -50,6 +52,11 @@ class AnticServer {
   final int maxFailedLoginAttempts;
   final Duration lockoutDuration;
   final AnticServerStore? storeOverride;
+  final Future<List<Map<String, dynamic>>> Function()? onListWorkspaces;
+  final Future<Map<String, dynamic>> Function({
+    required String name,
+    String? description,
+  })? onCreateWorkspace;
 
   AnticServerStore? _store;
   HttpServer? _server;
@@ -65,6 +72,37 @@ class AnticServer {
     final rng = Random.secure();
     final bytes = List<int>.generate(byteLength, (_) => rng.nextInt(256));
     return base64UrlEncode(bytes).replaceAll('=', '');
+  }
+
+  /// Loads key=value pairs from `.env` files (if present) merged with
+  /// [Platform.environment] (OS environment variables take precedence).
+  static Map<String, String> loadEnv([List<String> dotEnvPaths = const []]) {
+    final merged = <String, String>{};
+    for (final path in dotEnvPaths) {
+      final f = File(path);
+      if (!f.existsSync()) continue;
+      for (final rawLine in f.readAsLinesSync()) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith('#')) continue;
+        final eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        final key = line.substring(0, eq).trim();
+        var val = line.substring(eq + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) ||
+            (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.substring(1, val.length - 1);
+        }
+        if (key.isNotEmpty && val.isNotEmpty) {
+          merged[key] = val;
+        }
+      }
+    }
+    for (final e in Platform.environment.entries) {
+      if (e.value.trim().isNotEmpty) {
+        merged[e.key] = e.value;
+      }
+    }
+    return merged;
   }
 
   static String sha256Hex(String input) =>
@@ -134,6 +172,8 @@ class AnticServer {
         );
 
     // Hybrid Mode A: Seed initial admin from env vars if no owner exists yet.
+    // Marks mustChangePassword=true so first login forces credential rotation
+    // into the database; subsequent boots use the DB credentials directly.
     if (seedAdminEmail.trim().isNotEmpty &&
         seedAdminPassword.trim().isNotEmpty &&
         await _store!.getAdminUser() == null) {
@@ -143,6 +183,7 @@ class AnticServer {
         email: seedAdminEmail.trim(),
         salt: salt,
         passwordHash: hashPassword(seedAdminPassword.trim(), salt),
+        mustChangePassword: true,
       );
     }
 
@@ -174,7 +215,7 @@ class AnticServer {
     );
     res.headers.set(
       'Access-Control-Allow-Headers',
-      'Authorization, Content-Type, X-Antic-Token',
+      'Accept, Authorization, Content-Type, X-Antic-Token',
     );
   }
 
@@ -323,6 +364,7 @@ class AnticServer {
         await _sendJson(res, HttpStatus.ok, {
           'setupRequired': !allowUnauthenticated && admin == null,
           'authenticated': await _isAuthorized(req),
+          'mustChangePassword': admin?['mustChangePassword'] == true,
           'databaseEngine': _store!.engineName,
           if (sess != null)
             'user': {'name': sess['name'], 'email': sess['email']},
@@ -436,6 +478,7 @@ class AnticServer {
         _setSessionCookie(req, res, rawToken);
         await _sendJson(res, HttpStatus.ok, {
           'authenticated': true,
+          'mustChangePassword': admin['mustChangePassword'] == true,
           'token': rawToken,
           'user': {'name': name, 'email': expectedEmail},
         });
@@ -494,18 +537,33 @@ class AnticServer {
             });
             return;
           }
+          final newName = (body['newName']?.toString() ?? '').trim();
+          final newEmail = (body['newEmail']?.toString() ?? '')
+              .trim()
+              .toLowerCase();
+          final finalName = newName.isNotEmpty
+              ? newName
+              : (admin['name']?.toString() ?? 'Admin');
+          final finalEmail = newEmail.contains('@')
+              ? newEmail
+              : (admin['email']?.toString() ?? '');
           final newSalt = generateToken(16);
           await _store!.upsertAdminUser(
-            name: admin['name']?.toString() ?? 'Admin',
-            email: admin['email']?.toString() ?? '',
+            name: finalName,
+            email: finalEmail,
             salt: newSalt,
             passwordHash: hashPassword(newPw, newSalt),
+            mustChangePassword: false,
           );
           final currentRaw = _extractRawToken(req);
           await _store!.deleteSessionsExceptHash(
             currentRaw != null ? sha256Hex(currentRaw) : null,
           );
-          await _sendJson(res, HttpStatus.ok, {'changed': true});
+          await _sendJson(res, HttpStatus.ok, {
+            'changed': true,
+            'mustChangePassword': false,
+            'user': {'name': finalName, 'email': finalEmail},
+          });
           return;
         }
 
@@ -591,9 +649,43 @@ class AnticServer {
           return;
         }
 
+        if (path == '/api/v1/provisioning/status' && req.method == 'GET') {
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'apiVersion': 1,
+            'provisioningAuthorized': true,
+          });
+          return;
+        }
+
         if (path == '/api/v1/workspaces' && req.method == 'GET') {
+          if (onListWorkspaces != null) {
+            final workspaces = await onListWorkspaces!();
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'workspaces': workspaces,
+            });
+            return;
+          }
           final workspaces = await _store!.listWorkspaces();
-          await _sendJson(res, HttpStatus.ok, {'workspaces': workspaces});
+          if (workspaces.isEmpty) {
+            final fallback = {
+              'id': 'ws-default',
+              'name': 'Local ANTIC Workspace',
+              'description': 'Hosted on ${Platform.localHostname}',
+              'deployment': 'self_hosted',
+              'location': dataDir.path,
+              'createdAt': DateTime.now().toUtc().toIso8601String(),
+            };
+            await _store!.insertWorkspace(fallback);
+            workspaces.add(fallback);
+          }
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'apiVersion': 1,
+            'workspaces': workspaces,
+          });
           return;
         }
 
@@ -606,6 +698,18 @@ class AnticServer {
           if (name.isEmpty) {
             await _sendJson(res, HttpStatus.badRequest, {
               'error': 'Field "name" is required.',
+            });
+            return;
+          }
+          if (onCreateWorkspace != null) {
+            final created = await onCreateWorkspace!(
+              name: name,
+              description: body['description']?.toString(),
+            );
+            await _sendJson(res, HttpStatus.created, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'workspace': created,
             });
             return;
           }
@@ -625,12 +729,17 @@ class AnticServer {
           final entry = {
             'id': id,
             'name': name,
+            'description': body['description']?.toString(),
             'deployment': 'self_hosted',
             'location': wsPath,
             'createdAt': DateTime.now().toUtc().toIso8601String(),
           };
           await _store!.insertWorkspace(entry);
-          await _sendJson(res, HttpStatus.created, entry);
+          await _sendJson(res, HttpStatus.created, {
+            'service': 'antic',
+            'apiVersion': 1,
+            'workspace': entry,
+          });
           return;
         }
 
@@ -687,11 +796,7 @@ class AnticServer {
     final subtitle = isSetup
         ? 'First-time setup: create your owner credentials to unlock this ANTIC server.'
         : 'Authenticate to access your self-hosted ANTIC workspace.';
-    final endpoint = isSetup ? '/api/v1/auth/setup' : '/api/v1/auth/login';
     final btnLabel = isSetup ? 'Create Account & Launch' : 'Sign In';
-    final nameField = isSetup
-        ? '<label>Your Name<input id="name" type="text" required placeholder="Adam" autocomplete="name"/></label>'
-        : '';
 
     res.write('''<!doctype html>
 <html lang="en">
@@ -719,33 +824,74 @@ class AnticServer {
 </head>
 <body>
   <form class="card" id="f">
-    <h1>$heading</h1>
-    <p>$subtitle</p>
-    $nameField
-    <label>Email<input id="email" type="email" required placeholder="you@domain.com" autocomplete="email"/></label>
-    <label>Password<input id="pw" type="password" required minlength="8" placeholder="Minimum 8 characters" autocomplete="${isSetup ? 'new-password' : 'current-password'}"/></label>
-    <button type="submit">$btnLabel</button>
+    <h1 id="h">$heading</h1>
+    <p id="sub">$subtitle</p>
+    <div id="nameWrap" style="${isSetup ? '' : 'display:none'}">
+      <label>Your Name<input id="name" type="text" ${isSetup ? 'required' : ''} placeholder="Adam" autocomplete="name"/></label>
+    </div>
+    <label id="emailLbl">Email<input id="email" type="email" required placeholder="you@domain.com" autocomplete="email"/></label>
+    <label id="pwLbl">Password<input id="pw" type="password" required minlength="8" placeholder="Minimum 8 characters" autocomplete="${isSetup ? 'new-password' : 'current-password'}"/></label>
+    <div id="confirmWrap" style="display:none">
+      <label>Confirm Password<input id="confirmPw" type="password" minlength="8" placeholder="Confirm password" autocomplete="new-password"/></label>
+    </div>
+    <button type="submit" id="btn">$btnLabel</button>
     <div id="err"></div>
   </form>
   <script>
+    let mode = '${isSetup ? 'setup' : 'login'}';
+    let initialPw = '';
     document.getElementById('f').addEventListener('submit', async (e) => {
       e.preventDefault();
       const err = document.getElementById('err');
       err.textContent = '';
+      if (mode === 'rotate') {
+        const name = document.getElementById('name').value.trim();
+        const email = document.getElementById('email').value.trim();
+        const pw = document.getElementById('pw').value;
+        const cpw = document.getElementById('confirmPw').value;
+        if (!name) { err.textContent = 'Please enter your name.'; return; }
+        if (pw !== cpw) { err.textContent = 'Passwords do not match.'; return; }
+        const res = await fetch('/api/v1/auth/change-password', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ currentPassword: initialPw, newName: name, newEmail: email, newPassword: pw }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) { location.reload(); }
+        else { err.textContent = data.error || 'Failed to save credentials.'; }
+        return;
+      }
       const payload = {
         email: document.getElementById('email').value.trim(),
         password: document.getElementById('pw').value,
       };
-      const nameEl = document.getElementById('name');
-      if (nameEl) payload.name = nameEl.value.trim();
-      const res = await fetch('$endpoint', {
+      if (mode === 'setup') payload.name = document.getElementById('name').value.trim();
+      const res = await fetch(mode === 'setup' ? '/api/v1/auth/setup' : '/api/v1/auth/login', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) { location.reload(); }
-      else { err.textContent = data.error || 'Authentication failed.'; }
+      if (res.ok) {
+        if (data.mustChangePassword) {
+          mode = 'rotate';
+          initialPw = payload.password;
+          document.getElementById('h').textContent = 'Create Your Account';
+          document.getElementById('sub').textContent = 'Initial .env credentials verified. Now create your permanent name, email, and password to save in the database.';
+          document.getElementById('nameWrap').style.display = '';
+          document.getElementById('name').required = true;
+          document.getElementById('confirmWrap').style.display = '';
+          document.getElementById('confirmPw').required = true;
+          document.getElementById('email').value = '';
+          document.getElementById('pw').value = '';
+          document.getElementById('confirmPw').value = '';
+          document.getElementById('btn').textContent = 'Create Account & Launch';
+        } else {
+          location.reload();
+        }
+      } else {
+        err.textContent = data.error || 'Authentication failed.';
+      }
     });
   </script>
 </body>

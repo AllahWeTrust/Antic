@@ -6,8 +6,12 @@ import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../domain/workspace/deployment.dart';
 import '../../server/antic_http_server.dart';
 import '../app_prefs_provider.dart';
+import '../providers.dart';
+import '../workspace/workspace_list_controller.dart';
+import '../workspace/workspace_service.dart';
 import 'local_host_controller.dart';
 
 class _IoLocalHostController extends LocalHostControllerBase {
@@ -82,13 +86,61 @@ class _IoLocalHostController extends LocalHostControllerBase {
 
       final dataDir = await _serverDataDir();
       final webDir = await _webAssetsDir();
+      final docs = await getApplicationDocumentsDirectory();
+      final env = AnticServer.loadEnv([
+        p.join(docs.path, 'ANTIC', '.env'),
+        p.join(Directory.current.path, '.env'),
+      ]);
       final srv = AnticServer(
         host: '0.0.0.0',
         port: targetPort,
         dataDir: dataDir,
         webDir: webDir,
+        databaseUrl: (env['DATABASE_URL'] ?? '').trim(),
         accessToken: token,
-        ollamaHost: 'http://127.0.0.1:11434',
+        seedAdminName: (env['ANTIC_ADMIN_NAME'] ?? '').trim(),
+        seedAdminEmail: (env['ANTIC_ADMIN_EMAIL'] ?? '').trim(),
+        seedAdminPassword: (env['ANTIC_ADMIN_PASSWORD'] ?? '').trim(),
+        ollamaHost: (env['OLLAMA_HOST'] ?? '').trim().isNotEmpty
+            ? env['OLLAMA_HOST']!.trim()
+            : 'http://127.0.0.1:11434',
+        comfyUiHost: (env['COMFYUI_HOST'] ?? '').trim(),
+        onListWorkspaces: () async {
+          final page = await ref
+              .read(workspaceServiceProvider)
+              .fetchPage(limit: 200);
+          return [
+            for (final w in page.items)
+              {
+                'id': w.id,
+                'name': w.name,
+                'description': w.description,
+                'deployment': w.deployment.name,
+                'location': w.location,
+                'createdAt': w.createdAt.toIso8601String(),
+              },
+          ];
+        },
+        onCreateWorkspace: ({required String name, String? description}) async {
+          final ws = await ref
+              .read(workspaceServiceProvider)
+              .create(
+                CreateWorkspaceRequest(
+                  name: name,
+                  deployment: DeploymentType.local,
+                  description: description,
+                ),
+              );
+          ref.invalidate(workspaceListControllerProvider);
+          return {
+            'id': ws.id,
+            'name': ws.name,
+            'description': ws.description,
+            'deployment': ws.deployment.name,
+            'location': ws.location,
+            'createdAt': ws.createdAt.toIso8601String(),
+          };
+        },
       );
       await srv.start();
       _server = srv;

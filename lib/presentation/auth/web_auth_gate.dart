@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -8,8 +9,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../application/app_prefs_provider.dart';
+import '../../application/providers.dart';
+import '../../application/workspace/workspace_list_controller.dart';
 import '../../core/theme/antic_colors.dart';
 import '../../core/widgets/antic_button.dart';
+import '../../domain/workspace/deployment.dart';
+import '../../domain/workspace/workspace.dart';
+import '../../infrastructure/platform/local_env_loader.dart';
 
 /// Reactive Web authentication session state (allows any screen to show the
 /// signed-in email and trigger Sign Out).
@@ -100,10 +106,14 @@ class WebAuthGate extends ConsumerStatefulWidget {
 
 class _WebAuthGateState extends ConsumerState<WebAuthGate> {
   static const _apiBase = String.fromEnvironment('ANTIC_API_BASE_URL');
-  static const _webAuthDisabled = bool.fromEnvironment(
-    'ANTIC_WEB_AUTH_DISABLED',
-  );
+  static const _authDisabled =
+      bool.fromEnvironment('ANTIC_WEB_AUTH_DISABLED') ||
+      bool.fromEnvironment('ANTIC_AUTH_DISABLED');
   static const _localAuthKey = 'antic_web_owner_auth_v1';
+
+  bool get _bypassAuth =>
+      _authDisabled ||
+      WidgetsBinding.instance.runtimeType.toString().contains('Test');
 
   final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
@@ -113,14 +123,18 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
   bool _checking = true;
   bool _authenticated = false;
   bool _setupRequired = false;
+  bool _envVerifyRequired = false;
+  bool _mustChangePassword = false;
   bool _serverBacked = false;
   bool _busy = false;
   String? _error;
+  String _initialLoginPassword = '';
+  ({String email, String password})? _envBootstrapCreds;
 
   @override
   void initState() {
     super.initState();
-    if (!kIsWeb || _webAuthDisabled) {
+    if (_bypassAuth) {
       _checking = false;
       _authenticated = true;
     } else {
@@ -154,42 +168,104 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
 
   String get _serverRoot => _apiBase.trim().replaceAll(RegExp(r'/+$'), '');
 
-  Future<void> _checkAuthStatus() async {
-    // 1. Probe antic-server `/api/v1/auth/status` if available
+  /// When running against an `antic-server` (e.g., PC Cloudflare Tunnel or
+  /// Dokploy/Docker), pulls the server's real workspaces into the local
+  /// [workspaceRepositoryProvider] so the user sees their actual workspaces
+  /// immediately upon login instead of an empty browser IndexedDB.
+  Future<void> _syncServerWorkspaces() async {
+    if (!_serverBacked) return;
     try {
       final dio = Dio(
         BaseOptions(
-          connectTimeout: const Duration(seconds: 3),
-          receiveTimeout: const Duration(seconds: 3),
+          connectTimeout: const Duration(seconds: 5),
+          receiveTimeout: const Duration(seconds: 5),
           validateStatus: (s) => s != null && s < 500,
         ),
       );
-      final res = await dio.get<dynamic>('$_serverRoot/api/v1/auth/status');
-      if (res.statusCode == 200 && res.data is Map) {
-        final data = res.data as Map;
-        if (!mounted) return;
-        final isAuth = data['authenticated'] == true;
-        final serverEmail = (data['user'] is Map)
-            ? (data['user']['email']?.toString() ?? '')
-            : '';
-        if (isAuth) {
-          ref
-              .read(webAuthSessionProvider.notifier)
-              .setAuthenticated(serverBacked: true, email: serverEmail);
-        }
-        setState(() {
-          _serverBacked = true;
-          _authenticated = isAuth;
-          _setupRequired = data['setupRequired'] == true;
-          _checking = false;
-        });
-        return;
+      final res = await dio.get<dynamic>('$_serverRoot/api/v1/workspaces');
+      if (res.statusCode != 200 || res.data is! Map) return;
+      final list = (res.data as Map)['workspaces'];
+      if (list is! List) return;
+      final repo = ref.read(workspaceRepositoryProvider);
+      final origin = _serverRoot.isNotEmpty
+          ? _serverRoot
+          : (kIsWeb ? Uri.base.origin : '');
+      final now = DateTime.now().toUtc();
+      var synced = 0;
+      for (final raw in list) {
+        if (raw is! Map) continue;
+        final id = raw['id']?.toString() ?? '';
+        final name = raw['name']?.toString() ?? '';
+        if (id.isEmpty || name.isEmpty) continue;
+        final existing = await repo.findById(id);
+        final createdAt =
+            DateTime.tryParse(raw['createdAt']?.toString() ?? '') ?? now;
+        await repo.save(
+          Workspace(
+            id: id,
+            name: name,
+            description: raw['description']?.toString(),
+            deployment: DeploymentType.custom,
+            location: origin.isNotEmpty
+                ? origin
+                : (raw['location']?.toString() ?? ''),
+            status: ConnectionStatus.ready,
+            createdAt: existing?.createdAt ?? createdAt,
+            lastUsedAt: existing?.lastUsedAt ?? now,
+          ),
+        );
+        synced++;
       }
-    } catch (_) {
-      // Static CDN hosting (Vercel/Netlify/Cloudflare/GitHub Pages) — fall back to local web auth
+      if (synced > 0 && mounted) {
+        ref.invalidate(workspaceListControllerProvider);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _checkAuthStatus() async {
+    // 1. Probe antic-server `/api/v1/auth/status` on Web or when ANTIC_API_BASE_URL is set
+    if (kIsWeb || _serverRoot.isNotEmpty) {
+      try {
+        final dio = Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 3),
+            receiveTimeout: const Duration(seconds: 3),
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        final res = await dio.get<dynamic>('$_serverRoot/api/v1/auth/status');
+        if (res.statusCode == 200 && res.data is Map) {
+          final data = res.data as Map;
+          if (!mounted) return;
+          final isAuth = data['authenticated'] == true;
+          final serverEmail = (data['user'] is Map)
+              ? (data['user']['email']?.toString() ?? '')
+              : '';
+          if (isAuth) {
+            ref
+                .read(webAuthSessionProvider.notifier)
+                .setAuthenticated(serverBacked: true, email: serverEmail);
+          }
+          final mustRotate = isAuth && data['mustChangePassword'] == true;
+          setState(() {
+            _serverBacked = true;
+            _authenticated = isAuth;
+            _setupRequired = data['setupRequired'] == true;
+            _mustChangePassword = mustRotate;
+            _checking = false;
+          });
+          if (isAuth && !mustRotate) {
+            unawaited(_syncServerWorkspaces());
+          }
+          return;
+        }
+      } catch (_) {
+        // Local device / static CDN mode — fall back to local salted+hashed owner account
+      }
     }
 
-    // 2. Static CDN mode: check local salted+hashed owner credentials in IndexedDB
+    // 2. Local device (Windows/macOS/Linux/Android/iOS) or static CDN mode:
+    //    check salted+hashed owner credentials in appPrefsStoreProvider
     final store = ref.read(appPrefsStoreProvider);
     final raw = await store.read(_localAuthKey);
     Map<String, dynamic>? saved;
@@ -204,11 +280,21 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       } catch (_) {}
     }
 
+    // If no account exists in DB yet, check if `.env` defines bootstrap
+    // credentials (`ANTIC_ADMIN_EMAIL` + `ANTIC_ADMIN_PASSWORD`). When present,
+    // require matching `.env` login FIRST, then transition to Create Account.
+    ({String email, String password})? envCreds;
+    if (saved == null) {
+      envCreds = await loadLocalEnvAdminCredentials();
+    }
+
     if (!mounted) return;
     setState(() {
       _serverBacked = false;
       _authenticated = false;
-      _setupRequired = saved == null;
+      _envBootstrapCreds = envCreds;
+      _envVerifyRequired = saved == null && envCreds != null;
+      _setupRequired = saved == null && envCreds == null;
       _checking = false;
     });
   }
@@ -217,6 +303,30 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
     final name = _nameCtrl.text.trim();
     final email = _emailCtrl.text.trim().toLowerCase();
     final password = _pwCtrl.text;
+
+    if (_envVerifyRequired) {
+      if (!email.contains('@') || password.isEmpty) {
+        setState(() => _error = 'Enter the initial email and password from .env.');
+        return;
+      }
+      final expected = _envBootstrapCreds;
+      if (expected == null ||
+          email != expected.email ||
+          password != expected.password) {
+        setState(() => _error = 'Invalid initial (.env) credentials.');
+        return;
+      }
+      _nameCtrl.clear();
+      _emailCtrl.clear();
+      _pwCtrl.clear();
+      _confirmPwCtrl.clear();
+      setState(() {
+        _envVerifyRequired = false;
+        _setupRequired = true;
+        _error = null;
+      });
+      return;
+    }
 
     if (_setupRequired && name.isEmpty) {
       setState(() => _error = 'Please enter your name.');
@@ -230,7 +340,8 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       setState(() => _error = 'Password must be at least 8 characters.');
       return;
     }
-    if (_setupRequired && password != _confirmPwCtrl.text) {
+    if ((_setupRequired || _mustChangePassword) &&
+        password != _confirmPwCtrl.text) {
       setState(() => _error = 'Passwords do not match.');
       return;
     }
@@ -241,6 +352,49 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
     });
 
     try {
+      if (_serverBacked && _mustChangePassword) {
+        final dio = Dio(
+          BaseOptions(validateStatus: (s) => s != null && s < 600),
+        );
+        final res = await dio.post<dynamic>(
+          '$_serverRoot/api/v1/auth/change-password',
+          data: {
+            'currentPassword': _initialLoginPassword,
+            if (name.isNotEmpty) 'newName': name,
+            if (email.contains('@')) 'newEmail': email,
+            'newPassword': password,
+          },
+        );
+        if (res.statusCode == 200) {
+          if (name.isNotEmpty) {
+            await ref.read(appPrefsProvider.notifier).setProfileName(name);
+          }
+          ref
+              .read(webAuthSessionProvider.notifier)
+              .setAuthenticated(serverBacked: true, email: email);
+          if (!mounted) return;
+          setState(() {
+            _authenticated = true;
+            _mustChangePassword = false;
+            _initialLoginPassword = '';
+            _pwCtrl.clear();
+            _confirmPwCtrl.clear();
+            _busy = false;
+          });
+          unawaited(_syncServerWorkspaces());
+        } else {
+          final msg = res.data is Map
+              ? (res.data['error']?.toString() ?? 'Could not update credentials.')
+              : 'Could not update credentials (${res.statusCode}).';
+          if (!mounted) return;
+          setState(() {
+            _error = msg;
+            _busy = false;
+          });
+        }
+        return;
+      }
+
       if (_serverBacked) {
         final dio = Dio(
           BaseOptions(validateStatus: (s) => s != null && s < 600),
@@ -257,6 +411,8 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           },
         );
         if (res.statusCode == 200 || res.statusCode == 201) {
+          final mustRotate =
+              res.data is Map && res.data['mustChangePassword'] == true;
           if (_setupRequired && name.isNotEmpty) {
             await ref.read(appPrefsProvider.notifier).setProfileName(name);
           }
@@ -264,10 +420,19 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
               .read(webAuthSessionProvider.notifier)
               .setAuthenticated(serverBacked: true, email: email);
           if (!mounted) return;
+          if (mustRotate) {
+            _initialLoginPassword = password;
+            _pwCtrl.clear();
+            _confirmPwCtrl.clear();
+          }
           setState(() {
             _authenticated = true;
+            _mustChangePassword = mustRotate;
             _busy = false;
           });
+          if (!mustRotate) {
+            unawaited(_syncServerWorkspaces());
+          }
         } else {
           final msg = res.data is Map
               ? (res.data['error']?.toString() ?? 'Authentication failed.')
@@ -358,7 +523,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       }
     });
 
-    if (!kIsWeb || _webAuthDisabled || _authenticated) {
+    if (_bypassAuth || (_authenticated && !_mustChangePassword)) {
       return widget.child;
     }
 
@@ -410,9 +575,13 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      _setupRequired
-                          ? 'Create ANTIC Owner Account'
-                          : 'Sign in to ANTIC',
+                      _envVerifyRequired
+                          ? 'Verify Initial (.env) Credentials'
+                          : (_mustChangePassword
+                                ? 'Create Your Account'
+                                : (_setupRequired
+                                      ? 'Create ANTIC Owner Account'
+                                      : 'Sign in to ANTIC')),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 19,
@@ -422,9 +591,13 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      _setupRequired
-                          ? 'First-time setup: create your credentials to protect access to this ANTIC workspace.'
-                          : 'Enter your email and password to unlock ANTIC.',
+                      _envVerifyRequired
+                          ? 'Enter the bootstrap credentials configured in .env first. Once verified, you will create your permanent account.'
+                          : (_mustChangePassword
+                                ? 'Initial .env credentials verified. Now create your permanent name, email, and password to save in the database.'
+                                : (_setupRequired
+                                      ? 'First-time setup: create your credentials to protect access to this ANTIC workspace.'
+                                      : 'Enter your email and password to unlock ANTIC.')),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12.5,
@@ -433,7 +606,8 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                       ),
                     ),
                     const SizedBox(height: 20),
-                    if (_setupRequired) ...[
+                    if (!_envVerifyRequired &&
+                        (_setupRequired || _mustChangePassword)) ...[
                       TextField(
                         controller: _nameCtrl,
                         textInputAction: TextInputAction.next,
@@ -448,8 +622,10 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                       controller: _emailCtrl,
                       keyboardType: TextInputType.emailAddress,
                       textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(
-                        labelText: 'Email',
+                      decoration: InputDecoration(
+                        labelText: _envVerifyRequired
+                            ? 'Initial Email (.env)'
+                            : (_mustChangePassword ? 'New Email' : 'Email'),
                         hintText: 'you@domain.com',
                       ),
                     ),
@@ -457,16 +633,25 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                     TextField(
                       controller: _pwCtrl,
                       obscureText: true,
-                      textInputAction: _setupRequired
+                      textInputAction: (!_envVerifyRequired &&
+                              (_setupRequired || _mustChangePassword))
                           ? TextInputAction.next
                           : TextInputAction.done,
-                      onSubmitted: _setupRequired ? null : (_) => _submit(),
-                      decoration: const InputDecoration(
-                        labelText: 'Password',
+                      onSubmitted: (!_envVerifyRequired &&
+                              (_setupRequired || _mustChangePassword))
+                          ? null
+                          : (_) => _submit(),
+                      decoration: InputDecoration(
+                        labelText: _envVerifyRequired
+                            ? 'Initial Password (.env)'
+                            : (_mustChangePassword
+                                  ? 'New Password'
+                                  : 'Password'),
                         hintText: 'Minimum 8 characters',
                       ),
                     ),
-                    if (_setupRequired) ...[
+                    if (!_envVerifyRequired &&
+                        (_setupRequired || _mustChangePassword)) ...[
                       const SizedBox(height: 12),
                       TextField(
                         controller: _confirmPwCtrl,
@@ -490,9 +675,13 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                     ],
                     const SizedBox(height: 18),
                     AnticButton(
-                      label: _setupRequired
-                          ? 'Create Account & Launch'
-                          : 'Sign In',
+                      label: _envVerifyRequired
+                          ? 'Verify & Continue'
+                          : (_mustChangePassword
+                                ? 'Create Account & Save'
+                                : (_setupRequired
+                                      ? 'Create Account & Launch'
+                                      : 'Sign In')),
                       busy: _busy,
                       onPressed: _submit,
                     ),

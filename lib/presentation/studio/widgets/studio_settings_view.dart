@@ -130,8 +130,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                         ),
                       ],
                     ),
-                    if (kIsWeb &&
-                        ref.watch(webAuthSessionProvider).authenticated) ...[
+                    if (ref.watch(webAuthSessionProvider).authenticated) ...[
                       const SizedBox(height: Gap.md),
                       const Divider(height: 1),
                       const SizedBox(height: Gap.md),
@@ -141,7 +140,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                             child: Text(
                               ref.watch(webAuthSessionProvider).email.isNotEmpty
                                   ? 'Signed in as ${ref.watch(webAuthSessionProvider).email}'
-                                  : 'Signed in to ANTIC Web',
+                                  : 'Signed in to ANTIC',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
