@@ -23,6 +23,9 @@ class _StubLocalHostController extends LocalHostControllerBase {
   Future<void> setMinimizeToTray(bool enabled) async {}
 
   @override
+  void notifyWorkspaceChanged(String workspaceId) {}
+
+  @override
   Future<void> shutdownAll() async {}
 }
 

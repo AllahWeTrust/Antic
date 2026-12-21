@@ -4,15 +4,19 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart' show Offset, Size;
 import 'package:uuid/uuid.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
 import '../../domain/agent/agent_types.dart';
+import '../../domain/workspace/deployment.dart';
+import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
 import '../../infrastructure/agent/agent_templates.dart';
 import '../../infrastructure/agent/sample_agent_seeder.dart';
 import '../app_prefs_provider.dart';
 import '../providers.dart';
+import '../server/local_host_controller.dart';
 import '../server/workspace_sync_service.dart';
 
 /// A model configured at the workspace level (either running directly inside
@@ -375,7 +379,9 @@ class StudioController extends Notifier<StudioState> {
   int _nextZ = 1;
   final List<Timer> _pulseTimers = [];
   Timer? _remotePushDebounce;
-  Timer? _remotePullPoller;
+  Timer? _wsReconnectTimer;
+  WebSocketChannel? _syncSocket;
+  StreamSubscription<dynamic>? _syncSocketSub;
   String? _lastRemoteSyncSig;
   bool _remoteSyncInFlight = false;
 
@@ -388,7 +394,9 @@ class StudioController extends Notifier<StudioState> {
         t.cancel();
       }
       _remotePushDebounce?.cancel();
-      _remotePullPoller?.cancel();
+      _wsReconnectTimer?.cancel();
+      unawaited(_syncSocketSub?.cancel());
+      unawaited(_syncSocket?.sink.close());
     });
     Future.microtask(_load);
     return StudioState(workspaceId: workspaceId);
@@ -437,39 +445,96 @@ class StudioController extends Notifier<StudioState> {
     final sig = await _syncService.pullFromRemoteWithSignature(ws);
     if (sig != null) {
       _lastRemoteSyncSig = sig;
-      _startRemoteSyncPoller(ws);
+      unawaited(_connectRemoteWebSocket(ws));
     }
   }
 
-  void _startRemoteSyncPoller(Workspace ws) {
-    if (_remotePullPoller != null) return;
-    _remotePullPoller = Timer.periodic(const Duration(seconds: 4), (_) async {
-      if (!ref.mounted ||
-          _remoteSyncInFlight ||
-          _remotePushDebounce?.isActive == true) {
-        return;
+  Future<void> _connectRemoteWebSocket(Workspace ws) async {
+    if (!ref.mounted || ws.deployment != DeploymentType.custom) return;
+    final loc = ws.location.trim();
+    if (loc.isEmpty) return;
+    Uri httpOrigin;
+    try {
+      httpOrigin = parseServerAddress(loc);
+    } catch (_) {
+      return;
+    }
+    final wsScheme = httpOrigin.scheme == 'https' ? 'wss' : 'ws';
+    final wsUri = Uri(
+      scheme: wsScheme,
+      host: httpOrigin.host,
+      port: httpOrigin.hasPort ? httpOrigin.port : null,
+      path: '/api/v1/workspaces/${Uri.encodeComponent(workspaceId)}/ws',
+    );
+    await _syncSocketSub?.cancel();
+    try {
+      await _syncSocket?.sink.close();
+    } catch (_) {}
+
+    try {
+      final token = (await ref
+                  .read(appPrefsStoreProvider)
+                  .read('remote_token_${httpOrigin.origin}'))
+              ?.trim() ??
+          '';
+      final channel = WebSocketChannel.connect(wsUri);
+      _syncSocket = channel;
+      if (token.isNotEmpty) {
+        channel.sink.add(jsonEncode({'type': 'auth', 'token': token}));
       }
-      _remoteSyncInFlight = true;
-      try {
-        final nextSig = await _syncService.pullFromRemoteWithSignature(
-          ws,
-          previousSignature: _lastRemoteSyncSig,
-        );
-        if (nextSig != null && nextSig != _lastRemoteSyncSig && ref.mounted) {
-          _lastRemoteSyncSig = nextSig;
-          await _reloadFromLocalRepo();
-        }
-      } finally {
-        _remoteSyncInFlight = false;
-      }
+      _syncSocketSub = channel.stream.listen(
+        (raw) async {
+          if (!ref.mounted) return;
+          try {
+            final msg = jsonDecode(raw.toString());
+            if (msg is Map && msg['type'] == 'workspace_changed') {
+              if (_remoteSyncInFlight || _remotePushDebounce?.isActive == true) {
+                return;
+              }
+              _remoteSyncInFlight = true;
+              try {
+                final nextSig = await _syncService.pullFromRemoteWithSignature(
+                  ws,
+                  previousSignature: _lastRemoteSyncSig,
+                );
+                if (nextSig != null &&
+                    nextSig != _lastRemoteSyncSig &&
+                    ref.mounted) {
+                  _lastRemoteSyncSig = nextSig;
+                  await _reloadFromLocalRepo();
+                }
+              } finally {
+                _remoteSyncInFlight = false;
+              }
+            }
+          } catch (_) {}
+        },
+        onDone: () => _scheduleWsReconnect(ws),
+        onError: (_) => _scheduleWsReconnect(ws),
+        cancelOnError: true,
+      );
+    } catch (_) {
+      _scheduleWsReconnect(ws);
+    }
+  }
+
+  void _scheduleWsReconnect(Workspace ws) {
+    if (!ref.mounted) return;
+    _wsReconnectTimer?.cancel();
+    _wsReconnectTimer = Timer(const Duration(seconds: 3), () {
+      if (ref.mounted) unawaited(_connectRemoteWebSocket(ws));
     });
   }
 
   /// Debounced push to the host `antic-server` whenever any edit occurs on a
-  /// connected remote workspace (agents, links, positions, sidebar, prefs).
+  /// connected remote workspace, OR instant WebSocket broadcast when editing on
+  /// the host Desktop machine so all connected browsers update immediately.
   void _scheduleRemotePush() {
+    ref
+        .read(localHostControllerProvider.notifier)
+        .notifyWorkspaceChanged(workspaceId);
     _remotePushDebounce?.cancel();
-    _remotePushDebounce = Timer(const Duration(milliseconds: 450), () {
+    _remotePushDebounce = Timer(const Duration(milliseconds: 350), () {
       unawaited(_pushRemoteAgentsIfConnected());
     });
   }
@@ -963,7 +1028,7 @@ class StudioController extends Notifier<StudioState> {
         inspectorOpen: true,
       );
     }
-    unawaited(_pushRemoteAgentsIfConnected());
+    _scheduleRemotePush();
     return agent;
   }
 

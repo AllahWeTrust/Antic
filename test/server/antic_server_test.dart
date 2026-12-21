@@ -528,5 +528,27 @@ void main() {
     expect((body['agents'] as List).length, 1);
     expect(((body['agents'] as List).first as Map)['name'], 'hey');
     expect((body['models'] as List).length, 1);
+
+    // Real-time WebSocket notification on workspace change
+    final ws = await WebSocket.connect(
+      'ws://127.0.0.1:${server.boundPort}/api/v1/workspaces/ws-sync-1/ws',
+    );
+    addTearDown(ws.close);
+    final events = <Map<String, dynamic>>[];
+    final sub = ws.listen((raw) {
+      events.add(jsonDecode(raw.toString()) as Map<String, dynamic>);
+    });
+    addTearDown(sub.cancel);
+    ws.add(jsonEncode({'type': 'auth', 'token': 'sync-secret-tok'}));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    server.broadcastWorkspaceChanged('ws-sync-1', reason: 'desktop_edit');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(events.any((e) => e['type'] == 'ready'), isTrue);
+    expect(
+      events.any(
+        (e) => e['type'] == 'workspace_changed' && e['workspaceId'] == 'ws-sync-1',
+      ),
+      isTrue,
+    );
   });
 }

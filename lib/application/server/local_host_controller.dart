@@ -68,6 +68,7 @@ abstract class LocalHostControllerBase extends Notifier<LocalHostState> {
   Future<void> stopCloudflareTunnel();
   Future<void> rotateAccessToken();
   Future<void> setMinimizeToTray(bool enabled);
+  void notifyWorkspaceChanged(String workspaceId);
   Future<void> shutdownAll();
 }
 

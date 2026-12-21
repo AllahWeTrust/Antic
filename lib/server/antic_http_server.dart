@@ -99,6 +99,31 @@ class AnticServer {
   final Map<String, ({String provider, DateTime expiresAt})> _oauthStates = {};
   final Map<String, ({String kind, DateTime expiresAt, String rpId, String origin})>
       _webAuthnChallenges = {};
+  final Map<String, Set<WebSocket>> _workspaceSockets = {};
+
+  /// Broadcasts a real-time change notification over WebSocket to all remote
+  /// clients subscribed to [workspaceId] so they pull fresh state immediately.
+  void broadcastWorkspaceChanged(String workspaceId, {String reason = 'updated'}) {
+    final sockets = _workspaceSockets[workspaceId];
+    if (sockets == null || sockets.isEmpty) return;
+    final msg = jsonEncode({
+      'type': 'workspace_changed',
+      'workspaceId': workspaceId,
+      'reason': reason,
+      'ts': DateTime.now().toUtc().toIso8601String(),
+    });
+    final dead = <WebSocket>[];
+    for (final ws in sockets) {
+      try {
+        ws.add(msg);
+      } catch (_) {
+        dead.add(ws);
+      }
+    }
+    for (final d in dead) {
+      sockets.remove(d);
+    }
+  }
 
   List<String> get configuredOAuthProviders => [
     if (googleClientId.trim().isNotEmpty && googleClientSecret.trim().isNotEmpty)
@@ -252,6 +277,14 @@ class AnticServer {
   }
 
   Future<void> stop() async {
+    for (final set in _workspaceSockets.values) {
+      for (final ws in set) {
+        try {
+          await ws.close();
+        } catch (_) {}
+      }
+    }
+    _workspaceSockets.clear();
     await _server?.close(force: true);
     _server = null;
     _proxyClient.close(force: true);
@@ -590,6 +623,18 @@ class AnticServer {
         return;
       }
 
+      // 2d. Real-time Workspace Sync WebSocket (`/api/v1/workspaces/<id>/ws`)
+      if (path.startsWith('/api/v1/workspaces/') && path.endsWith('/ws')) {
+        final wsId = Uri.decodeComponent(
+          path.substring(
+            '/api/v1/workspaces/'.length,
+            path.length - '/ws'.length,
+          ),
+        );
+        await _handleWorkspaceWebSocket(req, wsId);
+        return;
+      }
+
       // 3. Protected API endpoints
       if (path.startsWith('/api/')) {
         if (!await _isAuthorized(req)) {
@@ -842,6 +887,7 @@ class AnticServer {
               await snapshotFile.parent.create(recursive: true);
               await snapshotFile.writeAsString(jsonEncode(body));
             }
+            broadcastWorkspaceChanged(wsId, reason: 'sync_put');
             await _sendJson(res, HttpStatus.ok, {
               'service': 'antic',
               'apiVersion': 1,
@@ -1208,6 +1254,66 @@ class AnticServer {
 </body>
 </html>''');
     await res.close();
+  }
+
+  Future<void> _handleWorkspaceWebSocket(
+    HttpRequest req,
+    String workspaceId,
+  ) async {
+    final alreadyAuthed = await _isAuthorized(req);
+    final socket = await WebSocketTransformer.upgrade(req);
+    var authed = alreadyAuthed;
+
+    void register() {
+      _workspaceSockets.putIfAbsent(workspaceId, () => <WebSocket>{}).add(socket);
+      try {
+        socket.add(
+          jsonEncode({
+            'type': 'ready',
+            'workspaceId': workspaceId,
+          }),
+        );
+      } catch (_) {}
+    }
+
+    if (authed) {
+      register();
+    }
+
+    socket.listen(
+      (raw) async {
+        if (authed) return;
+        try {
+          final decoded = jsonDecode(raw.toString());
+          if (decoded is Map && decoded['type'] == 'auth') {
+            final tok = decoded['token']?.toString().trim() ?? '';
+            if (tok.isNotEmpty) {
+              final hash = sha256Hex(tok);
+              final ok =
+                  (accessToken.isNotEmpty &&
+                      _constantTimeEquals(tok, accessToken)) ||
+                  await _store!.findValidSessionByHash(hash) != null ||
+                  await _store!.findApiTokenByHash(hash) != null;
+              if (ok) {
+                authed = true;
+                register();
+                return;
+              }
+            }
+          }
+        } catch (_) {}
+        try {
+          await socket.close(WebSocketStatus.policyViolation, 'Unauthorized');
+        } catch (_) {}
+      },
+      onDone: () {
+        _workspaceSockets[workspaceId]?.remove(socket);
+      },
+      onError: (_) {
+        _workspaceSockets[workspaceId]?.remove(socket);
+      },
+      cancelOnError: true,
+    );
   }
 
   Future<void> _proxyRequest(

@@ -494,6 +494,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
   }
 
   @override
+  void notifyWorkspaceChanged(String workspaceId) {
+    _server?.broadcastWorkspaceChanged(workspaceId);
+  }
+
+  @override
   Future<void> shutdownAll() async {
     await stopLocalServer();
   }
