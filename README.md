@@ -138,7 +138,8 @@ antic.yourdomain.com {
 |---|---|---|
 | `ANTIC_HOST` | `0.0.0.0` | Bind address |
 | `ANTIC_PORT` | `8420` | HTTP port |
-| `ANTIC_DATA_DIR` | `/data` | Persistent storage for workspaces, models, and media |
+| `ANTIC_DATA_DIR` | `/data` | Persistent storage for SQLite DB, models, and media |
+| `DATABASE_URL` | *(SQLite default)* | Empty/`sqlite://...` → SQLite WAL; `postgres://...` → PostgreSQL; `mysql://...` / `mariadb://...` → MySQL/MariaDB |
 | `ANTIC_WEB_DIR` | `/app/web` | Compiled Flutter Web static assets (`build/web`) |
 | `ANTIC_ADMIN_NAME` | *(optional)* | Pre-seed admin display name on first boot |
 | `ANTIC_ADMIN_EMAIL` | *(optional)* | Pre-seed admin email (with `ANTIC_ADMIN_PASSWORD`, skips first-run setup) |

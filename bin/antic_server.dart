@@ -11,6 +11,7 @@ Future<void> main(List<String> args) async {
   final dataDirPath = env['ANTIC_DATA_DIR']?.trim().isNotEmpty == true
       ? env['ANTIC_DATA_DIR']!.trim()
       : '${Directory.current.path}${Platform.pathSeparator}antic-data';
+  final databaseUrl = (env['DATABASE_URL'] ?? '').trim();
 
   // CLI recovery: `antic-server --reset-password <new-password>`
   final resetIdx = args.indexOf('--reset-password');
@@ -21,16 +22,17 @@ Future<void> main(List<String> args) async {
       );
       exit(2);
     }
-    final ok = await AnticServer.resetPasswordOnDisk(
+    final ok = await AnticServer.resetPasswordInDatabase(
       dataDir: Directory(dataDirPath),
       newPassword: args[resetIdx + 1],
+      databaseUrl: databaseUrl,
     );
     if (!ok) {
-      stderr.writeln('No admin account found in $dataDirPath/auth.json.');
+      stderr.writeln('No admin account found in database.');
       exit(1);
     }
     stdout.writeln(
-      'Admin password updated and all active sessions revoked ($dataDirPath).',
+      'Admin password updated and all active sessions revoked.',
     );
     exit(0);
   }
@@ -52,6 +54,7 @@ Future<void> main(List<String> args) async {
     port: port,
     dataDir: Directory(dataDirPath),
     webDir: Directory(webDirPath),
+    databaseUrl: databaseUrl,
     accessToken: token,
     allowUnauthenticated: allowUnauth,
     seedAdminName: seedName,
@@ -70,6 +73,7 @@ Future<void> main(List<String> args) async {
   stdout.writeln('  Web Panel : http://$host:${server.boundPort}/');
   stdout.writeln('  Health    : http://$host:${server.boundPort}/api/v1/health');
   stdout.writeln('  Data Dir  : $dataDirPath');
+  stdout.writeln('  Database  : ${server.databaseEngine}');
   stdout.writeln('  Web Dir   : $webDirPath');
   if (ollamaHost.isNotEmpty) {
     stdout.writeln('  Ollama    : $ollamaHost  ->  /api/v1/proxy/ollama');

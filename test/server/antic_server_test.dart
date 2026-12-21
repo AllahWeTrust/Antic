@@ -219,11 +219,19 @@ void main() {
     expect(setCookieRaw, contains('Secure'));
     final sessionToken = loginBody['token'] as String;
 
-    // Raw session token must NEVER appear in sessions.json (only SHA-256 hash)
-    final sessionsJson = await File(
-      '${dataDir.path}${Platform.pathSeparator}sessions.json',
-    ).readAsString();
-    expect(sessionsJson, isNot(contains(sessionToken)));
+    // Verify SQLite DB file exists and ZERO flat JSON auth/session files exist
+    final dbFile = File(
+      '${dataDir.path}${Platform.pathSeparator}antic_server.sqlite',
+    );
+    expect(await dbFile.exists(), isTrue);
+    expect(
+      await File('${dataDir.path}${Platform.pathSeparator}sessions.json').exists(),
+      isFalse,
+    );
+    expect(
+      await File('${dataDir.path}${Platform.pathSeparator}auth.json').exists(),
+      isFalse,
+    );
 
     // 2. Restart server -> persisted session STILL authenticates
     await server.stop();

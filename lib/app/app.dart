@@ -3,9 +3,12 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../application/app_prefs_provider.dart';
+import '../application/server/local_host_controller.dart';
 import '../core/theme/antic_colors.dart';
 import '../core/theme/antic_theme.dart';
 import '../core/widgets/antic_keyboard_scroll.dart';
+import '../infrastructure/platform/desktop_tray_service.dart';
+import '../presentation/auth/web_auth_gate.dart';
 import '../presentation/onboarding/onboarding_screen.dart';
 import '../presentation/settings/app_settings_screen.dart';
 import '../presentation/studio/agent_studio_screen.dart';
@@ -75,9 +78,47 @@ class AnticApp extends ConsumerWidget {
       darkTheme: AnticTheme.fromPalette(prefs.darkPalette),
       themeMode: prefs.themeMode,
       routerConfig: ref.watch(routerProvider),
-      builder: (context, child) => AnticGlobalKeyboardScroll(
-        child: child ?? const SizedBox.shrink(),
+      builder: (context, child) => _DesktopTrayBinder(
+        child: AnticGlobalKeyboardScroll(
+          child: WebAuthGate(child: child ?? const SizedBox.shrink()),
+        ),
       ),
     );
+  }
+}
+
+class _DesktopTrayBinder extends ConsumerStatefulWidget {
+  const _DesktopTrayBinder({required this.child});
+  final Widget child;
+
+  @override
+  ConsumerState<_DesktopTrayBinder> createState() => _DesktopTrayBinderState();
+}
+
+class _DesktopTrayBinderState extends ConsumerState<_DesktopTrayBinder> {
+  late final DesktopTrayService _tray;
+
+  @override
+  void initState() {
+    super.initState();
+    _tray = createDesktopTrayService();
+    _tray.init(
+      shouldMinimizeToTrayOnClose: () =>
+          ref.read(localHostControllerProvider).minimizeToTrayOnClose,
+      onQuitRequested: () =>
+          ref.read(localHostControllerProvider.notifier).shutdownAll(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<LocalHostState>(localHostControllerProvider, (_, next) {
+      _tray.updateStatus(
+        serverRunning: next.serverRunning,
+        port: next.port,
+        publicUrl: next.publicUrl,
+      );
+    });
+    return widget.child;
   }
 }

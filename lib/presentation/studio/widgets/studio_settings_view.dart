@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
+import '../../../application/server/local_host_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
@@ -133,7 +134,10 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
               ),
               const SizedBox(height: Gap.lg),
 
-              // 2. Active Theme Mode
+              // 2. Remote Access & System Tray (Desktop only)
+              const _RemoteAccessAndTrayCard(),
+
+              // 3. Active Theme Mode
               AnticPanel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -834,4 +838,355 @@ Future<Color?> _showColorPickerDialog(
       ),
     ),
   );
+}
+
+class _RemoteAccessAndTrayCard extends ConsumerStatefulWidget {
+  const _RemoteAccessAndTrayCard();
+
+  @override
+  ConsumerState<_RemoteAccessAndTrayCard> createState() =>
+      _RemoteAccessAndTrayCardState();
+}
+
+class _RemoteAccessAndTrayCardState
+    extends ConsumerState<_RemoteAccessAndTrayCard> {
+  bool _showToken = false;
+
+  void _copy(String label, String value) {
+    if (value.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: value));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$label copied to clipboard.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final host = ref.watch(localHostControllerProvider);
+    if (!host.isSupported) return const SizedBox.shrink();
+    final ctrl = ref.read(localHostControllerProvider.notifier);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Gap.lg),
+      child: AnticPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Remote Access & System Tray',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                _StatusBadge(
+                  active: host.serverRunning,
+                  label: host.serverRunning
+                      ? (host.tunnelRunning ? 'Public HTTPS' : 'Local Server')
+                      : 'Stopped',
+                ),
+              ],
+            ),
+            const SizedBox(height: Gap.xs),
+            Text(
+              'Host your local ANTIC workspaces over HTTP or expose them securely to the internet via Cloudflare Tunnel so you can connect from Vercel, any browser, or another ANTIC device.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: Gap.md),
+
+            // 1. Minimize to System Tray on Close
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Gap.md,
+                vertical: Gap.sm,
+              ),
+              decoration: BoxDecoration(
+                color: AnticColors.surfaceRaised.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AnticColors.hairline),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.desktop_windows_outlined,
+                    size: 18,
+                    color: AnticColors.textSecondary,
+                  ),
+                  const SizedBox(width: Gap.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Keep running in system tray when closed',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        Text(
+                          'Clicking X hides ANTIC to the taskbar tray (keeps server, tunnel, and triggers alive until you click Quit ANTIC).',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: AnticColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    key: const ValueKey('settings-minimize-to-tray'),
+                    value: host.minimizeToTrayOnClose,
+                    onChanged: ctrl.setMinimizeToTray,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: Gap.md),
+
+            // 2. Local Server + Cloudflare Tunnel Actions
+            Wrap(
+              spacing: Gap.sm,
+              runSpacing: Gap.sm,
+              children: [
+                AnticButton(
+                  key: const ValueKey('settings-toggle-local-server'),
+                  label: host.serverStarting
+                      ? 'Starting...'
+                      : (host.serverRunning
+                            ? 'Stop Local Server'
+                            : 'Start Local Server'),
+                  icon: host.serverRunning
+                      ? Icons.stop_circle_outlined
+                      : Icons.play_arrow_rounded,
+                  variant: host.serverRunning
+                      ? AnticButtonVariant.outline
+                      : AnticButtonVariant.primary,
+                  onPressed: host.serverStarting
+                      ? null
+                      : () => host.serverRunning
+                            ? ctrl.stopLocalServer()
+                            : ctrl.startLocalServer(),
+                ),
+                AnticButton(
+                  key: const ValueKey('settings-toggle-tunnel'),
+                  label: host.tunnelStarting
+                      ? 'Connecting Tunnel...'
+                      : (host.tunnelRunning
+                            ? 'Stop Public Tunnel'
+                            : 'Expose to Internet (HTTPS)'),
+                  icon: host.tunnelRunning
+                      ? Icons.cloud_off_outlined
+                      : Icons.public_rounded,
+                  variant: host.tunnelRunning
+                      ? AnticButtonVariant.outline
+                      : AnticButtonVariant.primary,
+                  onPressed: host.tunnelStarting
+                      ? null
+                      : () => host.tunnelRunning
+                            ? ctrl.stopCloudflareTunnel()
+                            : ctrl.startCloudflareTunnel(),
+                ),
+              ],
+            ),
+
+            if (host.tunnelStatus.isNotEmpty) ...[
+              const SizedBox(height: Gap.sm),
+              Text(
+                host.tunnelStatus,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: host.tunnelRunning
+                      ? AnticColors.emerald
+                      : AnticColors.textSecondary,
+                ),
+              ),
+            ],
+
+            if (host.lastError != null && host.lastError!.isNotEmpty) ...[
+              const SizedBox(height: Gap.sm),
+              Container(
+                padding: const EdgeInsets.all(Gap.sm),
+                decoration: BoxDecoration(
+                  color: AnticColors.danger.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: AnticColors.danger.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Text(
+                  host.lastError!,
+                  style: TextStyle(fontSize: 12, color: AnticColors.danger),
+                ),
+              ),
+            ],
+
+            if (host.serverRunning) ...[
+              const SizedBox(height: Gap.md),
+              _CopyableFieldRow(
+                label: 'Local Server URL',
+                value: host.localUrl,
+                onCopy: () => _copy('Local Server URL', host.localUrl),
+              ),
+            ],
+
+            if (host.publicUrl.isNotEmpty) ...[
+              const SizedBox(height: Gap.sm),
+              _CopyableFieldRow(
+                label: 'Public HTTPS URL',
+                value: host.publicUrl,
+                highlight: true,
+                onCopy: () => _copy('Public HTTPS URL', host.publicUrl),
+              ),
+            ],
+
+            if (host.accessToken.isNotEmpty) ...[
+              const SizedBox(height: Gap.sm),
+              _CopyableFieldRow(
+                label: 'Access Token',
+                value: _showToken
+                    ? host.accessToken
+                    : '${host.accessToken.substring(0, host.accessToken.length.clamp(0, 10))}••••••••••••••••',
+                onCopy: () => _copy('Access Token', host.accessToken),
+                trailing: [
+                  IconButton(
+                    tooltip: _showToken ? 'Hide token' : 'Show token',
+                    icon: Icon(
+                      _showToken
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 16,
+                    ),
+                    onPressed: () => setState(() => _showToken = !_showToken),
+                  ),
+                  IconButton(
+                    tooltip: 'Rotate token',
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    onPressed: () async {
+                      await ctrl.rotateAccessToken();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Access token rotated.'),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({required this.active, required this.label});
+  final bool active;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = active ? AnticColors.emerald : AnticColors.textMuted;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CopyableFieldRow extends StatelessWidget {
+  const _CopyableFieldRow({
+    required this.label,
+    required this.value,
+    required this.onCopy,
+    this.highlight = false,
+    this.trailing = const [],
+  });
+
+  final String label;
+  final String value;
+  final VoidCallback onCopy;
+  final bool highlight;
+  final List<Widget> trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: Gap.md, vertical: Gap.xs),
+      decoration: BoxDecoration(
+        color: highlight
+            ? AnticColors.emerald.withValues(alpha: 0.08)
+            : AnticColors.surfaceRaised.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: highlight
+              ? AnticColors.emerald.withValues(alpha: 0.45)
+              : AnticColors.hairline,
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: AnticColors.textMuted,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                SelectableText(
+                  value,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontFamily: 'monospace',
+                    color: highlight
+                        ? AnticColors.emerald
+                        : AnticColors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ...trailing,
+          IconButton(
+            tooltip: 'Copy $label',
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            onPressed: onCopy,
+          ),
+        ],
+      ),
+    );
+  }
 }

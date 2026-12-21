@@ -5,23 +5,24 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
+import 'antic_server_store.dart';
+
 /// Pure-Dart headless ANTIC server (zero Flutter dependencies; AOT-compilable
 /// via `dart compile exe bin/antic_server.dart -o antic-server`).
 ///
-/// Production-hardened **Hybrid Authentication**:
-/// - **Env-seeded admin** (`ANTIC_ADMIN_EMAIL` + `ANTIC_ADMIN_PASSWORD`) OR
-///   **First-Run Setup UI** (`POST /api/v1/auth/setup`, locked permanently once created)
-/// - **Persistent hashed sessions** in `<dataDir>/sessions.json` (survive restarts;
-///   only SHA-256 hashes stored on disk; `HttpOnly`, `SameSite=Lax`, auto-`Secure` behind HTTPS)
-/// - **Per-IP brute-force protection** (5 failed attempts -> 15-min `429` lockout)
-/// - **Password change** (`POST /api/v1/auth/change-password`) & CLI recovery
-/// - **Named revocable Personal Access Tokens** (`/api/v1/auth/tokens`, hashed in `<dataDir>/tokens.json`)
+/// Uses [AnticServerStore] (passe-partout SQL):
+/// - Defaults to **SQLite (WAL mode)** in `<dataDir>/antic_server.sqlite`
+/// - Automatically switches to **PostgreSQL** when `DATABASE_URL=postgres://...`
+///   is provided in the environment — zero code changes required.
+/// - All users, hashed sessions, Personal Access Tokens, and workspaces are
+///   stored in transactional SQL tables (zero flat JSON files).
 class AnticServer {
   AnticServer({
     required this.host,
     required this.port,
     required this.dataDir,
     required this.webDir,
+    this.databaseUrl = '',
     this.accessToken = '',
     this.allowUnauthenticated = false,
     this.seedAdminName = '',
@@ -31,12 +32,14 @@ class AnticServer {
     this.comfyUiHost = '',
     this.maxFailedLoginAttempts = 5,
     this.lockoutDuration = const Duration(minutes: 15),
+    this.storeOverride,
   });
 
   final String host;
   final int port;
   final Directory dataDir;
   final Directory webDir;
+  final String databaseUrl;
   final String accessToken;
   final bool allowUnauthenticated;
   final String seedAdminName;
@@ -46,27 +49,17 @@ class AnticServer {
   final String comfyUiHost;
   final int maxFailedLoginAttempts;
   final Duration lockoutDuration;
+  final AnticServerStore? storeOverride;
 
+  AnticServerStore? _store;
   HttpServer? _server;
   final DateTime _startedAt = DateTime.now().toUtc();
   final HttpClient _proxyClient = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15);
-
-  // Persistent hashed session store: tokenHash -> session metadata
-  final Map<String, Map<String, dynamic>> _sessionsByHash = {};
-  // Persistent hashed Personal Access Tokens: tokenHash -> token metadata
-  final Map<String, Map<String, dynamic>> _apiTokensByHash = {};
-  // Per-IP failed login tracker for brute-force lockout
   final Map<String, ({int attempts, DateTime? lockedUntil})> _loginFailures = {};
 
   int get boundPort => _server?.port ?? port;
-
-  File get _authFile =>
-      File('${dataDir.path}${Platform.pathSeparator}auth.json');
-  File get _sessionsFile =>
-      File('${dataDir.path}${Platform.pathSeparator}sessions.json');
-  File get _tokensFile =>
-      File('${dataDir.path}${Platform.pathSeparator}tokens.json');
+  String get databaseEngine => _store?.engineName ?? 'uninitialized';
 
   static String generateToken([int byteLength = 24]) {
     final rng = Random.secure();
@@ -96,134 +89,60 @@ class AnticServer {
     return diff == 0;
   }
 
-  Future<Map<String, dynamic>?> _loadAdminAccount() async {
-    if (!await _authFile.exists()) return null;
-    try {
-      final decoded = jsonDecode(await _authFile.readAsString());
-      if (decoded is Map<String, dynamic> &&
-          (decoded['email']?.toString() ?? '').isNotEmpty &&
-          (decoded['passwordHash']?.toString() ?? '').isNotEmpty) {
-        return decoded;
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  Future<void> _saveAdminAccount({
-    required String name,
-    required String email,
-    required String password,
-  }) async {
-    final salt = generateToken(16);
-    final hash = hashPassword(password, salt);
-    final record = {
-      'name': name.trim(),
-      'email': email.trim().toLowerCase(),
-      'salt': salt,
-      'passwordHash': hash,
-      'updatedAt': DateTime.now().toUtc().toIso8601String(),
-    };
-    await _authFile.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(record),
-    );
-  }
-
-  /// CLI helper: resets the admin password directly on disk and revokes all
-  /// existing sessions.
-  static Future<bool> resetPasswordOnDisk({
+  /// CLI helper: resets the admin password directly in SQLite or PostgreSQL
+  /// and revokes all active sessions.
+  static Future<bool> resetPasswordInDatabase({
     required Directory dataDir,
     required String newPassword,
+    String databaseUrl = '',
   }) async {
     if (newPassword.length < 8) {
       throw ArgumentError('Password must be at least 8 characters.');
     }
-    final authFile = File('${dataDir.path}${Platform.pathSeparator}auth.json');
-    if (!await authFile.exists()) return false;
-    final existing =
-        jsonDecode(await authFile.readAsString()) as Map<String, dynamic>;
-    final salt = generateToken(16);
-    existing['salt'] = salt;
-    existing['passwordHash'] = hashPassword(newPassword, salt);
-    existing['updatedAt'] = DateTime.now().toUtc().toIso8601String();
-    await authFile.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(existing),
+    final store = await AnticServerStore.open(
+      dataDir: dataDir,
+      databaseUrl: databaseUrl,
     );
-    final sessionsFile =
-        File('${dataDir.path}${Platform.pathSeparator}sessions.json');
-    if (await sessionsFile.exists()) {
-      await sessionsFile.delete();
+    try {
+      final admin = await store.getAdminUser();
+      if (admin == null) return false;
+      final salt = generateToken(16);
+      await store.upsertAdminUser(
+        name: admin['name']?.toString() ?? 'Admin',
+        email: admin['email']?.toString() ?? '',
+        salt: salt,
+        passwordHash: hashPassword(newPassword, salt),
+      );
+      await store.deleteAllSessions();
+      return true;
+    } finally {
+      await store.close();
     }
-    return true;
-  }
-
-  Future<void> _loadPersistedAuthStores() async {
-    _sessionsByHash.clear();
-    if (await _sessionsFile.exists()) {
-      try {
-        final decoded = jsonDecode(await _sessionsFile.readAsString());
-        if (decoded is List) {
-          final now = DateTime.now().toUtc();
-          for (final item in decoded.whereType<Map>()) {
-            final map = Map<String, dynamic>.from(item);
-            final exp = DateTime.tryParse(map['expiresAt']?.toString() ?? '');
-            final hash = map['tokenHash']?.toString() ?? '';
-            if (hash.isNotEmpty && exp != null && exp.isAfter(now)) {
-              _sessionsByHash[hash] = map;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    _apiTokensByHash.clear();
-    if (await _tokensFile.exists()) {
-      try {
-        final decoded = jsonDecode(await _tokensFile.readAsString());
-        if (decoded is List) {
-          for (final item in decoded.whereType<Map>()) {
-            final map = Map<String, dynamic>.from(item);
-            final hash = map['tokenHash']?.toString() ?? '';
-            if (hash.isNotEmpty) _apiTokensByHash[hash] = map;
-          }
-        }
-      } catch (_) {}
-    }
-  }
-
-  Future<void> _persistSessions() async {
-    final now = DateTime.now().toUtc();
-    _sessionsByHash.removeWhere((_, s) {
-      final exp = DateTime.tryParse(s['expiresAt']?.toString() ?? '');
-      return exp == null || !exp.isAfter(now);
-    });
-    await _sessionsFile.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(_sessionsByHash.values.toList()),
-    );
-  }
-
-  Future<void> _persistApiTokens() async {
-    await _tokensFile.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(_apiTokensByHash.values.toList()),
-    );
   }
 
   Future<bool> get isSetupRequired async =>
-      !allowUnauthenticated && (await _loadAdminAccount()) == null;
+      !allowUnauthenticated && (await _store!.getAdminUser()) == null;
 
   Future<void> start() async {
     await dataDir.create(recursive: true);
     await Directory('${dataDir.path}${Platform.pathSeparator}workspaces')
         .create(recursive: true);
-    await _loadPersistedAuthStores();
+    _store = storeOverride ??
+        await AnticServerStore.open(
+          dataDir: dataDir,
+          databaseUrl: databaseUrl,
+        );
 
-    // Hybrid Mode A: Seed admin account from env vars if not already created.
+    // Hybrid Mode A: Seed initial admin from env vars if no owner exists yet.
     if (seedAdminEmail.trim().isNotEmpty &&
         seedAdminPassword.trim().isNotEmpty &&
-        await _loadAdminAccount() == null) {
-      await _saveAdminAccount(
+        await _store!.getAdminUser() == null) {
+      final salt = generateToken(16);
+      await _store!.upsertAdminUser(
         name: seedAdminName.trim().isNotEmpty ? seedAdminName.trim() : 'Admin',
         email: seedAdminEmail.trim(),
-        password: seedAdminPassword.trim(),
+        salt: salt,
+        passwordHash: hashPassword(seedAdminPassword.trim(), salt),
       );
     }
 
@@ -235,6 +154,10 @@ class AnticServer {
     await _server?.close(force: true);
     _server = null;
     _proxyClient.close(force: true);
+    if (storeOverride == null) {
+      await _store?.close();
+    }
+    _store = null;
   }
 
   Future<void> _serveLoop(HttpServer server) async {
@@ -266,7 +189,7 @@ class AnticServer {
     return proto == 'https' || req.requestedUri.scheme == 'https';
   }
 
-  String? _extractRawBearerOrCookieToken(HttpRequest req) {
+  String? _extractRawToken(HttpRequest req) {
     for (final c in req.cookies) {
       if (c.name == 'antic_session' && c.value.isNotEmpty) return c.value;
     }
@@ -282,43 +205,28 @@ class AnticServer {
     return null;
   }
 
-  Map<String, dynamic>? _activeSessionFor(HttpRequest req) {
-    final raw = _extractRawBearerOrCookieToken(req);
+  Future<Map<String, dynamic>?> _activeSessionFor(HttpRequest req) async {
+    final raw = _extractRawToken(req);
     if (raw == null) return null;
-    final hash = sha256Hex(raw);
-    final sess = _sessionsByHash[hash];
-    if (sess == null) return null;
-    final exp = DateTime.tryParse(sess['expiresAt']?.toString() ?? '');
-    if (exp == null || !exp.isAfter(DateTime.now().toUtc())) {
-      _sessionsByHash.remove(hash);
-      return null;
-    }
-    return sess;
+    return _store!.findValidSessionByHash(sha256Hex(raw));
   }
 
-  bool _isAuthorized(HttpRequest req) {
+  Future<bool> _isAuthorized(HttpRequest req) async {
     if (allowUnauthenticated) return true;
-
-    // 1. Persisted user session (cookie or Bearer session token)
-    if (_activeSessionFor(req) != null) return true;
-
-    final raw = _extractRawBearerOrCookieToken(req);
+    final raw = _extractRawToken(req);
     if (raw == null) return false;
 
-    // 2. Named revocable Personal Access Token
     final hash = sha256Hex(raw);
-    final pat = _apiTokensByHash[hash];
-    if (pat != null) {
-      pat['lastUsedAt'] = DateTime.now().toUtc().toIso8601String();
-      unawaited(_persistApiTokens());
+    if (await _store!.findValidSessionByHash(hash) != null) return true;
+
+    if (await _store!.findApiTokenByHash(hash) != null) {
+      unawaited(_store!.touchApiToken(hash));
       return true;
     }
 
-    // 3. Optional static ANTIC_ACCESS_TOKEN (for automation/desktop)
     if (accessToken.isNotEmpty && _constantTimeEquals(raw, accessToken)) {
       return true;
     }
-
     return false;
   }
 
@@ -330,7 +238,7 @@ class AnticServer {
     final rawToken = generateToken(32);
     final hash = sha256Hex(rawToken);
     final now = DateTime.now().toUtc();
-    _sessionsByHash[hash] = {
+    await _store!.insertSession({
       'id': 'sess-${generateToken(8)}',
       'tokenHash': hash,
       'email': email,
@@ -339,8 +247,7 @@ class AnticServer {
       'userAgent': req.headers.value(HttpHeaders.userAgentHeader) ?? '',
       'createdAt': now.toIso8601String(),
       'expiresAt': now.add(const Duration(days: 7)).toIso8601String(),
-    };
-    await _persistSessions();
+    });
     return rawToken;
   }
 
@@ -390,12 +297,13 @@ class AnticServer {
     try {
       // 1. Unauthenticated healthcheck for Docker / Dokploy / Traefik / Caddy
       if (path == '/api/v1/health' && req.method == 'GET') {
-        final admin = await _loadAdminAccount();
+        final admin = await _store!.getAdminUser();
         await _sendJson(res, HttpStatus.ok, {
           'status': 'ok',
           'service': 'antic-server',
           'version': '0.1.0',
           'os': Platform.operatingSystem,
+          'databaseEngine': _store!.engineName,
           'uptimeSeconds':
               DateTime.now().toUtc().difference(_startedAt).inSeconds,
           'setupRequired': !allowUnauthenticated && admin == null,
@@ -410,11 +318,12 @@ class AnticServer {
 
       // 2. Public Auth endpoints
       if (path == '/api/v1/auth/status' && req.method == 'GET') {
-        final admin = await _loadAdminAccount();
-        final sess = _activeSessionFor(req);
+        final admin = await _store!.getAdminUser();
+        final sess = await _activeSessionFor(req);
         await _sendJson(res, HttpStatus.ok, {
           'setupRequired': !allowUnauthenticated && admin == null,
-          'authenticated': _isAuthorized(req),
+          'authenticated': await _isAuthorized(req),
+          'databaseEngine': _store!.engineName,
           if (sess != null)
             'user': {'name': sess['name'], 'email': sess['email']},
         });
@@ -422,7 +331,7 @@ class AnticServer {
       }
 
       if (path == '/api/v1/auth/setup' && req.method == 'POST') {
-        if (await _loadAdminAccount() != null) {
+        if (await _store!.getAdminUser() != null) {
           await _sendJson(res, HttpStatus.conflict, {
             'error': 'Admin account is already configured. Please sign in.',
           });
@@ -440,7 +349,13 @@ class AnticServer {
           });
           return;
         }
-        await _saveAdminAccount(name: name, email: email, password: password);
+        final salt = generateToken(16);
+        await _store!.upsertAdminUser(
+          name: name,
+          email: email,
+          salt: salt,
+          passwordHash: hashPassword(password, salt),
+        );
         final rawToken = await _createSession(
           req: req,
           email: email,
@@ -472,7 +387,7 @@ class AnticServer {
           return;
         }
 
-        final admin = await _loadAdminAccount();
+        final admin = await _store!.getAdminUser();
         if (admin == null) {
           await _sendJson(res, HttpStatus.preconditionRequired, {
             'error': 'Server setup required before signing in.',
@@ -528,10 +443,9 @@ class AnticServer {
       }
 
       if (path == '/api/v1/auth/logout' && req.method == 'POST') {
-        final raw = _extractRawBearerOrCookieToken(req);
+        final raw = _extractRawToken(req);
         if (raw != null) {
-          _sessionsByHash.remove(sha256Hex(raw));
-          await _persistSessions();
+          await _store!.deleteSessionByHash(sha256Hex(raw));
         }
         _clearSessionCookie(req, res);
         await _sendJson(res, HttpStatus.ok, {'authenticated': false});
@@ -540,7 +454,7 @@ class AnticServer {
 
       // 3. Protected API endpoints
       if (path.startsWith('/api/')) {
-        if (!_isAuthorized(req)) {
+        if (!await _isAuthorized(req)) {
           final setupNeeded = await isSetupRequired;
           await _sendJson(res, HttpStatus.unauthorized, {
             'error': setupNeeded
@@ -551,9 +465,8 @@ class AnticServer {
           return;
         }
 
-        // 3a. Authenticated Account, Session & Personal Access Token Management
         if (path == '/api/v1/auth/change-password' && req.method == 'POST') {
-          final admin = await _loadAdminAccount();
+          final admin = await _store!.getAdminUser();
           if (admin == null) {
             await _sendJson(res, HttpStatus.preconditionRequired, {
               'error': 'No admin account configured.',
@@ -570,65 +483,48 @@ class AnticServer {
             });
             return;
           }
-          final curHash = hashPassword(currentPw, admin['salt']?.toString() ?? '');
-          if (!_constantTimeEquals(curHash, admin['passwordHash']?.toString() ?? '')) {
+          final curHash =
+              hashPassword(currentPw, admin['salt']?.toString() ?? '');
+          if (!_constantTimeEquals(
+            curHash,
+            admin['passwordHash']?.toString() ?? '',
+          )) {
             await _sendJson(res, HttpStatus.unauthorized, {
               'error': 'Current password is incorrect.',
             });
             return;
           }
-          await _saveAdminAccount(
+          final newSalt = generateToken(16);
+          await _store!.upsertAdminUser(
             name: admin['name']?.toString() ?? 'Admin',
             email: admin['email']?.toString() ?? '',
-            password: newPw,
+            salt: newSalt,
+            passwordHash: hashPassword(newPw, newSalt),
           );
-          // Revoke all other sessions on password change
-          final currentRaw = _extractRawBearerOrCookieToken(req);
-          final keepHash = currentRaw != null ? sha256Hex(currentRaw) : null;
-          _sessionsByHash.removeWhere((h, _) => h != keepHash);
-          await _persistSessions();
+          final currentRaw = _extractRawToken(req);
+          await _store!.deleteSessionsExceptHash(
+            currentRaw != null ? sha256Hex(currentRaw) : null,
+          );
           await _sendJson(res, HttpStatus.ok, {'changed': true});
           return;
         }
 
         if (path == '/api/v1/auth/sessions' && req.method == 'GET') {
-          await _persistSessions();
-          await _sendJson(res, HttpStatus.ok, {
-            'sessions': [
-              for (final s in _sessionsByHash.values)
-                {
-                  'id': s['id'],
-                  'email': s['email'],
-                  'ip': s['ip'],
-                  'createdAt': s['createdAt'],
-                  'expiresAt': s['expiresAt'],
-                },
-            ],
-          });
+          final sessions = await _store!.listValidSessions();
+          await _sendJson(res, HttpStatus.ok, {'sessions': sessions});
           return;
         }
 
         if (path == '/api/v1/auth/logout-all' && req.method == 'POST') {
-          _sessionsByHash.clear();
-          await _persistSessions();
+          await _store!.deleteAllSessions();
           _clearSessionCookie(req, res);
           await _sendJson(res, HttpStatus.ok, {'revokedAll': true});
           return;
         }
 
         if (path == '/api/v1/auth/tokens' && req.method == 'GET') {
-          await _sendJson(res, HttpStatus.ok, {
-            'tokens': [
-              for (final t in _apiTokensByHash.values)
-                {
-                  'id': t['id'],
-                  'name': t['name'],
-                  'prefix': t['prefix'],
-                  'createdAt': t['createdAt'],
-                  'lastUsedAt': t['lastUsedAt'],
-                },
-            ],
-          });
+          final tokens = await _store!.listApiTokens();
+          await _sendJson(res, HttpStatus.ok, {'tokens': tokens});
           return;
         }
 
@@ -645,51 +541,48 @@ class AnticServer {
             return;
           }
           final rawPat = 'antic_${generateToken(28)}';
-          final hash = sha256Hex(rawPat);
           final id = 'tok-${generateToken(8)}';
-          final meta = {
+          final createdAt = DateTime.now().toUtc().toIso8601String();
+          await _store!.insertApiToken({
             'id': id,
             'name': name,
             'prefix': rawPat.substring(0, 12),
-            'tokenHash': hash,
-            'createdAt': DateTime.now().toUtc().toIso8601String(),
+            'tokenHash': sha256Hex(rawPat),
+            'createdAt': createdAt,
             'lastUsedAt': null,
-          };
-          _apiTokensByHash[hash] = meta;
-          await _persistApiTokens();
+          });
           await _sendJson(res, HttpStatus.created, {
             'id': id,
             'name': name,
-            'prefix': meta['prefix'],
-            'token': rawPat, // Returned ONCE at creation time only
-            'createdAt': meta['createdAt'],
+            'prefix': rawPat.substring(0, 12),
+            'token': rawPat,
+            'createdAt': createdAt,
           });
           return;
         }
 
         if (path.startsWith('/api/v1/auth/tokens/') && req.method == 'DELETE') {
           final targetId = path.substring('/api/v1/auth/tokens/'.length).trim();
-          final before = _apiTokensByHash.length;
-          _apiTokensByHash.removeWhere((_, t) => t['id'] == targetId);
-          if (_apiTokensByHash.length == before) {
+          final deleted = await _store!.deleteApiTokenById(targetId);
+          if (!deleted) {
             await _sendJson(res, HttpStatus.notFound, {
               'error': 'Token "$targetId" not found.',
             });
             return;
           }
-          await _persistApiTokens();
           await _sendJson(res, HttpStatus.ok, {'revoked': targetId});
           return;
         }
 
         if (path == '/api/v1/server/info' && req.method == 'GET') {
-          final workspaces = await _loadWorkspaces();
+          final workspaces = await _store!.listWorkspaces();
           await _sendJson(res, HttpStatus.ok, {
             'service': 'antic-server',
             'version': '0.1.0',
             'os': Platform.operatingSystem,
             'osVersion': Platform.operatingSystemVersion,
             'processors': Platform.numberOfProcessors,
+            'databaseEngine': _store!.engineName,
             'dataDir': dataDir.path,
             'workspaceCount': workspaces.length,
             'ollamaHost': ollamaHost.isNotEmpty ? '/api/v1/proxy/ollama' : '',
@@ -699,7 +592,7 @@ class AnticServer {
         }
 
         if (path == '/api/v1/workspaces' && req.method == 'GET') {
-          final workspaces = await _loadWorkspaces();
+          final workspaces = await _store!.listWorkspaces();
           await _sendJson(res, HttpStatus.ok, {'workspaces': workspaces});
           return;
         }
@@ -736,9 +629,7 @@ class AnticServer {
             'location': wsPath,
             'createdAt': DateTime.now().toUtc().toIso8601String(),
           };
-          final all = await _loadWorkspaces();
-          all.add(entry);
-          await _saveWorkspaces(all);
+          await _store!.insertWorkspace(entry);
           await _sendJson(res, HttpStatus.created, entry);
           return;
         }
@@ -770,7 +661,7 @@ class AnticServer {
       }
 
       // 4. Browser Auth Gate for Web Panel (First-Run Setup or Sign In)
-      if (!allowUnauthenticated && !_isAuthorized(req)) {
+      if (!allowUnauthenticated && !await _isAuthorized(req)) {
         final setupNeeded = await isSetupRequired;
         await _sendAuthPage(res, isSetup: setupNeeded);
         return;
@@ -790,7 +681,8 @@ class AnticServer {
   Future<void> _sendAuthPage(HttpResponse res, {required bool isSetup}) async {
     res.statusCode = HttpStatus.ok;
     res.headers.contentType = ContentType.html;
-    final title = isSetup ? 'ANTIC Server — First-Run Setup' : 'ANTIC Server — Sign In';
+    final title =
+        isSetup ? 'ANTIC Server — First-Run Setup' : 'ANTIC Server — Sign In';
     final heading = isSetup ? 'Create Admin Account' : 'Sign in to ANTIC';
     final subtitle = isSetup
         ? 'First-time setup: create your owner credentials to unlock this ANTIC server.'
@@ -859,29 +751,6 @@ class AnticServer {
 </body>
 </html>''');
     await res.close();
-  }
-
-  File get _workspacesManifest =>
-      File('${dataDir.path}${Platform.pathSeparator}workspaces.json');
-
-  Future<List<Map<String, dynamic>>> _loadWorkspaces() async {
-    if (!await _workspacesManifest.exists()) return <Map<String, dynamic>>[];
-    try {
-      final decoded = jsonDecode(await _workspacesManifest.readAsString());
-      if (decoded is List) {
-        return decoded
-            .whereType<Map>()
-            .map((m) => Map<String, dynamic>.from(m))
-            .toList();
-      }
-    } catch (_) {}
-    return <Map<String, dynamic>>[];
-  }
-
-  Future<void> _saveWorkspaces(List<Map<String, dynamic>> list) async {
-    await _workspacesManifest.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(list),
-    );
   }
 
   Future<void> _proxyRequest(

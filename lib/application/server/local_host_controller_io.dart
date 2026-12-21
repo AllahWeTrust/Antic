@@ -1,0 +1,299 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../../server/antic_http_server.dart';
+import '../app_prefs_provider.dart';
+import 'local_host_controller.dart';
+
+class _IoLocalHostController extends LocalHostControllerBase {
+  static const _tokenPrefKey = 'local_host_access_token_v1';
+  static const _trayPrefKey = 'minimize_to_tray_on_close_v1';
+  static const _portPrefKey = 'local_host_port_v1';
+
+  AnticServer? _server;
+  Process? _tunnelProc;
+
+  @override
+  LocalHostState build() {
+    final supported = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+    if (supported) {
+      unawaited(_loadSavedPrefs());
+    }
+    ref.onDispose(() {
+      unawaited(shutdownAll());
+    });
+    return LocalHostState(isSupported: supported);
+  }
+
+  Future<void> _loadSavedPrefs() async {
+    final store = ref.read(appPrefsStoreProvider);
+    var token = (await store.read(_tokenPrefKey))?.trim() ?? '';
+    if (token.isEmpty) {
+      token = 'antic_${AnticServer.generateToken(24)}';
+      await store.write(_tokenPrefKey, token);
+    }
+    final trayRaw = await store.read(_trayPrefKey);
+    final minimizeToTray = trayRaw == null ? true : trayRaw == 'true';
+    final portRaw = int.tryParse((await store.read(_portPrefKey)) ?? '');
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      accessToken: token,
+      minimizeToTrayOnClose: minimizeToTray,
+      port: portRaw ?? 8420,
+    );
+  }
+
+  Future<Directory> _serverDataDir() async {
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(docs.path, 'ANTIC', 'server-data'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<Directory> _webAssetsDir() async {
+    // Use build/web if present alongside app, otherwise empty dir (API-only)
+    final cwdWeb = Directory(p.join(Directory.current.path, 'dist', 'web'));
+    if (await cwdWeb.exists()) return cwdWeb;
+    final buildWeb = Directory(p.join(Directory.current.path, 'build', 'web'));
+    if (await buildWeb.exists()) return buildWeb;
+    return cwdWeb;
+  }
+
+  @override
+  Future<void> startLocalServer({int? port}) async {
+    if (!state.isSupported || state.serverRunning || state.serverStarting) {
+      return;
+    }
+    final targetPort = port ?? state.port;
+    state = state.copyWith(serverStarting: true, lastError: () => null);
+    try {
+      final store = ref.read(appPrefsStoreProvider);
+      var token = state.accessToken;
+      if (token.isEmpty) {
+        token = 'antic_${AnticServer.generateToken(24)}';
+        await store.write(_tokenPrefKey, token);
+      }
+      await store.write(_portPrefKey, '$targetPort');
+
+      final dataDir = await _serverDataDir();
+      final webDir = await _webAssetsDir();
+      final srv = AnticServer(
+        host: '0.0.0.0',
+        port: targetPort,
+        dataDir: dataDir,
+        webDir: webDir,
+        accessToken: token,
+        ollamaHost: 'http://127.0.0.1:11434',
+      );
+      await srv.start();
+      _server = srv;
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        serverRunning: true,
+        serverStarting: false,
+        port: srv.boundPort,
+        localUrl: 'http://127.0.0.1:${srv.boundPort}',
+        accessToken: token,
+      );
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        serverStarting: false,
+        lastError: () => 'Failed to start local server: $e',
+      );
+    }
+  }
+
+  @override
+  Future<void> stopLocalServer() async {
+    await stopCloudflareTunnel();
+    final srv = _server;
+    _server = null;
+    await srv?.stop();
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      serverRunning: false,
+      serverStarting: false,
+      localUrl: '',
+    );
+  }
+
+  Future<String> _ensureCloudflaredBinary() async {
+    // 1. Check PATH first
+    final checkCmd = Platform.isWindows ? 'where' : 'which';
+    final check = await Process.run(checkCmd, ['cloudflared']);
+    if (check.exitCode == 0) {
+      final found = check.stdout.toString().trim().split(RegExp(r'\r?\n')).first;
+      if (found.isNotEmpty && await File(found).exists()) return found;
+    }
+
+    // 2. Check ANTIC's managed bin directory; download automatically if missing
+    final support = await getApplicationSupportDirectory();
+    final binDir = Directory(p.join(support.path, 'bin'));
+    if (!await binDir.exists()) await binDir.create(recursive: true);
+    final exeName = Platform.isWindows ? 'cloudflared.exe' : 'cloudflared';
+    final localBin = File(p.join(binDir.path, exeName));
+    if (await localBin.exists()) return localBin.path;
+
+    final String url;
+    if (Platform.isWindows) {
+      url =
+          'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe';
+    } else if (Platform.isLinux) {
+      url =
+          'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64';
+    } else {
+      throw Exception(
+        'Install cloudflared via Homebrew (`brew install cloudflared`) to expose on macOS.',
+      );
+    }
+
+    state = state.copyWith(
+      tunnelStatus: 'Downloading cloudflared binary (~35 MB, one-time)…',
+    );
+    final dio = Dio();
+    await dio.download(url, localBin.path);
+    if (!Platform.isWindows) {
+      await Process.run('chmod', ['+x', localBin.path]);
+    }
+    return localBin.path;
+  }
+
+  @override
+  Future<void> startCloudflareTunnel() async {
+    if (!state.isSupported || state.tunnelRunning || state.tunnelStarting) {
+      return;
+    }
+    state = state.copyWith(
+      tunnelStarting: true,
+      tunnelStatus: 'Starting local ANTIC server…',
+      lastError: () => null,
+    );
+    try {
+      if (!state.serverRunning) {
+        await startLocalServer();
+        if (!state.serverRunning) {
+          state = state.copyWith(tunnelStarting: false, tunnelStatus: '');
+          return;
+        }
+      }
+
+      final bin = await _ensureCloudflaredBinary();
+      state = state.copyWith(tunnelStatus: 'Opening Cloudflare HTTPS tunnel…');
+
+      final proc = await Process.start(
+        bin,
+        [
+          'tunnel',
+          '--no-autoupdate',
+          '--url',
+          'http://127.0.0.1:${state.port}',
+        ],
+        runInShell: false,
+      );
+      _tunnelProc = proc;
+
+      final urlCompleter = Completer<String>();
+      final urlRegex = RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com');
+
+      void scanLine(String line) {
+        final match = urlRegex.firstMatch(line);
+        if (match != null && !urlCompleter.isCompleted) {
+          urlCompleter.complete(match.group(0)!);
+        }
+      }
+
+      proc.stderr
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(scanLine);
+      proc.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(scanLine);
+
+      unawaited(
+        proc.exitCode.then((_) {
+          if (_tunnelProc == proc) _tunnelProc = null;
+          if (ref.mounted) {
+            state = state.copyWith(
+              tunnelRunning: false,
+              tunnelStarting: false,
+              publicUrl: '',
+              tunnelStatus: '',
+            );
+          }
+        }),
+      );
+
+      final publicUrl = await urlCompleter.future.timeout(
+        const Duration(seconds: 25),
+        onTimeout: () => throw TimeoutException(
+          'Timed out waiting for Cloudflare Tunnel public URL.',
+        ),
+      );
+
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        tunnelRunning: true,
+        tunnelStarting: false,
+        publicUrl: publicUrl,
+        tunnelStatus: 'Exposed securely via Cloudflare HTTPS Tunnel',
+      );
+    } catch (e) {
+      await stopCloudflareTunnel();
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        tunnelStarting: false,
+        tunnelStatus: '',
+        lastError: () => 'Tunnel failed: $e',
+      );
+    }
+  }
+
+  @override
+  Future<void> stopCloudflareTunnel() async {
+    final proc = _tunnelProc;
+    _tunnelProc = null;
+    proc?.kill(ProcessSignal.sigterm);
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      tunnelRunning: false,
+      tunnelStarting: false,
+      publicUrl: '',
+      tunnelStatus: '',
+    );
+  }
+
+  @override
+  Future<void> rotateAccessToken() async {
+    final nextToken = 'antic_${AnticServer.generateToken(24)}';
+    await ref.read(appPrefsStoreProvider).write(_tokenPrefKey, nextToken);
+    final wasRunning = state.serverRunning;
+    final wasTunnel = state.tunnelRunning;
+    state = state.copyWith(accessToken: nextToken);
+    if (wasRunning) {
+      await stopLocalServer();
+      await startLocalServer();
+      if (wasTunnel) await startCloudflareTunnel();
+    }
+  }
+
+  @override
+  Future<void> setMinimizeToTray(bool enabled) async {
+    await ref.read(appPrefsStoreProvider).write(_trayPrefKey, '$enabled');
+    state = state.copyWith(minimizeToTrayOnClose: enabled);
+  }
+
+  @override
+  Future<void> shutdownAll() async {
+    await stopLocalServer();
+  }
+}
+
+LocalHostControllerBase createLocalHostController() => _IoLocalHostController();

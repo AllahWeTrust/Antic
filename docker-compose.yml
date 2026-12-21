@@ -12,6 +12,8 @@ services:
       - ANTIC_PORT=8420
       - ANTIC_DATA_DIR=/data
       - ANTIC_WEB_DIR=/app/web
+      # Optional PostgreSQL URL (leave empty to default to SQLite WAL in /data/antic_server.sqlite)
+      - DATABASE_URL=${DATABASE_URL:-}
       # Hybrid Auth: optionally pre-seed the admin account via env vars.
       # If left empty, the first visit to the Web Panel opens the First-Run Setup screen.
       - ANTIC_ADMIN_NAME=${ANTIC_ADMIN_NAME:-}
