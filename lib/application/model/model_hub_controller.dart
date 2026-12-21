@@ -1809,6 +1809,13 @@ class ModelHubController extends Notifier<ModelHubState> {
         ? cleanRepo.split('/').last
         : cleanRepo;
     final totalBytes = files.fold<int>(0, (acc, f) => acc + f.sizeBytes);
+    final detectedFormat = files.any(
+      (f) => f.path.toLowerCase().endsWith('.gguf'),
+    )
+        ? ModelFormat.gguf
+        : files.any((f) => f.path.toLowerCase().endsWith('.onnx'))
+        ? ModelFormat.onnx
+        : ModelFormat.safetensors;
 
     final taskId = _uuid.v4();
     final task = ModelDownloadTask(
@@ -1818,7 +1825,7 @@ class ModelHubController extends Notifier<ModelHubState> {
       repoId: cleanRepo,
       modelName: displayName,
       variant: '${files.length} repository file(s)',
-      format: ModelFormat.safetensors,
+      format: detectedFormat,
       quantization: metadata?.precision ?? '',
       downloadUrl: files.first.downloadUrl,
       targetDirectory: repoDir,

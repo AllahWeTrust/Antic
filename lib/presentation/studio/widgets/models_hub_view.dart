@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -128,6 +129,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   List<RemoteRepoSummary> _hfRepos = const [];
   List<RemoteModelArtifact> _hfFiles = const [];
   final Set<String> _hfSelectedPaths = {};
+  bool _hfShowRepoFiles = false;
   HfRepoMetadata? _hfMeta;
   String? _hfSelectedRepo;
   bool _hfLoading = false;
@@ -1623,71 +1625,106 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 _buildHfWorkflowPlanCard(),
                 const SizedBox(height: 6),
               ],
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    'Repository files in ${_hfSelectedRepo ?? ''} (${_hfFiles.length}):',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
+              // ── Complete Model Package Action Card (all HF repos) ──────────
+              Builder(
+                builder: (context) {
+                  final activeRepoId =
+                      _hfSelectedRepo ?? _hfQueryCtrl.text.trim();
+                  final pkg =
+                      ModelAcquisitionService.resolveCompleteModelPackage(
+                        _hfFiles,
+                        repoId: activeRepoId,
+                        revision: _hfRevisionCtrl.text.trim(),
+                      );
+                  final rt =
+                      ref.watch(managedRuntimeStateProvider).asData?.value ??
+                      ref.read(managedRuntimeManagerProvider).state;
+                  final fit = HardwareMemoryFitEvaluator.evaluate(
+                    modelBytes: pkg.totalRequiredBytes,
+                    hardware: rt.hardwareProfile,
+                    scale: rt.hardwareScale,
+                    extraBlockingIssues: _hfExtraBlockingIssues(),
+                  );
+                  final fitColor = switch (fit.level) {
+                    HardwareFitLevel.comfortable => AnticColors.emerald,
+                    HardwareFitLevel.tight => AnticColors.heritageGold,
+                    HardwareFitLevel.exceedsHardware => AnticColors.danger,
+                    HardwareFitLevel.unknown => AnticColors.textMuted,
+                  };
+                  final destLabel = widget.workspace.deployment ==
+                          DeploymentType.local
+                      ? 'Local Machine'
+                      : 'Remote Server (${widget.workspace.location})';
+                  final shardLabel = pkg.isSharded
+                      ? '${pkg.shardCount} weight shards'
+                      : '${pkg.shardCount} weight file';
+
+                  return Container(
+                    key: const ValueKey('hf-complete-package-card'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AnticColors.surfaceRaised,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AnticColors.emerald.withValues(alpha: 0.45),
+                      ),
                     ),
-                  ),
-                  if (_hfMeta?.hasModelIndex == true ||
-                      _hfMeta?.capabilityProfile?.outputs.any(
-                            (o) =>
-                                o == ModelOutputModality.image ||
-                                o == ModelOutputModality.video ||
-                                o == ModelOutputModality.audio,
-                          ) ==
-                          true)
-                    Builder(
-                      builder: (context) {
-                        final essential =
-                            ModelAcquisitionService.selectEssentialDiffusersFiles(
-                              _hfFiles,
-                              repoId: _hfMeta?.repoId ?? '',
-                            );
-                        final essentialBytes = essential.fold<int>(
-                          0,
-                          (sum, f) => sum + f.sizeBytes,
-                        );
-                        final sizeTag = essentialBytes > 0
-                            ? ' · ${(essentialBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB'
-                            : '';
-                        final rt = ref.watch(managedRuntimeStateProvider).asData?.value ??
-                            ref.read(managedRuntimeManagerProvider).state;
-                        final fit = HardwareMemoryFitEvaluator.evaluate(
-                          modelBytes: essentialBytes,
-                          hardware: rt.hardwareProfile,
-                          scale: rt.hardwareScale,
-                          extraBlockingIssues: _hfExtraBlockingIssues(),
-                        );
-                        final fitColor = switch (fit.level) {
-                          HardwareFitLevel.comfortable => AnticColors.emerald,
-                          HardwareFitLevel.tight => AnticColors.heritageGold,
-                          HardwareFitLevel.exceedsHardware => AnticColors.danger,
-                          HardwareFitLevel.unknown => AnticColors.textMuted,
-                        };
-                        return Wrap(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
                           spacing: 8,
                           runSpacing: 6,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
+                            Text(
+                              'Complete Model Package',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: AnticColors.textPrimary,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AnticColors.emerald.withValues(
+                                  alpha: 0.14,
+                                ),
+                                borderRadius: BorderRadius.circular(
+                                  AnticRadii.pill,
+                                ),
+                                border: Border.all(
+                                  color: AnticColors.emerald.withValues(
+                                    alpha: 0.45,
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                pkg.packageFormatLabel,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AnticColors.emerald,
+                                ),
+                              ),
+                            ),
                             if (fit.level != HardwareFitLevel.unknown)
                               Tooltip(
                                 message: fit.summary,
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
-                                    vertical: 4,
+                                    vertical: 3,
                                   ),
                                   decoration: BoxDecoration(
                                     color: fitColor.withValues(alpha: 0.14),
-                                    borderRadius:
-                                        BorderRadius.circular(AnticRadii.pill),
+                                    borderRadius: BorderRadius.circular(
+                                      AnticRadii.pill,
+                                    ),
                                     border: Border.all(
                                       color: fitColor.withValues(alpha: 0.5),
                                     ),
@@ -1702,37 +1739,118 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                   ),
                                 ),
                               ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${pkg.requiredFiles.length} required files ($shardLabel + ${pkg.configAndTokenizerFiles.length + pkg.shardIndexFiles.length} config/tokenizer/index) · Total: ${pkg.formattedTotalSize} · Destination: $destLabel',
+                          style: TextStyle(
+                            fontSize: 11.2,
+                            color: AnticColors.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
                             AnticButton(
                               key: const ValueKey('hf-acquire-full-repo-btn'),
                               label:
-                                  'Acquire Model (${essential.length} essential files$sizeTag)',
-                              icon: Icons.download_for_offline_outlined,
-                              onPressed: () => _guardHardwareFitBeforeDownload(
-                                modelLabel: _hfSelectedRepo ??
-                                    _hfQueryCtrl.text.trim(),
-                                modelBytes: essentialBytes,
-                                extraBlockingIssues: _hfExtraBlockingIssues(),
-                                onProceed: () => widget.controller
-                                    .acquireHuggingFaceRepository(
-                                  workspace: widget.workspace,
-                                  repoId: _hfSelectedRepo ??
-                                      _hfQueryCtrl.text.trim(),
-                                  files: essential,
-                                  targetDirectory: _storageDirCtrl.text.trim(),
-                                  metadata: _hfMeta,
-                                  revision: _hfRevisionCtrl.text.trim(),
-                                  authToken: _hfTokenCtrl.text.trim(),
-                                ),
-                              ),
+                                  'Download Complete Model (${pkg.formattedTotalSize})',
+                              icon: Icons.download_for_offline_rounded,
+                              onPressed: pkg.requiredFiles.isEmpty
+                                  ? null
+                                  : () => _guardHardwareFitBeforeDownload(
+                                        modelLabel: activeRepoId,
+                                        modelBytes: pkg.totalRequiredBytes,
+                                        extraBlockingIssues:
+                                            _hfExtraBlockingIssues(),
+                                        onProceed: () => widget.controller
+                                            .acquireHuggingFaceRepository(
+                                          workspace: widget.workspace,
+                                          repoId: activeRepoId,
+                                          files: pkg.requiredFiles,
+                                          targetDirectory:
+                                              _storageDirCtrl.text.trim(),
+                                          metadata: _hfMeta,
+                                          revision:
+                                              _hfRevisionCtrl.text.trim(),
+                                          authToken: _hfTokenCtrl.text.trim(),
+                                        ),
+                                      ),
+                            ),
+                            AnticButton(
+                              key: const ValueKey('hf-open-official-repo-btn'),
+                              label: 'Open Official Repository',
+                              icon: Icons.open_in_new_rounded,
+                              variant: AnticButtonVariant.outline,
+                              onPressed: () async {
+                                final url = pkg.officialRepoUrl;
+                                await Clipboard.setData(
+                                  ClipboardData(text: url),
+                                );
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Official Hugging Face repository copied: $url',
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           ],
-                        );
-                      },
+                        ),
+                      ],
                     ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              // ── Expandable Repository Files (Advanced / Individual Downloads)
+              Row(
+                children: [
+                  InkWell(
+                    key: const ValueKey('hf-toggle-repo-files-btn'),
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => setState(
+                      () => _hfShowRepoFiles = !_hfShowRepoFiles,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _hfShowRepoFiles
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 18,
+                            color: AnticColors.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Repository Files in ${_hfSelectedRepo ?? ''} (${_hfFiles.length}) — Advanced',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
                   if (_hfSelectedPaths.isNotEmpty)
                     AnticButton(
                       label: 'Download Selected (${_hfSelectedPaths.length})',
                       icon: Icons.download_rounded,
+                      variant: AnticButtonVariant.outline,
                       onPressed: () {
                         final chosen = _hfFiles
                             .where((f) => _hfSelectedPaths.contains(f.path))
@@ -1796,6 +1914,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     ),
                 ],
               ),
+              if (_hfShowRepoFiles) ...[
               const SizedBox(height: 6),
               Container(
                 constraints: const BoxConstraints(maxHeight: 230),
@@ -1880,6 +1999,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 ),
                 ),
               ),
+              ],
             ],
           ],
         );

@@ -12,7 +12,7 @@
   ],
   "headers": [
     {
-      "source": "/(.*)\\.(js|wasm|css|png|svg|ttf|woff2)",
+      "source": "/(assets|canvaskit)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -21,11 +21,11 @@
       ]
     },
     {
-      "source": "/(index\\.html|flutter_bootstrap\\.js|flutter_service_worker\\.js)",
+      "source": "/(index\\.html|main\\.dart\\.js|flutter_bootstrap\\.js|flutter_service_worker\\.js|version\\.json)",
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "no-cache"
+          "value": "no-cache, must-revalidate"
         }
       ]
     }

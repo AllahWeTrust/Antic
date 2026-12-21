@@ -18,6 +18,52 @@ import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
 import 'ollama_web_catalog_adapter.dart';
 
+/// Resolved repository-level download package for any Hugging Face repository
+/// (single-file Safetensors, sharded Safetensors, Diffusers pipeline, ComfyUI
+/// workflow, GGUF, ONNX, etc.).
+class HfModelPackagePlan {
+  const HfModelPackagePlan({
+    required this.repoId,
+    required this.revision,
+    required this.officialRepoUrl,
+    required this.packageFormatLabel,
+    required this.detectedFormat,
+    required this.requiredFiles,
+    required this.weightFiles,
+    required this.shardIndexFiles,
+    required this.configAndTokenizerFiles,
+    required this.optionalFiles,
+    required this.shardCount,
+    required this.totalRequiredBytes,
+  });
+
+  final String repoId;
+  final String revision;
+  final String officialRepoUrl;
+  final String packageFormatLabel;
+  final ModelFormat detectedFormat;
+  final List<RemoteModelArtifact> requiredFiles;
+  final List<RemoteModelArtifact> weightFiles;
+  final List<RemoteModelArtifact> shardIndexFiles;
+  final List<RemoteModelArtifact> configAndTokenizerFiles;
+  final List<RemoteModelArtifact> optionalFiles;
+  final int shardCount;
+  final int totalRequiredBytes;
+
+  bool get isSharded => shardCount > 1;
+
+  String get formattedTotalSize {
+    if (totalRequiredBytes <= 0) return 'size unknown';
+    if (totalRequiredBytes < 1024 * 1024) {
+      return '${(totalRequiredBytes / 1024).toStringAsFixed(1)} KB';
+    }
+    if (totalRequiredBytes < 1024 * 1024 * 1024) {
+      return '${(totalRequiredBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(totalRequiredBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}
+
 /// Handles real model discovery, inspection, disk-space checks, resumable
 /// downloads, Ollama pulls, SHA-256 verification, and workspace-host routing.
 ///
@@ -230,6 +276,336 @@ class ModelAcquisitionService {
       return b.sizeBytes.compareTo(a.sizeBytes);
     });
     return out;
+  }
+
+  /// Generic, repository-level complete model package detector.
+  ///
+  /// Works across all Hugging Face repository layouts without hardcoding any
+  /// model-specific filenames:
+  /// - Sharded Safetensors (e.g. `Qwen/Qwen3.5-4B` with `00001-of-00002` + index + config/tokenizer)
+  /// - Single-file Safetensors / PyTorch
+  /// - Diffusers multi-component pipelines (`model_index.json`)
+  /// - ComfyUI split-component workflows (preferring FP8 over BF16)
+  /// - GGUF repositories (selects best default quantization + split shards + mmproj)
+  /// - ONNX repositories (`.onnx` + `.onnx_data` + config/tokenizer)
+  static HfModelPackagePlan resolveCompleteModelPackage(
+    List<RemoteModelArtifact> allFiles, {
+    required String repoId,
+    String revision = 'main',
+  }) {
+    final cleanRepo = repoId.trim();
+    final cleanRev = revision.trim().isEmpty ? 'main' : revision.trim();
+    final officialUrl = 'https://huggingface.co/$cleanRepo';
+
+    final shardPattern = RegExp(r'-(\d{5})-of-(\d{5})\.', caseSensitive: false);
+    bool isDocOrAsset(String lowerPath) {
+      final base = lowerPath.contains('/')
+          ? lowerPath.substring(lowerPath.lastIndexOf('/') + 1)
+          : lowerPath;
+      if (base == 'readme.md' ||
+          base == 'license' ||
+          base == 'license.txt' ||
+          base == 'license.md' ||
+          base == 'notice' ||
+          base == '.gitattributes' ||
+          base == '.gitignore') {
+        return true;
+      }
+      if (lowerPath.startsWith('docs/') ||
+          lowerPath.startsWith('assets/') ||
+          lowerPath.startsWith('images/') ||
+          lowerPath.startsWith('examples/')) {
+        return true;
+      }
+      return lowerPath.endsWith('.md') ||
+          lowerPath.endsWith('.png') ||
+          lowerPath.endsWith('.jpg') ||
+          lowerPath.endsWith('.jpeg') ||
+          lowerPath.endsWith('.webp') ||
+          lowerPath.endsWith('.gif') ||
+          lowerPath.endsWith('.mp4') ||
+          lowerPath.endsWith('.svg');
+    }
+
+    bool isShardIndex(String lowerPath) =>
+        lowerPath.endsWith('.safetensors.index.json') ||
+        lowerPath.endsWith('.bin.index.json') ||
+        lowerPath.endsWith('.index.json');
+
+    bool isConfigOrTokenizer(String lowerPath) {
+      if (isDocOrAsset(lowerPath) || isShardIndex(lowerPath)) return false;
+      final base = lowerPath.contains('/')
+          ? lowerPath.substring(lowerPath.lastIndexOf('/') + 1)
+          : lowerPath;
+      if (base == 'config.json' ||
+          base == 'model_index.json' ||
+          base == 'generation_config.json' ||
+          base == 'tokenizer.json' ||
+          base == 'tokenizer_config.json' ||
+          base == 'vocab.json' ||
+          base == 'vocab.txt' ||
+          base == 'merges.txt' ||
+          base == 'tokenizer.model' ||
+          base == 'spiece.model' ||
+          base == 'sentencepiece.bpe.model' ||
+          base == 'special_tokens_map.json' ||
+          base == 'added_tokens.json' ||
+          base == 'preprocessor_config.json' ||
+          base == 'processor_config.json' ||
+          base == 'video_preprocessor_config.json' ||
+          base == 'feature_extractor_config.json' ||
+          base == 'scheduler_config.json' ||
+          base == 'chat_template.jinja' ||
+          base == 'chat_template.json' ||
+          base == 'params.json' ||
+          base == 'quantize_config.json') {
+        return true;
+      }
+      if ((base.startsWith('configuration_') ||
+              base.startsWith('modeling_') ||
+              base.startsWith('tokenization_') ||
+              base.startsWith('processing_')) &&
+          base.endsWith('.py')) {
+        return true;
+      }
+      return false;
+    }
+
+    bool isWeightFile(String lowerPath) =>
+        lowerPath.endsWith('.safetensors') ||
+        lowerPath.endsWith('.gguf') ||
+        lowerPath.endsWith('.onnx') ||
+        lowerPath.endsWith('.onnx_data') ||
+        lowerPath.endsWith('.bin') ||
+        lowerPath.endsWith('.pt') ||
+        lowerPath.endsWith('.pth') ||
+        lowerPath.endsWith('.ckpt');
+
+    final hasModelIndex = allFiles.any(
+      (f) => f.path.replaceAll('\\', '/').toLowerCase() == 'model_index.json',
+    );
+    final ggufFiles = allFiles
+        .where((f) => f.path.toLowerCase().endsWith('.gguf'))
+        .toList(growable: false);
+    final safetensorsFiles = allFiles
+        .where((f) => f.path.toLowerCase().endsWith('.safetensors'))
+        .toList(growable: false);
+    final onnxFiles = allFiles
+        .where(
+          (f) =>
+              f.path.toLowerCase().endsWith('.onnx') ||
+              f.path.toLowerCase().endsWith('.onnx_data'),
+        )
+        .toList(growable: false);
+
+    final workflowPlan = ModelWorkflowResolver.resolve(
+      repoId: cleanRepo,
+      files: [
+        for (final f in allFiles)
+          WorkflowFileEntry(path: f.path, sizeBytes: f.sizeBytes),
+      ],
+    );
+
+    final List<RemoteModelArtifact> selectedWeights;
+    final List<RemoteModelArtifact> selectedIndexes;
+    final List<RemoteModelArtifact> selectedConfigs;
+    final String formatLabel;
+    final ModelFormat detectedFormat;
+
+    if (hasModelIndex) {
+      // Diffusers pipeline repository
+      final essential = selectEssentialDiffusersFiles(
+        allFiles,
+        repoId: cleanRepo,
+      );
+      selectedWeights = essential
+          .where((f) => isWeightFile(f.path.toLowerCase()))
+          .toList(growable: false);
+      selectedIndexes = essential
+          .where((f) => isShardIndex(f.path.toLowerCase()))
+          .toList(growable: false);
+      selectedConfigs = essential
+          .where(
+            (f) =>
+                !isWeightFile(f.path.toLowerCase()) &&
+                !isShardIndex(f.path.toLowerCase()) &&
+                !isDocOrAsset(f.path.toLowerCase()),
+          )
+          .toList(growable: false);
+      formatLabel = 'Diffusers Pipeline';
+      detectedFormat = ModelFormat.safetensors;
+    } else if (workflowPlan.recommendedFramework == 'ComfyUI' &&
+        workflowPlan.mandatoryDependencies.isNotEmpty) {
+      // ComfyUI split-component multimodal repository (Qwen-Image, LTX-2.5, etc.)
+      final mandatoryPaths = {
+        for (final d in workflowPlan.mandatoryDependencies)
+          d.path.replaceAll('\\', '/').toLowerCase(),
+      };
+      selectedWeights = allFiles
+          .where(
+            (f) => mandatoryPaths.contains(
+              f.path.replaceAll('\\', '/').toLowerCase(),
+            ),
+          )
+          .toList(growable: false);
+      selectedIndexes = allFiles
+          .where((f) => isShardIndex(f.path.toLowerCase()))
+          .toList(growable: false);
+      selectedConfigs = allFiles
+          .where((f) => isConfigOrTokenizer(f.path.replaceAll('\\', '/').toLowerCase()))
+          .toList(growable: false);
+      formatLabel = workflowPlan.selectedPrecision.isNotEmpty
+          ? 'ComfyUI (${workflowPlan.selectedPrecision})'
+          : 'ComfyUI Workflow';
+      detectedFormat = ModelFormat.safetensors;
+    } else if (ggufFiles.isNotEmpty && safetensorsFiles.isEmpty) {
+      // GGUF repository: pick recommended quantization (+ split shards & mmproj)
+      final mmproj = ggufFiles
+          .where((f) => f.path.toLowerCase().contains('mmproj'))
+          .toList(growable: false);
+      final modelGgufs = ggufFiles
+          .where((f) => !f.path.toLowerCase().contains('mmproj'))
+          .toList(growable: false);
+      const quantPref = [
+        'q4_k_m',
+        'q4_k_s',
+        'q5_k_m',
+        'q4_0',
+        'q6_k',
+        'q8_0',
+        'iq4_xs',
+        'bf16',
+        'f16',
+      ];
+      RemoteModelArtifact? chosen;
+      for (final q in quantPref) {
+        final match = modelGgufs
+            .where((f) => f.path.toLowerCase().contains(q))
+            .firstOrNull;
+        if (match != null) {
+          chosen = match;
+          break;
+        }
+      }
+      chosen ??= modelGgufs.isNotEmpty ? modelGgufs.first : ggufFiles.first;
+      // Include all shards if the chosen GGUF is split (e.g. -00001-of-00002.gguf)
+      final chosenNorm = chosen.path.replaceAll('\\', '/');
+      final shardMatch = shardPattern.firstMatch(chosenNorm);
+      final List<RemoteModelArtifact> chosenShards;
+      if (shardMatch != null) {
+        final stem = chosenNorm.substring(0, shardMatch.start).toLowerCase();
+        chosenShards = modelGgufs
+            .where((f) =>
+                f.path.replaceAll('\\', '/').toLowerCase().startsWith(stem))
+            .toList(growable: false);
+      } else {
+        chosenShards = [chosen];
+      }
+      selectedWeights = [
+        ...chosenShards,
+        if (mmproj.isNotEmpty) mmproj.first,
+      ];
+      selectedIndexes = const [];
+      selectedConfigs = allFiles
+          .where((f) => isConfigOrTokenizer(f.path.replaceAll('\\', '/').toLowerCase()))
+          .toList(growable: false);
+      final qLabel = chosen.quantization.isNotEmpty
+          ? ' (${chosen.quantization})'
+          : '';
+      formatLabel = chosenShards.length > 1
+          ? 'Sharded GGUF$qLabel'
+          : 'GGUF$qLabel';
+      detectedFormat = ModelFormat.gguf;
+    } else if (onnxFiles.isNotEmpty && safetensorsFiles.isEmpty) {
+      // ONNX repository
+      selectedWeights = onnxFiles;
+      selectedIndexes = const [];
+      selectedConfigs = allFiles
+          .where((f) => isConfigOrTokenizer(f.path.replaceAll('\\', '/').toLowerCase()))
+          .toList(growable: false);
+      formatLabel = 'ONNX';
+      detectedFormat = ModelFormat.onnx;
+    } else {
+      // Standard Transformers / Safetensors (single-file or sharded like Qwen/Qwen3.5-4B)
+      // Prefer safetensors over legacy .bin/.pt duplicates if safetensors exist.
+      final candidateWeights = safetensorsFiles.isNotEmpty
+          ? safetensorsFiles
+          : allFiles
+                .where((f) => isWeightFile(f.path.toLowerCase()))
+                .toList(growable: false);
+
+      // Exclude optional LoRA adapters when standalone base weights exist.
+      final baseWeights = candidateWeights
+          .where((f) => !f.path.toLowerCase().contains('lora'))
+          .toList(growable: false);
+      selectedWeights = baseWeights.isNotEmpty ? baseWeights : candidateWeights;
+      selectedIndexes = allFiles
+          .where((f) => isShardIndex(f.path.toLowerCase()))
+          .where(
+            (f) =>
+                safetensorsFiles.isEmpty ||
+                f.path.toLowerCase().contains('safetensors'),
+          )
+          .toList(growable: false);
+      selectedConfigs = allFiles
+          .where((f) => isConfigOrTokenizer(f.path.replaceAll('\\', '/').toLowerCase()))
+          .toList(growable: false);
+      final hasShards =
+          selectedWeights.length > 1 ||
+          selectedIndexes.isNotEmpty ||
+          selectedWeights.any((f) => shardPattern.hasMatch(f.path));
+      if (safetensorsFiles.isNotEmpty) {
+        formatLabel = hasShards
+            ? 'Sharded Safetensors'
+            : 'Single-file Safetensors';
+        detectedFormat = ModelFormat.safetensors;
+      } else {
+        formatLabel = hasShards ? 'Sharded Weights' : 'Single-file Model';
+        detectedFormat = ModelFormat.other;
+      }
+    }
+
+    // Preserve repository file order and deduplicate by normalized path.
+    final requiredPathSet = <String>{
+      for (final f in [
+        ...selectedWeights,
+        ...selectedIndexes,
+        ...selectedConfigs,
+      ])
+        f.path.replaceAll('\\', '/').toLowerCase(),
+    };
+    final requiredFiles = allFiles
+        .where(
+          (f) => requiredPathSet.contains(
+            f.path.replaceAll('\\', '/').toLowerCase(),
+          ),
+        )
+        .toList(growable: false);
+    final optionalFiles = allFiles
+        .where(
+          (f) => !requiredPathSet.contains(
+            f.path.replaceAll('\\', '/').toLowerCase(),
+          ),
+        )
+        .toList(growable: false);
+
+    final totalBytes = requiredFiles.fold<int>(0, (s, f) => s + f.sizeBytes);
+    final shardCount = selectedWeights.length;
+
+    return HfModelPackagePlan(
+      repoId: cleanRepo,
+      revision: cleanRev,
+      officialRepoUrl: officialUrl,
+      packageFormatLabel: formatLabel,
+      detectedFormat: detectedFormat,
+      requiredFiles: requiredFiles,
+      weightFiles: selectedWeights,
+      shardIndexFiles: selectedIndexes,
+      configAndTokenizerFiles: selectedConfigs,
+      optionalFiles: optionalFiles,
+      shardCount: shardCount,
+      totalRequiredBytes: totalBytes,
+    );
   }
 
   /// Filters a Diffusers repository file list to the single cleanest runnable
