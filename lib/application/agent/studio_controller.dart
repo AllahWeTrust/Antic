@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart' show Offset, Size;
 import 'package:uuid/uuid.dart';
@@ -9,12 +8,12 @@ import 'package:uuid/uuid.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
 import '../../domain/agent/agent_types.dart';
-import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
 import '../../infrastructure/agent/agent_templates.dart';
 import '../../infrastructure/agent/sample_agent_seeder.dart';
 import '../app_prefs_provider.dart';
 import '../providers.dart';
+import '../server/workspace_sync_service.dart';
 
 /// A model configured at the workspace level (either running directly inside
 /// ANTIC's built-in local runtime or via a configured remote provider).
@@ -421,162 +420,23 @@ class StudioController extends Notifier<StudioState> {
     return derived;
   }
 
+  WorkspaceSyncService get _syncService => WorkspaceSyncService(
+    agentRepo: _repo,
+    modelRepo: ref.read(modelRepositoryProvider),
+    prefsStore: ref.read(appPrefsStoreProvider),
+  );
+
   Future<void> _pullRemoteAgentsIfConnected(Workspace? ws) async {
-    if (ws == null || ws.deployment != DeploymentType.custom) return;
-    final loc = ws.location.trim();
-    if (!loc.startsWith('http://') && !loc.startsWith('https://')) return;
-    final uri = Uri.tryParse(loc);
-    if (uri == null || uri.host.isEmpty) return;
-    try {
-      final token = (await ref
-                  .read(appPrefsStoreProvider)
-                  .read('remote_token_${uri.origin}'))
-              ?.trim() ??
-          '';
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 6),
-          receiveTimeout: const Duration(seconds: 6),
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-      final res = await dio.get<dynamic>(
-        '${uri.origin}/api/v1/workspaces/${Uri.encodeComponent(workspaceId)}/agents',
-        options: Options(
-          headers: {
-            'Accept': 'application/json',
-            if (token.isNotEmpty) 'Authorization': 'Bearer $token',
-          },
-        ),
-      );
-      if (res.statusCode != 200 || res.data is! Map) return;
-      final data = res.data as Map;
-      final rawAgents = data['agents'];
-      if (rawAgents is List) {
-        final now = DateTime.now().toUtc();
-        for (final raw in rawAgents) {
-          if (raw is! Map) continue;
-          final id = raw['id']?.toString() ?? '';
-          final name = raw['name']?.toString() ?? '';
-          if (id.isEmpty || name.isEmpty) continue;
-          await _repo.saveAgent(
-            AgentEntity(
-              id: id,
-              workspaceId: workspaceId,
-              parentId: raw['parentId']?.toString(),
-              name: name,
-              description: raw['description']?.toString(),
-              iconKey: raw['iconKey']?.toString() ?? 'sparkles',
-              type: AgentType.values.firstWhere(
-                (e) => e.name == raw['type'],
-                orElse: () => AgentType.specialized,
-              ),
-              status: AgentStatus.values.firstWhere(
-                (e) => e.name == raw['status'],
-                orElse: () => AgentStatus.idle,
-              ),
-              createdAt:
-                  DateTime.tryParse(raw['createdAt']?.toString() ?? '') ?? now,
-              updatedAt:
-                  DateTime.tryParse(raw['updatedAt']?.toString() ?? '') ?? now,
-              posX: (raw['posX'] as num?)?.toDouble(),
-              posY: (raw['posY'] as num?)?.toDouble(),
-              isSample: raw['isSample'] == true,
-            ),
-          );
-        }
-      }
-      final rawRels = data['relationships'];
-      if (rawRels is List) {
-        for (final raw in rawRels) {
-          if (raw is! Map) continue;
-          final id = raw['id']?.toString() ?? '';
-          final src = raw['sourceAgentId']?.toString() ?? '';
-          final tgt = raw['targetAgentId']?.toString() ?? '';
-          if (id.isEmpty || src.isEmpty || tgt.isEmpty) continue;
-          await _repo.saveRelationship(
-            AgentRelationship(
-              id: id,
-              workspaceId: workspaceId,
-              sourceAgentId: src,
-              targetAgentId: tgt,
-              type: RelationshipType.values.firstWhere(
-                (e) => e.name == raw['type'],
-                orElse: () => RelationshipType.delegation,
-              ),
-              label: raw['label']?.toString(),
-              isSample: raw['isSample'] == true,
-            ),
-          );
-        }
-      }
-    } catch (_) {}
+    if (ws == null) return;
+    await _syncService.pullFromRemote(ws);
   }
 
   Future<void> _pushRemoteAgentsIfConnected() async {
     try {
       final ws =
           await ref.read(workspaceRepositoryProvider).findById(workspaceId);
-      if (ws == null || ws.deployment != DeploymentType.custom) return;
-      final loc = ws.location.trim();
-      if (!loc.startsWith('http://') && !loc.startsWith('https://')) return;
-      final uri = Uri.tryParse(loc);
-      if (uri == null || uri.host.isEmpty) return;
-      final token = (await ref
-                  .read(appPrefsStoreProvider)
-                  .read('remote_token_${uri.origin}'))
-              ?.trim() ??
-          '';
-      final agents = await _repo.listByWorkspace(workspaceId);
-      final rels = await _repo.listRelationships(workspaceId);
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 6),
-          receiveTimeout: const Duration(seconds: 6),
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-      await dio.put<dynamic>(
-        '${uri.origin}/api/v1/workspaces/${Uri.encodeComponent(workspaceId)}/agents',
-        data: {
-          'agents': [
-            for (final a in agents)
-              {
-                'id': a.id,
-                'workspaceId': a.workspaceId,
-                'parentId': a.parentId,
-                'name': a.name,
-                'description': a.description,
-                'iconKey': a.iconKey,
-                'type': a.type.name,
-                'status': a.status.name,
-                'createdAt': a.createdAt.toIso8601String(),
-                'updatedAt': a.updatedAt.toIso8601String(),
-                'posX': a.posX,
-                'posY': a.posY,
-                'isSample': a.isSample,
-              },
-          ],
-          'relationships': [
-            for (final r in rels)
-              {
-                'id': r.id,
-                'workspaceId': r.workspaceId,
-                'sourceAgentId': r.sourceAgentId,
-                'targetAgentId': r.targetAgentId,
-                'type': r.type.name,
-                'label': r.label,
-                'isSample': r.isSample,
-              },
-          ],
-        },
-        options: Options(
-          headers: {
-            'Accept': 'application/json',
-            if (token.isNotEmpty) 'Authorization': 'Bearer $token',
-          },
-        ),
-      );
+      if (ws == null) return;
+      await _syncService.pushToRemote(ws);
     } catch (_) {}
   }
 

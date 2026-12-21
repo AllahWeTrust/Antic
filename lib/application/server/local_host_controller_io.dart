@@ -12,10 +12,12 @@ import '../../domain/workspace/deployment.dart';
 import '../../server/antic_http_server.dart';
 import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
+import '../model/model_hub_controller.dart';
 import '../providers.dart';
 import '../workspace/workspace_list_controller.dart';
 import '../workspace/workspace_service.dart';
 import 'local_host_controller.dart';
+import 'workspace_sync_service.dart';
 
 class _IoLocalHostController extends LocalHostControllerBase {
   static const _tokenPrefKey = 'local_host_access_token_v1';
@@ -271,6 +273,24 @@ class _IoLocalHostController extends LocalHostControllerBase {
             }
           }
           ref.invalidate(studioControllerProvider(wsId));
+        },
+        onExportWorkspaceSync: (wsId) async {
+          final sync = WorkspaceSyncService(
+            agentRepo: ref.read(agentRepositoryProvider),
+            modelRepo: ref.read(modelRepositoryProvider),
+            prefsStore: ref.read(appPrefsStoreProvider),
+          );
+          return sync.exportSnapshot(wsId);
+        },
+        onImportWorkspaceSync: (wsId, snapshot) async {
+          final sync = WorkspaceSyncService(
+            agentRepo: ref.read(agentRepositoryProvider),
+            modelRepo: ref.read(modelRepositoryProvider),
+            prefsStore: ref.read(appPrefsStoreProvider),
+          );
+          await sync.importSnapshot(wsId, snapshot);
+          ref.invalidate(studioControllerProvider(wsId));
+          ref.invalidate(modelHubControllerProvider(wsId));
         },
       );
       await srv.start();

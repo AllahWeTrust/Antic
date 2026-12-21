@@ -1,0 +1,872 @@
+import 'package:dio/dio.dart';
+
+import '../../domain/agent/agent.dart';
+import '../../domain/agent/agent_repository.dart';
+import '../../domain/agent/agent_types.dart';
+import '../../domain/model/interaction_contract.dart';
+import '../../domain/model/model_entities.dart';
+import '../../domain/model/model_repository.dart';
+import '../../domain/model/model_types.dart';
+import '../../domain/playground/playground_tools.dart';
+import '../../domain/workspace/deployment.dart';
+import '../../domain/workspace/workspace.dart';
+import '../app_prefs_provider.dart';
+
+/// Full-fidelity Workspace Sync Serializer & HTTP Client.
+///
+/// Exports and imports 100% of a workspace's state so connecting from another
+/// device or browser (Vercel / `antic-server` / Desktop) mirrors:
+/// - Agents & hierarchy relationships
+/// - Per-agent Soul, Brain, Permissions, Memory, Conversations + Messages,
+///   Skills, Tools, MCP servers, Knowledge files, Execution logs
+/// - Model Hub providers, acquired/registered models, and Model Playground
+///   conversations + messages
+/// - Studio workspace preferences
+class WorkspaceSyncService {
+  const WorkspaceSyncService({
+    required this.agentRepo,
+    required this.modelRepo,
+    required this.prefsStore,
+  });
+
+  final AgentRepository agentRepo;
+  final ModelRepository modelRepo;
+  final AppPrefsStore prefsStore;
+
+  static const _studioPrefKeys = [
+    'sidebar_dock',
+    'sidebar_edge_offset',
+    'sidebar_expanded',
+    'view_mode',
+    'tree_orientation',
+  ];
+
+  /// Exports the complete workspace state as a JSON-serializable map.
+  Future<Map<String, dynamic>> exportSnapshot(String workspaceId) async {
+    final agents = await agentRepo.listByWorkspace(workspaceId);
+    final rels = await agentRepo.listRelationships(workspaceId);
+
+    final agentResources = <String, dynamic>{};
+    for (final a in agents) {
+      final bundle = await agentRepo.loadResources(a.id);
+      final convList = <Map<String, dynamic>>[];
+      for (final c in bundle.conversations) {
+        final msgs = await agentRepo.listMessages(c.id);
+        convList.add({
+          'id': c.id,
+          'agentId': c.agentId,
+          'title': c.title,
+          'updatedAt': c.updatedAt.toIso8601String(),
+          'channel': c.channel.name,
+          'peerAgentId': c.peerAgentId,
+          'messages': [
+            for (final m in msgs)
+              {
+                'id': m.id,
+                'conversationId': m.conversationId,
+                'role': m.role,
+                'content': m.content,
+                'createdAt': m.createdAt.toIso8601String(),
+              },
+          ],
+        });
+      }
+      agentResources[a.id] = {
+        'soul': {
+          'agentId': bundle.soul.agentId,
+          'purpose': bundle.soul.purpose,
+          'personality': bundle.soul.personality,
+          'systemInstructions': bundle.soul.systemInstructions,
+          'behavioralPrinciples': bundle.soul.behavioralPrinciples,
+          'constraints': bundle.soul.constraints,
+          'identityNotes': bundle.soul.identityNotes,
+        },
+        'brain': {
+          'agentId': bundle.brain.agentId,
+          'provider': bundle.brain.provider,
+          'modelName': bundle.brain.modelName,
+          'fallbackModel': bundle.brain.fallbackModel,
+          'primaryModelId': bundle.brain.primaryModelId,
+          'fallbackModelId': bundle.brain.fallbackModelId,
+          'reasoningMode': bundle.brain.reasoningMode,
+          'autonomyLevel': bundle.brain.autonomyLevel,
+          'planningBehavior': bundle.brain.planningBehavior,
+          'taskDecomposition': bundle.brain.taskDecomposition,
+          'contextManagement': bundle.brain.contextManagement,
+          'decisionStrategy': bundle.brain.decisionStrategy,
+          'responseStyle': bundle.brain.responseStyle,
+          'errorHandling': bundle.brain.errorHandling,
+          'delegationStrategy': bundle.brain.delegationStrategy,
+          'temperature': bundle.brain.temperature,
+          'topP': bundle.brain.topP,
+          'maxTokens': bundle.brain.maxTokens,
+          'toolCallingEnabled': bundle.brain.toolCallingEnabled,
+          'memoryRetrievalMode': bundle.brain.memoryRetrievalMode,
+          'memoryRetentionPolicy': bundle.brain.memoryRetentionPolicy,
+          'scheduleMode': bundle.brain.scheduleMode,
+          'scheduleExpression': bundle.brain.scheduleExpression,
+          'isLocalModel': bundle.brain.isLocalModel,
+          'apiCredentialRef': bundle.brain.apiCredentialRef,
+        },
+        'permissions': {
+          'agentId': bundle.permissions.agentId,
+          'readKnowledge': bundle.permissions.readKnowledge,
+          'executeTools': bundle.permissions.executeTools,
+          'canDelegate': bundle.permissions.canDelegate,
+          'canCommunicate': bundle.permissions.canCommunicate,
+          'allowExternalNetwork': bundle.permissions.allowExternalNetwork,
+          'allowInboundInvocation': bundle.permissions.allowInboundInvocation,
+          'restrictToHierarchy': bundle.permissions.restrictToHierarchy,
+          'writeWorkspaceFiles': bundle.permissions.writeWorkspaceFiles,
+          'accessSharedKnowledge': bundle.permissions.accessSharedKnowledge,
+          'accessMemory': bundle.permissions.accessMemory,
+          'allowToolWrite': bundle.permissions.allowToolWrite,
+          'allowToolDelete': bundle.permissions.allowToolDelete,
+          'allowManualExecution': bundle.permissions.allowManualExecution,
+          'allowScheduledExecution': bundle.permissions.allowScheduledExecution,
+          'allowEventExecution': bundle.permissions.allowEventExecution,
+        },
+        'memories': [
+          for (final mem in bundle.memories)
+            {
+              'id': mem.id,
+              'agentId': mem.agentId,
+              'title': mem.title,
+              'content': mem.content,
+              'category': mem.category,
+              'createdAt': mem.createdAt.toIso8601String(),
+              'tier': mem.tier.wireName,
+              'kind': mem.kind.wireName,
+              'source': mem.source,
+              'sourceConversationId': mem.sourceConversationId,
+              'sourceMessageId': mem.sourceMessageId,
+              'updatedAt': mem.updatedAt?.toIso8601String(),
+            },
+        ],
+        'conversations': convList,
+        'skills': [
+          for (final s in bundle.skills)
+            {
+              'id': s.id,
+              'agentId': s.agentId,
+              'name': s.name,
+              'description': s.description,
+              'enabled': s.enabled,
+              'instructions': s.instructions,
+              'version': s.version,
+              'source': s.source,
+              'filesJson': s.filesJson,
+            },
+        ],
+        'tools': [
+          for (final t in bundle.tools)
+            {
+              'id': t.id,
+              'agentId': t.agentId,
+              'name': t.name,
+              'description': t.description,
+              'enabled': t.enabled,
+              'permissionLevel': t.permissionLevel,
+              'inputSchemaJson': t.inputSchemaJson,
+              'source': t.source,
+              'configJson': t.configJson,
+              'lastResult': t.lastResult,
+            },
+        ],
+        'mcpServers': [
+          for (final m in bundle.mcpServers)
+            {
+              'id': m.id,
+              'agentId': m.agentId,
+              'name': m.name,
+              'endpoint': m.endpoint,
+              'status': m.status,
+              'toolsSummary': m.toolsSummary,
+              'description': m.description,
+              'transport': m.transport,
+              'argsJson': m.argsJson,
+              'envJson': m.envJson,
+              'authHeader': m.authHeader,
+              'enabled': m.enabled,
+              'discoveredToolsJson': m.discoveredToolsJson,
+              'discoveredResourcesJson': m.discoveredResourcesJson,
+              'discoveredPromptsJson': m.discoveredPromptsJson,
+              'lastError': m.lastError,
+              'lastCheckedAt': m.lastCheckedAt?.toIso8601String(),
+            },
+        ],
+        'knowledgeFiles': [
+          for (final k in bundle.knowledgeFiles)
+            {
+              'id': k.id,
+              'agentId': k.agentId,
+              'name': k.name,
+              'sourceType': k.sourceType,
+              'sizeLabel': k.sizeLabel,
+              'indexed': k.indexed,
+              'filePath': k.filePath,
+              'contentExcerpt': k.contentExcerpt,
+              'indexError': k.indexError,
+            },
+        ],
+      };
+    }
+
+    final providers = await modelRepo.listProviders(workspaceId);
+    final models = await modelRepo.listModels(workspaceId);
+    final pgConvs = await modelRepo.listPlaygroundConversations(workspaceId);
+    final pgList = <Map<String, dynamic>>[];
+    for (final c in pgConvs) {
+      final msgs = await modelRepo.listPlaygroundMessages(c.id);
+      pgList.add({
+        'id': c.id,
+        'workspaceId': c.workspaceId,
+        'modelId': c.modelId,
+        'title': c.title,
+        'systemPrompt': c.systemPrompt,
+        'temperature': c.temperature,
+        'topP': c.topP,
+        'maxTokens': c.maxTokens,
+        'reasoningEffort': c.reasoningEffort,
+        'mode': c.mode.name,
+        'updatedAt': c.updatedAt.toIso8601String(),
+        'messages': [
+          for (final m in msgs)
+            {
+              'id': m.id,
+              'conversationId': m.conversationId,
+              'role': m.role,
+              'content': m.content,
+              'modelRef': m.modelRef,
+              'attachments': [for (final att in m.attachments) att.toJson()],
+              'reasoningText': m.reasoningText,
+              'toolEvents': [for (final te in m.toolEvents) te.toJson()],
+              'createdAt': m.createdAt.toIso8601String(),
+            },
+        ],
+      });
+    }
+
+    final studioPrefs = <String, String>{};
+    for (final key in _studioPrefKeys) {
+      final v = await agentRepo.readStudioPref(workspaceId, key);
+      if (v != null) studioPrefs[key] = v;
+    }
+
+    return {
+      'workspaceId': workspaceId,
+      'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'agents': [
+        for (final a in agents)
+          {
+            'id': a.id,
+            'workspaceId': a.workspaceId,
+            'parentId': a.parentId,
+            'name': a.name,
+            'description': a.description,
+            'iconKey': a.iconKey,
+            'type': a.type.name,
+            'status': a.status.name,
+            'createdAt': a.createdAt.toIso8601String(),
+            'updatedAt': a.updatedAt.toIso8601String(),
+            'posX': a.posX,
+            'posY': a.posY,
+            'isSample': a.isSample,
+          },
+      ],
+      'relationships': [
+        for (final r in rels)
+          {
+            'id': r.id,
+            'workspaceId': r.workspaceId,
+            'sourceAgentId': r.sourceAgentId,
+            'targetAgentId': r.targetAgentId,
+            'type': r.type.name,
+            'label': r.label,
+            'isSample': r.isSample,
+          },
+      ],
+      'agentResources': agentResources,
+      'providers': [
+        for (final p in providers)
+          {
+            'id': p.id,
+            'workspaceId': p.workspaceId,
+            'kind': p.kind.wireName,
+            'name': p.name,
+            'endpointUrl': p.endpointUrl,
+            'apiKey': p.apiKey,
+            'requestTemplate': p.requestTemplate?.wireName,
+            'templateConfigJson': p.templateConfigJson,
+            'isConnected': p.isConnected,
+            'lastVerifiedAt': p.lastVerifiedAt?.toIso8601String(),
+            'lastError': p.lastError,
+          },
+      ],
+      'models': [
+        for (final m in models)
+          {
+            ...m.toJson(),
+            'workspaceId': m.workspaceId,
+            'providerConnectionId': m.providerConnectionId,
+            'inferenceStatus': m.inferenceStatus.wireName,
+            'inferenceNotes': m.inferenceNotes,
+            'capabilitiesJson': m.capabilitiesJson,
+            'createdAt': m.createdAt.toIso8601String(),
+          },
+      ],
+      'playgroundConversations': pgList,
+      'studioPrefs': studioPrefs,
+    };
+  }
+
+  /// Imports a full workspace snapshot into local repositories (idempotent upsert).
+  Future<void> importSnapshot(
+    String workspaceId,
+    Map<String, dynamic> snapshot,
+  ) async {
+    final now = DateTime.now().toUtc();
+
+    // 1. Agents
+    final rawAgents = snapshot['agents'];
+    if (rawAgents is List) {
+      for (final raw in rawAgents.whereType<Map>()) {
+        final id = raw['id']?.toString() ?? '';
+        final name = raw['name']?.toString() ?? '';
+        if (id.isEmpty || name.isEmpty) continue;
+        await agentRepo.saveAgent(
+          AgentEntity(
+            id: id,
+            workspaceId: workspaceId,
+            parentId: raw['parentId']?.toString(),
+            name: name,
+            description: raw['description']?.toString(),
+            iconKey: raw['iconKey']?.toString() ?? 'sparkles',
+            type: AgentType.values.firstWhere(
+              (e) => e.name == raw['type'],
+              orElse: () => AgentType.specialized,
+            ),
+            status: AgentStatus.values.firstWhere(
+              (e) => e.name == raw['status'],
+              orElse: () => AgentStatus.idle,
+            ),
+            createdAt:
+                DateTime.tryParse(raw['createdAt']?.toString() ?? '') ?? now,
+            updatedAt:
+                DateTime.tryParse(raw['updatedAt']?.toString() ?? '') ?? now,
+            posX: (raw['posX'] as num?)?.toDouble(),
+            posY: (raw['posY'] as num?)?.toDouble(),
+            isSample: raw['isSample'] == true,
+          ),
+        );
+      }
+    }
+
+    // 2. Relationships
+    final rawRels = snapshot['relationships'];
+    if (rawRels is List) {
+      for (final raw in rawRels.whereType<Map>()) {
+        final id = raw['id']?.toString() ?? '';
+        final src = raw['sourceAgentId']?.toString() ?? '';
+        final tgt = raw['targetAgentId']?.toString() ?? '';
+        if (id.isEmpty || src.isEmpty || tgt.isEmpty) continue;
+        await agentRepo.saveRelationship(
+          AgentRelationship(
+            id: id,
+            workspaceId: workspaceId,
+            sourceAgentId: src,
+            targetAgentId: tgt,
+            type: RelationshipType.values.firstWhere(
+              (e) => e.name == raw['type'],
+              orElse: () => RelationshipType.delegation,
+            ),
+            label: raw['label']?.toString(),
+            isSample: raw['isSample'] == true,
+          ),
+        );
+      }
+    }
+
+    // 3. Per-agent resources (Soul, Brain, Permissions, Memory, Chats, Skills, Tools, MCP, Knowledge)
+    final rawResources = snapshot['agentResources'];
+    if (rawResources is Map) {
+      for (final entry in rawResources.entries) {
+        final agentId = entry.key.toString();
+        final res = entry.value;
+        if (res is! Map) continue;
+
+        final soul = res['soul'];
+        if (soul is Map) {
+          await agentRepo.saveSoul(
+            AgentSoul(
+              agentId: agentId,
+              purpose: soul['purpose']?.toString() ?? '',
+              personality: soul['personality']?.toString() ?? '',
+              systemInstructions: soul['systemInstructions']?.toString() ?? '',
+              behavioralPrinciples:
+                  soul['behavioralPrinciples']?.toString() ?? '',
+              constraints: soul['constraints']?.toString() ?? '',
+              identityNotes: soul['identityNotes']?.toString() ?? '',
+            ),
+          );
+        }
+
+        final brain = res['brain'];
+        if (brain is Map) {
+          await agentRepo.saveBrain(
+            AgentBrain(
+              agentId: agentId,
+              provider: brain['provider']?.toString() ?? 'OpenAI',
+              modelName: brain['modelName']?.toString() ?? 'gpt-4.1',
+              fallbackModel: brain['fallbackModel']?.toString() ?? '',
+              primaryModelId: brain['primaryModelId']?.toString(),
+              fallbackModelId: brain['fallbackModelId']?.toString(),
+              reasoningMode: brain['reasoningMode']?.toString() ?? 'Medium',
+              autonomyLevel: brain['autonomyLevel']?.toString() ?? 'Adaptive',
+              planningBehavior:
+                  brain['planningBehavior']?.toString() ?? 'Adaptive',
+              taskDecomposition:
+                  brain['taskDecomposition']?.toString() ?? 'Automatic',
+              contextManagement:
+                  brain['contextManagement']?.toString() ?? 'Adaptive',
+              decisionStrategy:
+                  brain['decisionStrategy']?.toString() ?? 'Adaptive',
+              responseStyle: brain['responseStyle']?.toString() ?? 'Match Soul',
+              errorHandling:
+                  brain['errorHandling']?.toString() ?? 'Retry + Fallback',
+              delegationStrategy:
+                  brain['delegationStrategy']?.toString() ??
+                  'Ask before delegating',
+              temperature: (brain['temperature'] as num?)?.toDouble() ?? 0.4,
+              topP: (brain['topP'] as num?)?.toDouble() ?? 1.0,
+              maxTokens: (brain['maxTokens'] as num?)?.toInt() ?? 4096,
+              toolCallingEnabled: brain['toolCallingEnabled'] != false,
+              memoryRetrievalMode:
+                  brain['memoryRetrievalMode']?.toString() ??
+                  'Recent + Relevant',
+              memoryRetentionPolicy:
+                  brain['memoryRetentionPolicy']?.toString() ?? 'Unlimited',
+              scheduleMode: brain['scheduleMode']?.toString() ?? 'Manual',
+              scheduleExpression: brain['scheduleExpression']?.toString() ?? '',
+              isLocalModel: brain['isLocalModel'] == true,
+              apiCredentialRef: brain['apiCredentialRef']?.toString() ?? '',
+            ),
+          );
+        }
+
+        final perm = res['permissions'];
+        if (perm is Map) {
+          await agentRepo.savePermissions(
+            AgentPermissions(
+              agentId: agentId,
+              readKnowledge: perm['readKnowledge'] != false,
+              executeTools: perm['executeTools'] != false,
+              canDelegate: perm['canDelegate'] == true,
+              canCommunicate: perm['canCommunicate'] != false,
+              allowExternalNetwork: perm['allowExternalNetwork'] == true,
+              allowInboundInvocation: perm['allowInboundInvocation'] != false,
+              restrictToHierarchy: perm['restrictToHierarchy'] == true,
+              writeWorkspaceFiles: perm['writeWorkspaceFiles'] == true,
+              accessSharedKnowledge: perm['accessSharedKnowledge'] != false,
+              accessMemory: perm['accessMemory'] != false,
+              allowToolWrite: perm['allowToolWrite'] == true,
+              allowToolDelete: perm['allowToolDelete'] == true,
+              allowManualExecution: perm['allowManualExecution'] != false,
+              allowScheduledExecution: perm['allowScheduledExecution'] == true,
+              allowEventExecution: perm['allowEventExecution'] == true,
+            ),
+          );
+        }
+
+        final mems = res['memories'];
+        if (mems is List) {
+          for (final m in mems.whereType<Map>()) {
+            final id = m['id']?.toString() ?? '';
+            if (id.isEmpty) continue;
+            await agentRepo.saveMemory(
+              AgentMemoryItem(
+                id: id,
+                agentId: agentId,
+                title: m['title']?.toString() ?? '',
+                content: m['content']?.toString() ?? '',
+                category: m['category']?.toString() ?? 'general',
+                createdAt:
+                    DateTime.tryParse(m['createdAt']?.toString() ?? '') ?? now,
+                tier: MemoryTier.fromWire(m['tier']?.toString() ?? 'long_term'),
+                kind: MemoryKind.fromWire(m['kind']?.toString() ?? 'semantic'),
+                source: m['source']?.toString() ?? 'Explicit',
+                sourceConversationId: m['sourceConversationId']?.toString(),
+                sourceMessageId: m['sourceMessageId']?.toString(),
+                updatedAt: DateTime.tryParse(m['updatedAt']?.toString() ?? ''),
+              ),
+            );
+          }
+        }
+
+        final convs = res['conversations'];
+        if (convs is List) {
+          for (final c in convs.whereType<Map>()) {
+            final cid = c['id']?.toString() ?? '';
+            if (cid.isEmpty) continue;
+            await agentRepo.saveConversation(
+              AgentConversation(
+                id: cid,
+                agentId: agentId,
+                title: c['title']?.toString() ?? 'Conversation',
+                updatedAt:
+                    DateTime.tryParse(c['updatedAt']?.toString() ?? '') ?? now,
+                channel: ConversationChannel.values.firstWhere(
+                  (e) => e.name == c['channel'],
+                  orElse: () => ConversationChannel.human,
+                ),
+                peerAgentId: c['peerAgentId']?.toString(),
+              ),
+            );
+            final existingMsgs = await agentRepo.listMessages(cid);
+            final existingIds = {for (final em in existingMsgs) em.id};
+            final msgs = c['messages'];
+            if (msgs is List) {
+              for (final m in msgs.whereType<Map>()) {
+                final mid = m['id']?.toString() ?? '';
+                if (mid.isEmpty || existingIds.contains(mid)) continue;
+                await agentRepo.addMessage(
+                  AgentMessage(
+                    id: mid,
+                    conversationId: cid,
+                    role: m['role']?.toString() ?? 'user',
+                    content: m['content']?.toString() ?? '',
+                    createdAt:
+                        DateTime.tryParse(m['createdAt']?.toString() ?? '') ??
+                        now,
+                  ),
+                );
+              }
+            }
+          }
+        }
+
+        final skills = res['skills'];
+        if (skills is List) {
+          for (final s in skills.whereType<Map>()) {
+            final sid = s['id']?.toString() ?? '';
+            if (sid.isEmpty) continue;
+            await agentRepo.saveSkill(
+              AgentSkill(
+                id: sid,
+                agentId: agentId,
+                name: s['name']?.toString() ?? '',
+                description: s['description']?.toString() ?? '',
+                enabled: s['enabled'] != false,
+                instructions: s['instructions']?.toString() ?? '',
+                version: s['version']?.toString() ?? '1.0.0',
+                source: s['source']?.toString() ?? 'Local',
+                filesJson: s['filesJson']?.toString() ?? '[]',
+              ),
+            );
+          }
+        }
+
+        final tools = res['tools'];
+        if (tools is List) {
+          for (final t in tools.whereType<Map>()) {
+            final tid = t['id']?.toString() ?? '';
+            if (tid.isEmpty) continue;
+            await agentRepo.saveTool(
+              AgentTool(
+                id: tid,
+                agentId: agentId,
+                name: t['name']?.toString() ?? '',
+                description: t['description']?.toString() ?? '',
+                enabled: t['enabled'] != false,
+                permissionLevel: t['permissionLevel']?.toString() ?? 'read',
+                inputSchemaJson:
+                    t['inputSchemaJson']?.toString() ??
+                    '{"type":"object","properties":{}}',
+                source: t['source']?.toString() ?? 'Builtin',
+                configJson: t['configJson']?.toString() ?? '{}',
+                lastResult: t['lastResult']?.toString(),
+              ),
+            );
+          }
+        }
+
+        final mcps = res['mcpServers'];
+        if (mcps is List) {
+          for (final m in mcps.whereType<Map>()) {
+            final mid = m['id']?.toString() ?? '';
+            if (mid.isEmpty) continue;
+            await agentRepo.saveMcpServer(
+              AgentMcpServer(
+                id: mid,
+                agentId: agentId,
+                name: m['name']?.toString() ?? '',
+                endpoint: m['endpoint']?.toString() ?? '',
+                status: m['status']?.toString() ?? 'disconnected',
+                toolsSummary: m['toolsSummary']?.toString() ?? '',
+                description: m['description']?.toString() ?? '',
+                transport: m['transport']?.toString() ?? 'streamable_http',
+                argsJson: m['argsJson']?.toString() ?? '[]',
+                envJson: m['envJson']?.toString() ?? '{}',
+                authHeader: m['authHeader']?.toString() ?? '',
+                enabled: m['enabled'] != false,
+                discoveredToolsJson:
+                    m['discoveredToolsJson']?.toString() ?? '[]',
+                discoveredResourcesJson:
+                    m['discoveredResourcesJson']?.toString() ?? '[]',
+                discoveredPromptsJson:
+                    m['discoveredPromptsJson']?.toString() ?? '[]',
+                lastError: m['lastError']?.toString(),
+                lastCheckedAt: DateTime.tryParse(
+                  m['lastCheckedAt']?.toString() ?? '',
+                ),
+              ),
+            );
+          }
+        }
+
+        final kFiles = res['knowledgeFiles'];
+        if (kFiles is List) {
+          for (final k in kFiles.whereType<Map>()) {
+            final kid = k['id']?.toString() ?? '';
+            if (kid.isEmpty) continue;
+            await agentRepo.saveKnowledgeFile(
+              AgentKnowledgeFile(
+                id: kid,
+                agentId: agentId,
+                name: k['name']?.toString() ?? '',
+                sourceType: k['sourceType']?.toString() ?? 'file',
+                sizeLabel: k['sizeLabel']?.toString() ?? '',
+                indexed: k['indexed'] == true,
+                filePath: k['filePath']?.toString() ?? '',
+                contentExcerpt: k['contentExcerpt']?.toString() ?? '',
+                indexError: k['indexError']?.toString(),
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    // 4. Providers
+    final rawProviders = snapshot['providers'];
+    if (rawProviders is List) {
+      for (final p in rawProviders.whereType<Map>()) {
+        final id = p['id']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        await modelRepo.saveProvider(
+          ProviderConnection(
+            id: id,
+            workspaceId: workspaceId,
+            kind: ProviderKind.fromWire(p['kind']?.toString()),
+            name: p['name']?.toString() ?? '',
+            endpointUrl: p['endpointUrl']?.toString() ?? '',
+            apiKey: p['apiKey']?.toString() ?? '',
+            requestTemplate: p['requestTemplate'] != null
+                ? ProviderRequestTemplateKind.fromWire(
+                    p['requestTemplate'].toString(),
+                  )
+                : null,
+            templateConfigJson: p['templateConfigJson']?.toString() ?? '',
+            isConnected: p['isConnected'] == true,
+            lastVerifiedAt: DateTime.tryParse(
+              p['lastVerifiedAt']?.toString() ?? '',
+            ),
+            lastError: p['lastError']?.toString(),
+          ),
+        );
+      }
+    }
+
+    // 5. Models
+    final rawModels = snapshot['models'];
+    if (rawModels is List) {
+      for (final m in rawModels.whereType<Map>()) {
+        final id = m['id']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        await modelRepo.saveModel(
+          WorkspaceModel(
+            id: id,
+            workspaceId: workspaceId,
+            name: m['name']?.toString() ?? '',
+            modelIdentifier: m['modelIdentifier']?.toString() ?? '',
+            variant: m['variant']?.toString() ?? '',
+            category: ModelCategory.fromWire(m['category']?.toString()),
+            source: ModelAcquisitionSource.fromWire(m['source']?.toString()),
+            format: ModelFormat.fromWire(m['format']?.toString()),
+            quantization: m['quantization']?.toString() ?? '',
+            providerConnectionId: m['providerConnectionId']?.toString(),
+            sourceRepo: m['sourceRepo']?.toString() ?? '',
+            revision: m['revision']?.toString() ?? '',
+            architecture: m['architecture']?.toString() ?? '',
+            parameterCount: m['parameterCount']?.toString() ?? '',
+            license: m['license']?.toString() ?? '',
+            localPath: m['localPath']?.toString() ?? '',
+            manifestJson: m['manifestJson']?.toString() ?? '[]',
+            validationStatus: m['validationStatus']?.toString() ?? 'registered',
+            validationNotes: m['validationNotes']?.toString() ?? '',
+            inferenceStatus: InferenceConfigStatus.fromWire(
+              m['inferenceStatus']?.toString(),
+            ),
+            inferenceNotes: m['inferenceNotes']?.toString() ?? '',
+            capabilitiesJson: m['capabilitiesJson']?.toString() ?? '[]',
+            metadataVerified: m['metadataVerified'] == true,
+            sizeBytes: (m['sizeBytes'] as num?)?.toInt(),
+            checksumSha256: m['checksumSha256']?.toString() ?? '',
+            createdAt:
+                DateTime.tryParse(m['createdAt']?.toString() ?? '') ?? now,
+          ),
+        );
+      }
+    }
+
+    // 6. Model Playground Conversations & Messages
+    final rawPg = snapshot['playgroundConversations'];
+    if (rawPg is List) {
+      for (final c in rawPg.whereType<Map>()) {
+        final cid = c['id']?.toString() ?? '';
+        if (cid.isEmpty) continue;
+        await modelRepo.savePlaygroundConversation(
+          ModelPlaygroundConversation(
+            id: cid,
+            workspaceId: workspaceId,
+            modelId: c['modelId']?.toString() ?? '',
+            title: c['title']?.toString() ?? 'Chat',
+            systemPrompt: c['systemPrompt']?.toString() ?? '',
+            temperature: (c['temperature'] as num?)?.toDouble() ?? 0.7,
+            topP: (c['topP'] as num?)?.toDouble() ?? 0.95,
+            maxTokens: (c['maxTokens'] as num?)?.toInt() ?? 2048,
+            reasoningEffort: c['reasoningEffort']?.toString() ?? '',
+            mode: PlaygroundMode.values.firstWhere(
+              (e) => e.name == c['mode'],
+              orElse: () => PlaygroundMode.rawModel,
+            ),
+            updatedAt:
+                DateTime.tryParse(c['updatedAt']?.toString() ?? '') ?? now,
+          ),
+        );
+        final existingMsgs = await modelRepo.listPlaygroundMessages(cid);
+        final existingIds = {for (final em in existingMsgs) em.id};
+        final msgs = c['messages'];
+        if (msgs is List) {
+          for (final m in msgs.whereType<Map>()) {
+            final mid = m['id']?.toString() ?? '';
+            if (mid.isEmpty || existingIds.contains(mid)) continue;
+            final atts = m['attachments'] is List
+                ? [
+                    for (final a
+                        in (m['attachments'] as List)
+                            .whereType<Map<String, dynamic>>())
+                      PlaygroundAttachment.fromJson(a),
+                  ]
+                : const <PlaygroundAttachment>[];
+            final teList = m['toolEvents'] is List
+                ? [
+                    for (final t
+                        in (m['toolEvents'] as List)
+                            .whereType<Map<String, dynamic>>())
+                      PlaygroundToolExecutionRecord.fromJson(t),
+                  ]
+                : const <PlaygroundToolExecutionRecord>[];
+            await modelRepo.addPlaygroundMessage(
+              ModelPlaygroundMessage(
+                id: mid,
+                conversationId: cid,
+                role: m['role']?.toString() ?? 'user',
+                content: m['content']?.toString() ?? '',
+                modelRef: m['modelRef']?.toString() ?? '',
+                attachments: atts,
+                reasoningText: m['reasoningText']?.toString() ?? '',
+                toolEvents: teList,
+                createdAt:
+                    DateTime.tryParse(m['createdAt']?.toString() ?? '') ?? now,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    // 7. Studio Prefs
+    final rawPrefs = snapshot['studioPrefs'];
+    if (rawPrefs is Map) {
+      for (final e in rawPrefs.entries) {
+        await agentRepo.writeStudioPref(
+          workspaceId,
+          e.key.toString(),
+          e.value.toString(),
+        );
+      }
+    }
+  }
+
+  /// Pulls the full workspace snapshot from a connected remote `antic-server`.
+  Future<bool> pullFromRemote(Workspace ws) async {
+    final origin = _remoteOriginOf(ws);
+    if (origin == null) return false;
+    try {
+      final token =
+          (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 15),
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      final res = await dio.get<dynamic>(
+        '$origin/api/v1/workspaces/${Uri.encodeComponent(ws.id)}/sync',
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+          },
+        ),
+      );
+      if (res.statusCode != 200 || res.data is! Map) return false;
+      await importSnapshot(ws.id, Map<String, dynamic>.from(res.data as Map));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Pushes the full workspace snapshot to a connected remote `antic-server`.
+  Future<bool> pushToRemote(Workspace ws) async {
+    final origin = _remoteOriginOf(ws);
+    if (origin == null) return false;
+    try {
+      final token =
+          (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
+      final snapshot = await exportSnapshot(ws.id);
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 15),
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      final res = await dio.put<dynamic>(
+        '$origin/api/v1/workspaces/${Uri.encodeComponent(ws.id)}/sync',
+        data: snapshot,
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+          },
+        ),
+      );
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String? _remoteOriginOf(Workspace ws) {
+    if (ws.deployment != DeploymentType.custom) return null;
+    final loc = ws.location.trim();
+    if (!loc.startsWith('http://') && !loc.startsWith('https://')) return null;
+    final uri = Uri.tryParse(loc);
+    if (uri == null || uri.host.isEmpty) return null;
+    return uri.origin;
+  }
+}

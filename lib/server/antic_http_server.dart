@@ -45,6 +45,8 @@ class AnticServer {
     this.onCreateWorkspace,
     this.onGetWorkspaceAgents,
     this.onSaveWorkspaceAgents,
+    this.onExportWorkspaceSync,
+    this.onImportWorkspaceSync,
   });
 
   final String host;
@@ -81,6 +83,12 @@ class AnticServer {
     String workspaceId,
     Map<String, dynamic> payload,
   )? onSaveWorkspaceAgents;
+  final Future<Map<String, dynamic>> Function(String workspaceId)?
+      onExportWorkspaceSync;
+  final Future<void> Function(
+    String workspaceId,
+    Map<String, dynamic> snapshot,
+  )? onImportWorkspaceSync;
 
   AnticServerStore? _store;
   HttpServer? _server;
@@ -777,6 +785,70 @@ class AnticServer {
             'provisioningAuthorized': true,
           });
           return;
+        }
+
+        if (path.startsWith('/api/v1/workspaces/') && path.endsWith('/sync')) {
+          final wsId = Uri.decodeComponent(
+            path.substring(
+              '/api/v1/workspaces/'.length,
+              path.length - '/sync'.length,
+            ),
+          );
+          final snapshotFile = File(
+            '${dataDir.path}${Platform.pathSeparator}workspaces${Platform.pathSeparator}$wsId${Platform.pathSeparator}snapshot.json',
+          );
+          if (req.method == 'GET') {
+            if (onExportWorkspaceSync != null) {
+              final data = await onExportWorkspaceSync!(wsId);
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'apiVersion': 1,
+                ...data,
+              });
+              return;
+            }
+            if (await snapshotFile.exists()) {
+              final decoded =
+                  jsonDecode(await snapshotFile.readAsString()) as Map;
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'apiVersion': 1,
+                ...decoded,
+              });
+              return;
+            }
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'workspaceId': wsId,
+              'agents': const <Object>[],
+              'relationships': const <Object>[],
+              'agentResources': const <String, Object>{},
+              'providers': const <Object>[],
+              'models': const <Object>[],
+              'playgroundConversations': const <Object>[],
+              'studioPrefs': const <String, Object>{},
+            });
+            return;
+          }
+          if (req.method == 'PUT' || req.method == 'POST') {
+            final rawBody = await utf8.decoder.bind(req).join();
+            final body = rawBody.trim().isEmpty
+                ? <String, dynamic>{}
+                : (jsonDecode(rawBody) as Map<String, dynamic>);
+            if (onImportWorkspaceSync != null) {
+              await onImportWorkspaceSync!(wsId, body);
+            } else {
+              await snapshotFile.parent.create(recursive: true);
+              await snapshotFile.writeAsString(jsonEncode(body));
+            }
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'synced': true,
+            });
+            return;
+          }
         }
 
         if (path.startsWith('/api/v1/workspaces/') && path.endsWith('/agents')) {
