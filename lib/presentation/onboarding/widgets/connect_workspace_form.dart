@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
@@ -80,6 +81,12 @@ class _ConnectWorkspaceFormState extends ConsumerState<ConnectWorkspaceForm> {
               'Authenticated, but no workspaces are accessible with this credential.';
         });
         return;
+      }
+      if (list.isNotEmpty && _credential.text.trim().isNotEmpty) {
+        final origin = list.first.endpoint.origin;
+        await ref
+            .read(appPrefsStoreProvider)
+            .write('remote_token_$origin', _credential.text.trim());
       }
       setState(() {
         _available = list;

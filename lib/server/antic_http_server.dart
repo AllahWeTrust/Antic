@@ -43,6 +43,8 @@ class AnticServer {
     this.storeOverride,
     this.onListWorkspaces,
     this.onCreateWorkspace,
+    this.onGetWorkspaceAgents,
+    this.onSaveWorkspaceAgents,
   });
 
   final String host;
@@ -73,6 +75,12 @@ class AnticServer {
     required String name,
     String? description,
   })? onCreateWorkspace;
+  final Future<Map<String, dynamic>> Function(String workspaceId)?
+      onGetWorkspaceAgents;
+  final Future<void> Function(
+    String workspaceId,
+    Map<String, dynamic> payload,
+  )? onSaveWorkspaceAgents;
 
   AnticServerStore? _store;
   HttpServer? _server;
@@ -769,6 +777,48 @@ class AnticServer {
             'provisioningAuthorized': true,
           });
           return;
+        }
+
+        if (path.startsWith('/api/v1/workspaces/') && path.endsWith('/agents')) {
+          final wsId = Uri.decodeComponent(
+            path.substring(
+              '/api/v1/workspaces/'.length,
+              path.length - '/agents'.length,
+            ),
+          );
+          if (req.method == 'GET') {
+            if (onGetWorkspaceAgents != null) {
+              final data = await onGetWorkspaceAgents!(wsId);
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'apiVersion': 1,
+                ...data,
+              });
+            } else {
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'apiVersion': 1,
+                'agents': const <Object>[],
+                'relationships': const <Object>[],
+              });
+            }
+            return;
+          }
+          if (req.method == 'PUT' || req.method == 'POST') {
+            final rawBody = await utf8.decoder.bind(req).join();
+            final body = rawBody.trim().isEmpty
+                ? <String, dynamic>{}
+                : (jsonDecode(rawBody) as Map<String, dynamic>);
+            if (onSaveWorkspaceAgents != null) {
+              await onSaveWorkspaceAgents!(wsId, body);
+            }
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'saved': true,
+            });
+            return;
+          }
         }
 
         if (path == '/api/v1/workspaces' && req.method == 'GET') {
@@ -1658,7 +1708,38 @@ class AnticServer {
     }
 
     res.headers.contentType = _contentTypeFor(file.path);
-    await file.openRead().pipe(res);
+    final lowerPath = file.path.toLowerCase();
+    if (lowerPath.endsWith('index.html') ||
+        lowerPath.endsWith('flutter_bootstrap.js') ||
+        lowerPath.endsWith('flutter_service_worker.js')) {
+      res.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+    } else {
+      res.headers.set(
+        HttpHeaders.cacheControlHeader,
+        'public, max-age=86400',
+      );
+    }
+
+    final acceptsGzip = (req.headers.value(HttpHeaders.acceptEncodingHeader) ??
+            '')
+        .toLowerCase()
+        .contains('gzip');
+    final compressible = lowerPath.endsWith('.js') ||
+        lowerPath.endsWith('.mjs') ||
+        lowerPath.endsWith('.wasm') ||
+        lowerPath.endsWith('.json') ||
+        lowerPath.endsWith('.html') ||
+        lowerPath.endsWith('.css') ||
+        lowerPath.endsWith('.svg');
+
+    if (acceptsGzip && compressible) {
+      res.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+      res.headers.set('Vary', 'Accept-Encoding');
+      await file.openRead().transform(gzip.encoder).pipe(res);
+    } else {
+      res.headers.contentLength = await file.length();
+      await file.openRead().pipe(res);
+    }
   }
 
   ContentType _contentTypeFor(String path) {

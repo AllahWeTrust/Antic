@@ -6,8 +6,11 @@ import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../domain/agent/agent.dart';
+import '../../domain/agent/agent_types.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../server/antic_http_server.dart';
+import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
 import '../providers.dart';
 import '../workspace/workspace_list_controller.dart';
@@ -166,6 +169,108 @@ class _IoLocalHostController extends LocalHostControllerBase {
             'location': ws.location,
             'createdAt': ws.createdAt.toIso8601String(),
           };
+        },
+        onGetWorkspaceAgents: (wsId) async {
+          final repo = ref.read(agentRepositoryProvider);
+          final agents = await repo.listByWorkspace(wsId);
+          final rels = await repo.listRelationships(wsId);
+          return {
+            'agents': [
+              for (final a in agents)
+                {
+                  'id': a.id,
+                  'workspaceId': a.workspaceId,
+                  'parentId': a.parentId,
+                  'name': a.name,
+                  'description': a.description,
+                  'iconKey': a.iconKey,
+                  'type': a.type.name,
+                  'status': a.status.name,
+                  'createdAt': a.createdAt.toIso8601String(),
+                  'updatedAt': a.updatedAt.toIso8601String(),
+                  'posX': a.posX,
+                  'posY': a.posY,
+                  'isSample': a.isSample,
+                },
+            ],
+            'relationships': [
+              for (final r in rels)
+                {
+                  'id': r.id,
+                  'workspaceId': r.workspaceId,
+                  'sourceAgentId': r.sourceAgentId,
+                  'targetAgentId': r.targetAgentId,
+                  'type': r.type.name,
+                  'label': r.label,
+                  'isSample': r.isSample,
+                },
+            ],
+          };
+        },
+        onSaveWorkspaceAgents: (wsId, payload) async {
+          final repo = ref.read(agentRepositoryProvider);
+          final rawAgents = payload['agents'];
+          if (rawAgents is List) {
+            final now = DateTime.now().toUtc();
+            for (final raw in rawAgents) {
+              if (raw is! Map) continue;
+              final id = raw['id']?.toString() ?? '';
+              final name = raw['name']?.toString() ?? '';
+              if (id.isEmpty || name.isEmpty) continue;
+              await repo.saveAgent(
+                AgentEntity(
+                  id: id,
+                  workspaceId: wsId,
+                  parentId: raw['parentId']?.toString(),
+                  name: name,
+                  description: raw['description']?.toString(),
+                  iconKey: raw['iconKey']?.toString() ?? 'sparkles',
+                  type: AgentType.values.firstWhere(
+                    (e) => e.name == raw['type'],
+                    orElse: () => AgentType.specialized,
+                  ),
+                  status: AgentStatus.values.firstWhere(
+                    (e) => e.name == raw['status'],
+                    orElse: () => AgentStatus.idle,
+                  ),
+                  createdAt:
+                      DateTime.tryParse(raw['createdAt']?.toString() ?? '') ??
+                      now,
+                  updatedAt:
+                      DateTime.tryParse(raw['updatedAt']?.toString() ?? '') ??
+                      now,
+                  posX: (raw['posX'] as num?)?.toDouble(),
+                  posY: (raw['posY'] as num?)?.toDouble(),
+                  isSample: raw['isSample'] == true,
+                ),
+              );
+            }
+          }
+          final rawRels = payload['relationships'];
+          if (rawRels is List) {
+            for (final raw in rawRels) {
+              if (raw is! Map) continue;
+              final id = raw['id']?.toString() ?? '';
+              final src = raw['sourceAgentId']?.toString() ?? '';
+              final tgt = raw['targetAgentId']?.toString() ?? '';
+              if (id.isEmpty || src.isEmpty || tgt.isEmpty) continue;
+              await repo.saveRelationship(
+                AgentRelationship(
+                  id: id,
+                  workspaceId: wsId,
+                  sourceAgentId: src,
+                  targetAgentId: tgt,
+                  type: RelationshipType.values.firstWhere(
+                    (e) => e.name == raw['type'],
+                    orElse: () => RelationshipType.delegation,
+                  ),
+                  label: raw['label']?.toString(),
+                  isSample: raw['isSample'] == true,
+                ),
+              );
+            }
+          }
+          ref.invalidate(studioControllerProvider(wsId));
         },
       );
       await srv.start();
