@@ -105,6 +105,23 @@ class _IoLocalHostController extends LocalHostControllerBase {
             ? env['OLLAMA_HOST']!.trim()
             : 'http://127.0.0.1:11434',
         comfyUiHost: (env['COMFYUI_HOST'] ?? '').trim(),
+        corsOrigins: (env['ANTIC_CORS_ORIGINS'] ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false),
+        publicUrl: (env['ANTIC_PUBLIC_URL'] ?? '').trim(),
+        googleClientId: (env['ANTIC_OAUTH_GOOGLE_CLIENT_ID'] ?? '').trim(),
+        googleClientSecret:
+            (env['ANTIC_OAUTH_GOOGLE_CLIENT_SECRET'] ?? '').trim(),
+        githubClientId: (env['ANTIC_OAUTH_GITHUB_CLIENT_ID'] ?? '').trim(),
+        githubClientSecret:
+            (env['ANTIC_OAUTH_GITHUB_CLIENT_SECRET'] ?? '').trim(),
+        oauthAllowedEmails: (env['ANTIC_OAUTH_ALLOWED_EMAILS'] ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false),
         onListWorkspaces: () async {
           final page = await ref
               .read(workspaceServiceProvider)

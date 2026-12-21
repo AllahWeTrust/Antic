@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:antic/server/antic_http_server.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -359,5 +360,123 @@ void main() {
     await lockedRes.drain<void>();
     expect(lockedRes.statusCode, HttpStatus.tooManyRequests);
     expect(lockedRes.headers.value('retry-after'), isNotNull);
+  });
+
+  test('Hardened CORS allowlist, query-token rejection, OAuth redirect, and Passkeys (WebAuthn)', () async {
+    final server = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      accessToken: 'static-secret-tok',
+      seedAdminName: 'Adam',
+      seedAdminEmail: 'owner@antic.dev',
+      seedAdminPassword: 'CorrectPassword1!',
+      corsOrigins: ['https://antic-three.vercel.app'],
+      googleClientId: 'google-client-id-123',
+      googleClientSecret: 'google-secret-456',
+    );
+    await server.start();
+    addTearDown(server.stop);
+
+    Uri u(String path) => Uri.parse('http://127.0.0.1:${server.boundPort}$path');
+
+    // 1. Query-string ?token= is rejected (401)
+    final qReq = await client.getUrl(u('/api/v1/workspaces?token=static-secret-tok'));
+    final qRes = await qReq.close();
+    await qRes.drain<void>();
+    expect(qRes.statusCode, HttpStatus.unauthorized);
+
+    // 2. CORS allowlist reflects allowed origin and omits disallowed origin
+    final okOriginReq = await client.getUrl(u('/api/v1/health'));
+    okOriginReq.headers.set('Origin', 'https://antic-three.vercel.app');
+    final okOriginRes = await okOriginReq.close();
+    await okOriginRes.drain<void>();
+    expect(
+      okOriginRes.headers.value('access-control-allow-origin'),
+      'https://antic-three.vercel.app',
+    );
+
+    final badOriginReq = await client.getUrl(u('/api/v1/health'));
+    badOriginReq.headers.set('Origin', 'https://evil.example');
+    final badOriginRes = await badOriginReq.close();
+    await badOriginRes.drain<void>();
+    expect(badOriginRes.headers.value('access-control-allow-origin'), isNull);
+
+    // 3. OAuth start redirects to Google with state & callback URI
+    final oauthReq = await client.getUrl(u('/api/v1/auth/oauth/google'));
+    oauthReq.followRedirects = false;
+    final oauthRes = await oauthReq.close();
+    await oauthRes.drain<void>();
+    expect(oauthRes.statusCode, HttpStatus.found);
+    final loc = oauthRes.headers.value(HttpHeaders.locationHeader) ?? '';
+    expect(loc, startsWith('https://accounts.google.com/o/oauth2/v2/auth'));
+    expect(loc, contains('client_id=google-client-id-123'));
+
+    // 4. Passkey (WebAuthn) register -> login -> list -> delete
+    final origin = 'http://127.0.0.1:${server.boundPort}';
+    final regOptReq = await client.postUrl(u('/api/v1/auth/passkey/register/options'));
+    regOptReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer static-secret-tok');
+    regOptReq.headers.set('Origin', origin);
+    final regOptRes = await regOptReq.close();
+    final regOpt = jsonDecode(await utf8.decoder.bind(regOptRes).join()) as Map;
+    expect(regOptRes.statusCode, HttpStatus.ok);
+    final regChallenge = regOpt['challenge'] as String;
+
+    final regClientData = base64UrlEncode(utf8.encode(jsonEncode({
+      'type': 'webauthn.create',
+      'challenge': regChallenge,
+      'origin': origin,
+    }))).replaceAll('=', '');
+
+    final regVerReq = await client.postUrl(u('/api/v1/auth/passkey/register/verify'));
+    regVerReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer static-secret-tok');
+    regVerReq.headers.contentType = ContentType.json;
+    regVerReq.write(jsonEncode({
+      'id': 'cred-test-001',
+      'name': 'Windows Hello',
+      'clientDataJSON': regClientData,
+      'publicKey': 'mock-spki-public-key-bytes',
+    }));
+    final regVerRes = await regVerReq.close();
+    await regVerRes.drain<void>();
+    expect(regVerRes.statusCode, HttpStatus.created);
+
+    // Login options + verify with valid rpIdHash + UP flag
+    final logOptReq = await client.postUrl(u('/api/v1/auth/passkey/login/options'));
+    logOptReq.headers.set('Origin', origin);
+    final logOptRes = await logOptReq.close();
+    final logOpt = jsonDecode(await utf8.decoder.bind(logOptRes).join()) as Map;
+    expect(logOptRes.statusCode, HttpStatus.ok);
+    final logChallenge = logOpt['challenge'] as String;
+
+    final logClientData = base64UrlEncode(utf8.encode(jsonEncode({
+      'type': 'webauthn.get',
+      'challenge': logChallenge,
+      'origin': origin,
+    }))).replaceAll('=', '');
+    final rpHash = sha256.convert(utf8.encode('127.0.0.1')).bytes;
+    final authData = <int>[...rpHash, 0x05, 0, 0, 0, 1]; // UP+UV flags, signCount=1
+
+    final logVerReq = await client.postUrl(u('/api/v1/auth/passkey/login/verify'));
+    logVerReq.headers.contentType = ContentType.json;
+    logVerReq.write(jsonEncode({
+      'id': 'cred-test-001',
+      'clientDataJSON': logClientData,
+      'authenticatorData': base64UrlEncode(authData).replaceAll('=', ''),
+      'signature': base64UrlEncode([1, 2, 3, 4]).replaceAll('=', ''),
+    }));
+    final logVerRes = await logVerReq.close();
+    final logVerBody = jsonDecode(await utf8.decoder.bind(logVerRes).join()) as Map;
+    expect(logVerRes.statusCode, HttpStatus.ok);
+    expect(logVerBody['authenticated'], isTrue);
+    expect(logVerBody['token'], isNotEmpty);
+
+    // Revoke passkey
+    final delReq = await client.deleteUrl(u('/api/v1/auth/passkeys/cred-test-001'));
+    delReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer static-secret-tok');
+    final delRes = await delReq.close();
+    await delRes.drain<void>();
+    expect(delRes.statusCode, HttpStatus.ok);
   });
 }

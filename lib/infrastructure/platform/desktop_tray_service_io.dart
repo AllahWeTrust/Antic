@@ -1,13 +1,11 @@
-// ignore_for_file: deprecated_member_use
-
+import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
-import 'package:tray_manager/legacy.dart';
-import 'package:window_manager/legacy.dart';
+import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'desktop_tray_service.dart';
 
@@ -20,7 +18,6 @@ class _IoDesktopTrayService
   bool Function() _shouldMinimize = () => true;
   Future<void> Function() _onQuit = () async {};
   String _publicUrl = '';
-  AppLifecycleListener? _lifecycleListener;
 
   @override
   Future<void> init({
@@ -33,28 +30,15 @@ class _IoDesktopTrayService
     _shouldMinimize = shouldMinimizeToTrayOnClose;
     _onQuit = onQuitRequested;
 
-    // 1. Cross-platform Flutter exit interception (Windows / macOS / Linux).
-    _lifecycleListener = AppLifecycleListener(
-      onExitRequested: () async {
-        if (_quitting) return AppExitResponse.exit;
-        if (_shouldMinimize()) {
-          await _hideToTray();
-          return AppExitResponse.cancel;
-        }
-        await _onQuit();
-        return AppExitResponse.exit;
-      },
-    );
-
-    // 2. Defer native window/tray binding until after the first frame so the
-    //    platform HWND / NSWindow / GtkWindow is guaranteed to exist.
+    // Defer native window/tray binding until after the first frame so the
+    // platform HWND / NSWindow / GtkWindow is guaranteed to exist.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _initNativeWindowAndTray();
+      unawaited(_initNativeWindowAndTray());
     });
   }
 
   Future<void> _initNativeWindowAndTray() async {
-    // 2a. Native window close interception (WM_CLOSE / NSWindow / GtkWindow).
+    // 1. Native window close interception (single hook — avoids Win32 WndProc deadlock).
     try {
       await windowManager.ensureInitialized();
       windowManager.addListener(this);
@@ -63,7 +47,7 @@ class _IoDesktopTrayService
       debugPrint('[DesktopTray] windowManager init warning: $e');
     }
 
-    // 2b. System tray icon & context menu (independent of windowManager).
+    // 2. System tray icon & context menu (independent of windowManager).
     try {
       trayManager.addListener(this);
       await _setTrayIconWithFallback();
@@ -102,7 +86,6 @@ class _IoDesktopTrayService
     Object? lastError;
     for (final candidate in candidates) {
       try {
-        // Skip filesystem paths that don't exist, but always allow asset keys.
         final isAssetKey = candidate.startsWith('assets/');
         if (!isAssetKey && !File(candidate).existsSync()) continue;
         await trayManager.setIcon(candidate);
@@ -181,44 +164,49 @@ class _IoDesktopTrayService
   }
 
   @override
-  Future<void> onWindowClose() async {
+  void onWindowClose() {
     if (_quitting) return;
-    if (_shouldMinimize()) {
-      await _hideToTray();
-    } else {
-      await _quitNow();
-    }
+    // Schedule off the synchronous native WM_CLOSE callback to prevent Win32
+    // WndProc re-entrancy deadlocks.
+    Timer.run(() {
+      if (_quitting) return;
+      if (_shouldMinimize()) {
+        unawaited(_hideToTray());
+      } else {
+        unawaited(_quitNow());
+      }
+    });
   }
 
   @override
   void onTrayIconMouseDown() {
-    _showFromTray();
+    Timer.run(() => unawaited(_showFromTray()));
   }
 
   @override
   void onTrayIconRightMouseDown() {
-    trayManager.popUpContextMenu();
+    Timer.run(() => unawaited(trayManager.popUpContextMenu()));
   }
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) {
-    switch (menuItem.key) {
-      case 'open_antic':
-        _showFromTray();
-      case 'copy_tunnel':
-        if (_publicUrl.isNotEmpty) {
-          Clipboard.setData(ClipboardData(text: _publicUrl));
-        }
-      case 'quit_antic':
-        _quitNow();
-    }
+    Timer.run(() {
+      switch (menuItem.key) {
+        case 'open_antic':
+          unawaited(_showFromTray());
+        case 'copy_tunnel':
+          if (_publicUrl.isNotEmpty) {
+            unawaited(Clipboard.setData(ClipboardData(text: _publicUrl)));
+          }
+        case 'quit_antic':
+          unawaited(_quitNow());
+      }
+    });
   }
 
   Future<void> _quitNow() async {
     if (_quitting) return;
     _quitting = true;
-    _lifecycleListener?.dispose();
-    _lifecycleListener = null;
     try {
       await _onQuit();
     } catch (_) {}

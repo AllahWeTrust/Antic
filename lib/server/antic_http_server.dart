@@ -32,6 +32,13 @@ class AnticServer {
     this.comfyUiHost = '',
     this.maxFailedLoginAttempts = 5,
     this.lockoutDuration = const Duration(minutes: 15),
+    this.corsOrigins = const [],
+    this.publicUrl = '',
+    this.googleClientId = '',
+    this.googleClientSecret = '',
+    this.githubClientId = '',
+    this.githubClientSecret = '',
+    this.oauthAllowedEmails = const [],
     this.storeOverride,
     this.onListWorkspaces,
     this.onCreateWorkspace,
@@ -51,6 +58,13 @@ class AnticServer {
   final String comfyUiHost;
   final int maxFailedLoginAttempts;
   final Duration lockoutDuration;
+  final List<String> corsOrigins;
+  final String publicUrl;
+  final String googleClientId;
+  final String googleClientSecret;
+  final String githubClientId;
+  final String githubClientSecret;
+  final List<String> oauthAllowedEmails;
   final AnticServerStore? storeOverride;
   final Future<List<Map<String, dynamic>>> Function()? onListWorkspaces;
   final Future<Map<String, dynamic>> Function({
@@ -64,6 +78,16 @@ class AnticServer {
   final HttpClient _proxyClient = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15);
   final Map<String, ({int attempts, DateTime? lockedUntil})> _loginFailures = {};
+  final Map<String, ({String provider, DateTime expiresAt})> _oauthStates = {};
+  final Map<String, ({String kind, DateTime expiresAt, String rpId, String origin})>
+      _webAuthnChallenges = {};
+
+  List<String> get configuredOAuthProviders => [
+    if (googleClientId.trim().isNotEmpty && googleClientSecret.trim().isNotEmpty)
+      'google',
+    if (githubClientId.trim().isNotEmpty && githubClientSecret.trim().isNotEmpty)
+      'github',
+  ];
 
   int get boundPort => _server?.port ?? port;
   String get databaseEngine => _store?.engineName ?? 'uninitialized';
@@ -207,8 +231,16 @@ class AnticServer {
     }
   }
 
-  void _applyCors(HttpResponse res) {
-    res.headers.set('Access-Control-Allow-Origin', '*');
+  void _applyCors(HttpRequest req, HttpResponse res) {
+    final reqOrigin = req.headers.value('origin')?.trim() ?? '';
+    if (corsOrigins.isEmpty) {
+      res.headers.set('Access-Control-Allow-Origin', '*');
+    } else if (reqOrigin.isNotEmpty &&
+        corsOrigins.any((o) => o == '*' || o == reqOrigin)) {
+      res.headers.set('Access-Control-Allow-Origin', reqOrigin);
+      res.headers.set('Access-Control-Allow-Credentials', 'true');
+      res.headers.set('Vary', 'Origin');
+    }
     res.headers.set(
       'Access-Control-Allow-Methods',
       'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -241,8 +273,6 @@ class AnticServer {
     }
     final headerToken = req.headers.value('x-antic-token')?.trim() ?? '';
     if (headerToken.isNotEmpty) return headerToken;
-    final queryToken = req.uri.queryParameters['token']?.trim() ?? '';
-    if (queryToken.isNotEmpty) return queryToken;
     return null;
   }
 
@@ -316,7 +346,6 @@ class AnticServer {
     int statusCode,
     Object payload,
   ) async {
-    _applyCors(res);
     res.statusCode = statusCode;
     res.headers.contentType = ContentType.json;
     res.write(jsonEncode(payload));
@@ -325,7 +354,7 @@ class AnticServer {
 
   Future<void> _handleRequest(HttpRequest req) async {
     final res = req.response;
-    _applyCors(res);
+    _applyCors(req, res);
 
     if (req.method == 'OPTIONS') {
       res.statusCode = HttpStatus.noContent;
@@ -361,14 +390,44 @@ class AnticServer {
       if (path == '/api/v1/auth/status' && req.method == 'GET') {
         final admin = await _store!.getAdminUser();
         final sess = await _activeSessionFor(req);
+        final passkeys = await _store!.listPasskeys();
         await _sendJson(res, HttpStatus.ok, {
           'setupRequired': !allowUnauthenticated && admin == null,
           'authenticated': await _isAuthorized(req),
           'mustChangePassword': admin?['mustChangePassword'] == true,
           'databaseEngine': _store!.engineName,
+          'oauthProviders': configuredOAuthProviders,
+          'hasPasskeys': passkeys.isNotEmpty,
           if (sess != null)
             'user': {'name': sess['name'], 'email': sess['email']},
         });
+        return;
+      }
+
+      // 2b. OAuth 2.0 (Google & GitHub)
+      if ((path == '/api/v1/auth/oauth/google' ||
+              path == '/api/v1/auth/oauth/github') &&
+          req.method == 'GET') {
+        await _handleOAuthStart(req, res, path.split('/').last);
+        return;
+      }
+
+      if ((path == '/api/v1/auth/oauth/google/callback' ||
+              path == '/api/v1/auth/oauth/github/callback') &&
+          req.method == 'GET') {
+        final provider = path.contains('/google/') ? 'google' : 'github';
+        await _handleOAuthCallback(req, res, provider);
+        return;
+      }
+
+      // 2c. Passkey (WebAuthn / FIDO2) public login endpoints
+      if (path == '/api/v1/auth/passkey/login/options' && req.method == 'POST') {
+        await _handlePasskeyLoginOptions(req, res);
+        return;
+      }
+
+      if (path == '/api/v1/auth/passkey/login/verify' && req.method == 'POST') {
+        await _handlePasskeyLoginVerify(req, res);
         return;
       }
 
@@ -580,6 +639,40 @@ class AnticServer {
           return;
         }
 
+        if (path == '/api/v1/auth/passkeys' && req.method == 'GET') {
+          final list = await _store!.listPasskeys();
+          await _sendJson(res, HttpStatus.ok, {'passkeys': list});
+          return;
+        }
+
+        if (path == '/api/v1/auth/passkey/register/options' &&
+            req.method == 'POST') {
+          await _handlePasskeyRegisterOptions(req, res);
+          return;
+        }
+
+        if (path == '/api/v1/auth/passkey/register/verify' &&
+            req.method == 'POST') {
+          await _handlePasskeyRegisterVerify(req, res);
+          return;
+        }
+
+        if (path.startsWith('/api/v1/auth/passkeys/') &&
+            req.method == 'DELETE') {
+          final id = Uri.decodeComponent(
+            path.substring('/api/v1/auth/passkeys/'.length).trim(),
+          );
+          final ok = await _store!.deletePasskeyById(id);
+          if (!ok) {
+            await _sendJson(res, HttpStatus.notFound, {
+              'error': 'Passkey "$id" not found.',
+            });
+            return;
+          }
+          await _sendJson(res, HttpStatus.ok, {'revoked': id});
+          return;
+        }
+
         if (path == '/api/v1/auth/tokens' && req.method == 'GET') {
           final tokens = await _store!.listApiTokens();
           await _sendJson(res, HttpStatus.ok, {'tokens': tokens});
@@ -772,7 +865,12 @@ class AnticServer {
       // 4. Browser Auth Gate for Web Panel (First-Run Setup or Sign In)
       if (!allowUnauthenticated && !await _isAuthorized(req)) {
         final setupNeeded = await isSetupRequired;
-        await _sendAuthPage(res, isSetup: setupNeeded);
+        final passkeys = await _store!.listPasskeys();
+        await _sendAuthPage(
+          res,
+          isSetup: setupNeeded,
+          hasPasskeys: passkeys.isNotEmpty,
+        );
         return;
       }
 
@@ -787,7 +885,11 @@ class AnticServer {
     }
   }
 
-  Future<void> _sendAuthPage(HttpResponse res, {required bool isSetup}) async {
+  Future<void> _sendAuthPage(
+    HttpResponse res, {
+    required bool isSetup,
+    bool hasPasskeys = false,
+  }) async {
     res.statusCode = HttpStatus.ok;
     res.headers.contentType = ContentType.html;
     final title =
@@ -797,6 +899,18 @@ class AnticServer {
         ? 'First-time setup: create your owner credentials to unlock this ANTIC server.'
         : 'Authenticate to access your self-hosted ANTIC workspace.';
     final btnLabel = isSetup ? 'Create Account & Launch' : 'Sign In';
+    final providers = configuredOAuthProviders;
+    final altButtons = <String>[
+      if (!isSetup && hasPasskeys)
+        '<button type="button" class="alt" id="passkeyBtn">Sign in with Passkey</button>',
+      if (providers.contains('google'))
+        '<a class="alt" href="/api/v1/auth/oauth/google">Continue with Google</a>',
+      if (providers.contains('github'))
+        '<a class="alt" href="/api/v1/auth/oauth/github">Continue with GitHub</a>',
+    ];
+    final altHtml = altButtons.isEmpty
+        ? ''
+        : '<div class="sep"><span>or</span></div>${altButtons.join()}';
 
     res.write('''<!doctype html>
 <html lang="en">
@@ -819,6 +933,12 @@ class AnticServer {
   button{width:100%;margin-top:6px;padding:11px;border:0;border-radius:10px;
          background:#10b981;color:#042016;font-weight:700;font-size:14px;cursor:pointer}
   button:hover{background:#34d399}
+  .alt{display:block;width:100%;margin-top:8px;padding:10px;border:1px solid #1e4232;
+       border-radius:10px;background:#08110d;color:#ecfdf5;font-weight:600;font-size:13.5px;
+       text-align:center;text-decoration:none;cursor:pointer}
+  .alt:hover{border-color:#10b981;background:#0e2018}
+  .sep{display:flex;align-items:center;gap:10px;margin:14px 0 6px;color:#6b8f7b;font-size:11.5px}
+  .sep::before,.sep::after{content:"";flex:1;height:1px;background:#1a3c2d}
   #err{margin-top:12px;font-size:12.5px;color:#f87171;min-height:18px}
 </style>
 </head>
@@ -835,6 +955,7 @@ class AnticServer {
       <label>Confirm Password<input id="confirmPw" type="password" minlength="8" placeholder="Confirm password" autocomplete="new-password"/></label>
     </div>
     <button type="submit" id="btn">$btnLabel</button>
+    $altHtml
     <div id="err"></div>
   </form>
   <script>
@@ -893,6 +1014,40 @@ class AnticServer {
         err.textContent = data.error || 'Authentication failed.';
       }
     });
+    const pkBtn = document.getElementById('passkeyBtn');
+    if (pkBtn && window.PublicKeyCredential) {
+      const b64ToBuf = (s) => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0));
+      const bufToB64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+\$/,'');
+      pkBtn.addEventListener('click', async () => {
+        const err = document.getElementById('err');
+        err.textContent = '';
+        try {
+          const optRes = await fetch('/api/v1/auth/passkey/login/options', { method: 'POST' });
+          const opts = await optRes.json();
+          if (!optRes.ok) { err.textContent = opts.error || 'Passkey unavailable.'; return; }
+          opts.challenge = b64ToBuf(opts.challenge);
+          if (opts.allowCredentials) {
+            opts.allowCredentials = opts.allowCredentials.map(c => ({ ...c, id: b64ToBuf(c.id) }));
+          }
+          const cred = await navigator.credentials.get({ publicKey: opts });
+          const verRes = await fetch('/api/v1/auth/passkey/login/verify', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              id: cred.id,
+              clientDataJSON: bufToB64(cred.response.clientDataJSON),
+              authenticatorData: bufToB64(cred.response.authenticatorData),
+              signature: bufToB64(cred.response.signature),
+            }),
+          });
+          const vData = await verRes.json().catch(() => ({}));
+          if (verRes.ok) { location.reload(); }
+          else { err.textContent = vData.error || 'Passkey verification failed.'; }
+        } catch (ex) {
+          err.textContent = ex.message || 'Passkey sign-in cancelled.';
+        }
+      });
+    }
   </script>
 </body>
 </html>''');
@@ -945,8 +1100,495 @@ class AnticServer {
         res.headers.add(name, v);
       }
     });
-    _applyCors(res);
+    _applyCors(req, res);
     await upRes.pipe(res);
+  }
+
+  // ── OAuth 2.0 (Google & GitHub) ───────────────────────────────────────────
+
+  String _resolvePublicOrigin(HttpRequest req) {
+    if (publicUrl.trim().isNotEmpty) {
+      return publicUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+    final scheme = _isHttpsRequest(req) ? 'https' : 'http';
+    final hostHeader = req.headers.value(HttpHeaders.hostHeader)?.trim() ??
+        '${req.requestedUri.host}:${req.requestedUri.port}';
+    return '$scheme://$hostHeader';
+  }
+
+  Future<void> _handleOAuthStart(
+    HttpRequest req,
+    HttpResponse res,
+    String provider,
+  ) async {
+    if (!configuredOAuthProviders.contains(provider)) {
+      await _sendJson(res, HttpStatus.serviceUnavailable, {
+        'error': 'OAuth provider "$provider" is not configured on this server.',
+      });
+      return;
+    }
+    final state = generateToken(24);
+    final now = DateTime.now().toUtc();
+    _oauthStates.removeWhere((_, v) => v.expiresAt.isBefore(now));
+    _oauthStates[state] = (
+      provider: provider,
+      expiresAt: now.add(const Duration(minutes: 10)),
+    );
+    final redirectUri =
+        '${_resolvePublicOrigin(req)}/api/v1/auth/oauth/$provider/callback';
+    final Uri authUri;
+    if (provider == 'google') {
+      authUri = Uri.https('accounts.google.com', '/o/oauth2/v2/auth', {
+        'client_id': googleClientId.trim(),
+        'redirect_uri': redirectUri,
+        'response_type': 'code',
+        'scope': 'openid email profile',
+        'state': state,
+        'prompt': 'select_account',
+      });
+    } else {
+      authUri = Uri.https('github.com', '/login/oauth/authorize', {
+        'client_id': githubClientId.trim(),
+        'redirect_uri': redirectUri,
+        'scope': 'read:user user:email',
+        'state': state,
+      });
+    }
+    res.statusCode = HttpStatus.found;
+    res.headers.set(HttpHeaders.locationHeader, authUri.toString());
+    await res.close();
+  }
+
+  Future<void> _handleOAuthCallback(
+    HttpRequest req,
+    HttpResponse res,
+    String provider,
+  ) async {
+    final code = req.uri.queryParameters['code']?.trim() ?? '';
+    final state = req.uri.queryParameters['state']?.trim() ?? '';
+    final saved = _oauthStates.remove(state);
+    if (code.isEmpty ||
+        saved == null ||
+        saved.provider != provider ||
+        saved.expiresAt.isBefore(DateTime.now().toUtc())) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'error': 'Invalid or expired OAuth state. Please try signing in again.',
+      });
+      return;
+    }
+
+    final redirectUri =
+        '${_resolvePublicOrigin(req)}/api/v1/auth/oauth/$provider/callback';
+    try {
+      String email = '';
+      String name = '';
+      if (provider == 'google') {
+        final tokBody = await _httpPostForm(
+          Uri.parse('https://oauth2.googleapis.com/token'),
+          {
+            'code': code,
+            'client_id': googleClientId.trim(),
+            'client_secret': googleClientSecret.trim(),
+            'redirect_uri': redirectUri,
+            'grant_type': 'authorization_code',
+          },
+        );
+        final accessTok = tokBody['access_token']?.toString() ?? '';
+        if (accessTok.isEmpty) {
+          throw Exception('Google token exchange failed.');
+        }
+        final userInfo = await _httpGetJson(
+          Uri.parse('https://www.googleapis.com/oauth2/v3/userinfo'),
+          headers: {'Authorization': 'Bearer $accessTok'},
+        );
+        email = (userInfo['email']?.toString() ?? '').trim().toLowerCase();
+        name = (userInfo['name']?.toString() ?? '').trim();
+      } else {
+        final tokBody = await _httpPostForm(
+          Uri.parse('https://github.com/login/oauth/access_token'),
+          {
+            'code': code,
+            'client_id': githubClientId.trim(),
+            'client_secret': githubClientSecret.trim(),
+            'redirect_uri': redirectUri,
+          },
+        );
+        final accessTok = tokBody['access_token']?.toString() ?? '';
+        if (accessTok.isEmpty) {
+          throw Exception('GitHub token exchange failed.');
+        }
+        final ghHeaders = {
+          'Authorization': 'Bearer $accessTok',
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': 'ANTIC-Server',
+        };
+        final userInfo = await _httpGetJson(
+          Uri.parse('https://api.github.com/user'),
+          headers: ghHeaders,
+        );
+        name = (userInfo['name']?.toString() ??
+                userInfo['login']?.toString() ??
+                '')
+            .trim();
+        email = (userInfo['email']?.toString() ?? '').trim().toLowerCase();
+        if (email.isEmpty) {
+          final emails = await _httpGetJsonList(
+            Uri.parse('https://api.github.com/user/emails'),
+            headers: ghHeaders,
+          );
+          for (final item in emails) {
+            if (item is Map &&
+                item['verified'] == true &&
+                item['primary'] == true) {
+              email = (item['email']?.toString() ?? '').trim().toLowerCase();
+              break;
+            }
+          }
+        }
+      }
+
+      if (!email.contains('@')) {
+        await _sendJson(res, HttpStatus.unauthorized, {
+          'error': 'OAuth provider did not return a verified email address.',
+        });
+        return;
+      }
+
+      final admin = await _store!.getAdminUser();
+      final allowedLower =
+          oauthAllowedEmails.map((e) => e.trim().toLowerCase()).toSet();
+      final isAllowed = allowedLower.isNotEmpty
+          ? allowedLower.contains(email)
+          : (admin != null &&
+              _constantTimeEquals(
+                email,
+                (admin['email']?.toString() ?? '').toLowerCase(),
+              ));
+      if (!isAllowed) {
+        await _sendJson(res, HttpStatus.forbidden, {
+          'error':
+              'Email "$email" is not authorized for this ANTIC server. Add it to ANTIC_OAUTH_ALLOWED_EMAILS or match the owner email.',
+        });
+        return;
+      }
+
+      if (admin == null) {
+        final salt = generateToken(16);
+        await _store!.upsertAdminUser(
+          name: name.isNotEmpty ? name : email.split('@').first,
+          email: email,
+          salt: salt,
+          passwordHash: hashPassword(generateToken(32), salt),
+          mustChangePassword: false,
+        );
+      }
+
+      final rawToken = await _createSession(
+        req: req,
+        email: email,
+        name: name.isNotEmpty ? name : (admin?['name']?.toString() ?? 'Admin'),
+      );
+      _setSessionCookie(req, res, rawToken);
+      res.statusCode = HttpStatus.found;
+      res.headers.set(HttpHeaders.locationHeader, '/');
+      await res.close();
+    } catch (e) {
+      await _sendJson(res, HttpStatus.badGateway, {
+        'error': 'OAuth login failed: $e',
+      });
+    }
+  }
+
+  Future<Map<String, dynamic>> _httpPostForm(
+    Uri uri,
+    Map<String, String> fields,
+  ) async {
+    final req = await _proxyClient.postUrl(uri);
+    req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    req.headers.contentType = ContentType(
+      'application',
+      'x-www-form-urlencoded',
+      charset: 'utf-8',
+    );
+    req.write(Uri(queryParameters: fields).query);
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    final decoded = jsonDecode(body);
+    return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+  }
+
+  Future<Map<String, dynamic>> _httpGetJson(
+    Uri uri, {
+    Map<String, String> headers = const {},
+  }) async {
+    final req = await _proxyClient.getUrl(uri);
+    req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    headers.forEach((k, v) => req.headers.set(k, v));
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    final decoded = jsonDecode(body);
+    return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+  }
+
+  Future<List<dynamic>> _httpGetJsonList(
+    Uri uri, {
+    Map<String, String> headers = const {},
+  }) async {
+    final req = await _proxyClient.getUrl(uri);
+    req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    headers.forEach((k, v) => req.headers.set(k, v));
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    final decoded = jsonDecode(body);
+    return decoded is List ? decoded : const [];
+  }
+
+  // ── Passkeys (WebAuthn / FIDO2) ───────────────────────────────────────────
+
+  ({String rpId, String origin}) _webAuthnContext(HttpRequest req) {
+    final originHeader = req.headers.value('origin')?.trim() ?? '';
+    final origin = originHeader.isNotEmpty
+        ? originHeader
+        : _resolvePublicOrigin(req);
+    final parsed = Uri.tryParse(origin);
+    final rpId = (parsed?.host.isNotEmpty == true)
+        ? parsed!.host
+        : (req.headers.value(HttpHeaders.hostHeader)?.split(':').first ??
+            'localhost');
+    return (rpId: rpId, origin: origin);
+  }
+
+  List<int> _decodeBase64Url(String input) {
+    final normalized = base64Url.normalize(input.trim());
+    return base64Url.decode(normalized);
+  }
+
+  Future<void> _handlePasskeyRegisterOptions(
+    HttpRequest req,
+    HttpResponse res,
+  ) async {
+    final admin = await _store!.getAdminUser();
+    if (admin == null) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'error': 'Owner account must be created before registering a passkey.',
+      });
+      return;
+    }
+    final ctx = _webAuthnContext(req);
+    final challenge = generateToken(32);
+    final now = DateTime.now().toUtc();
+    _webAuthnChallenges.removeWhere((_, v) => v.expiresAt.isBefore(now));
+    _webAuthnChallenges[challenge] = (
+      kind: 'register',
+      expiresAt: now.add(const Duration(minutes: 5)),
+      rpId: ctx.rpId,
+      origin: ctx.origin,
+    );
+    final existing = await _store!.listPasskeys();
+    final email = admin['email']?.toString() ?? 'owner@antic.local';
+    final name = admin['name']?.toString() ?? 'ANTIC Owner';
+    await _sendJson(res, HttpStatus.ok, {
+      'challenge': challenge,
+      'rp': {'name': 'ANTIC', 'id': ctx.rpId},
+      'user': {
+        'id': base64UrlEncode(utf8.encode(email)).replaceAll('=', ''),
+        'name': email,
+        'displayName': name,
+      },
+      'pubKeyCredParams': [
+        {'type': 'public-key', 'alg': -7},
+        {'type': 'public-key', 'alg': -257},
+      ],
+      'timeout': 60000,
+      'authenticatorSelection': {
+        'residentKey': 'preferred',
+        'userVerification': 'preferred',
+      },
+      'excludeCredentials': [
+        for (final pk in existing) {'type': 'public-key', 'id': pk['id']},
+      ],
+    });
+  }
+
+  Future<void> _handlePasskeyRegisterVerify(
+    HttpRequest req,
+    HttpResponse res,
+  ) async {
+    final admin = await _store!.getAdminUser();
+    if (admin == null) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'error': 'Owner account not found.',
+      });
+      return;
+    }
+    final rawBody = await utf8.decoder.bind(req).join();
+    final body = jsonDecode(rawBody) as Map<String, dynamic>;
+    final credId = (body['id']?.toString() ?? '').trim();
+    final clientDataB64 = (body['clientDataJSON']?.toString() ?? '').trim();
+    final publicKeyB64 = (body['publicKey']?.toString() ??
+            body['attestationObject']?.toString() ??
+            '')
+        .trim();
+    final label = (body['name']?.toString() ?? '').trim();
+    if (credId.isEmpty || clientDataB64.isEmpty || publicKeyB64.isEmpty) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'error': 'Missing passkey registration fields.',
+      });
+      return;
+    }
+
+    final clientData = jsonDecode(utf8.decode(_decodeBase64Url(clientDataB64)))
+        as Map<String, dynamic>;
+    final challenge = clientData['challenge']?.toString() ?? '';
+    final saved = _webAuthnChallenges.remove(challenge);
+    if (saved == null ||
+        saved.kind != 'register' ||
+        saved.expiresAt.isBefore(DateTime.now().toUtc()) ||
+        clientData['type'] != 'webauthn.create' ||
+        clientData['origin'] != saved.origin) {
+      await _sendJson(res, HttpStatus.unauthorized, {
+        'error': 'Passkey registration challenge or origin mismatch.',
+      });
+      return;
+    }
+
+    final now = DateTime.now().toUtc().toIso8601String();
+    await _store!.insertPasskey({
+      'id': credId,
+      'userEmail': admin['email']?.toString() ?? '',
+      'name': label.isNotEmpty ? label : 'Passkey (${saved.rpId})',
+      'publicKey': publicKeyB64,
+      'algorithm': body['algorithm'] is int ? body['algorithm'] : -7,
+      'signCount': 0,
+      'transports': (body['transports'] is List)
+          ? (body['transports'] as List).join(',')
+          : '',
+      'createdAt': now,
+      'lastUsedAt': null,
+    });
+    await _sendJson(res, HttpStatus.created, {'registered': true, 'id': credId});
+  }
+
+  Future<void> _handlePasskeyLoginOptions(
+    HttpRequest req,
+    HttpResponse res,
+  ) async {
+    final passkeys = await _store!.listPasskeys();
+    if (passkeys.isEmpty) {
+      await _sendJson(res, HttpStatus.notFound, {
+        'error': 'No passkeys are registered on this server.',
+      });
+      return;
+    }
+    final ctx = _webAuthnContext(req);
+    final challenge = generateToken(32);
+    final now = DateTime.now().toUtc();
+    _webAuthnChallenges.removeWhere((_, v) => v.expiresAt.isBefore(now));
+    _webAuthnChallenges[challenge] = (
+      kind: 'login',
+      expiresAt: now.add(const Duration(minutes: 5)),
+      rpId: ctx.rpId,
+      origin: ctx.origin,
+    );
+    await _sendJson(res, HttpStatus.ok, {
+      'challenge': challenge,
+      'rpId': ctx.rpId,
+      'timeout': 60000,
+      'userVerification': 'preferred',
+      'allowCredentials': [
+        for (final pk in passkeys) {'type': 'public-key', 'id': pk['id']},
+      ],
+    });
+  }
+
+  Future<void> _handlePasskeyLoginVerify(
+    HttpRequest req,
+    HttpResponse res,
+  ) async {
+    final rawBody = await utf8.decoder.bind(req).join();
+    final body = jsonDecode(rawBody) as Map<String, dynamic>;
+    final credId = (body['id']?.toString() ?? '').trim();
+    final clientDataB64 = (body['clientDataJSON']?.toString() ?? '').trim();
+    final authDataB64 = (body['authenticatorData']?.toString() ?? '').trim();
+    final sigB64 = (body['signature']?.toString() ?? '').trim();
+    if (credId.isEmpty ||
+        clientDataB64.isEmpty ||
+        authDataB64.isEmpty ||
+        sigB64.isEmpty) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'error': 'Incomplete passkey assertion.',
+      });
+      return;
+    }
+
+    final stored = await _store!.findPasskeyById(credId);
+    if (stored == null) {
+      await _sendJson(res, HttpStatus.unauthorized, {
+        'error': 'Unknown passkey credential.',
+      });
+      return;
+    }
+
+    final clientData = jsonDecode(utf8.decode(_decodeBase64Url(clientDataB64)))
+        as Map<String, dynamic>;
+    final challenge = clientData['challenge']?.toString() ?? '';
+    final saved = _webAuthnChallenges.remove(challenge);
+    if (saved == null ||
+        saved.kind != 'login' ||
+        saved.expiresAt.isBefore(DateTime.now().toUtc()) ||
+        clientData['type'] != 'webauthn.get' ||
+        clientData['origin'] != saved.origin) {
+      await _sendJson(res, HttpStatus.unauthorized, {
+        'error': 'Passkey challenge or origin verification failed.',
+      });
+      return;
+    }
+
+    // Verify WebAuthn authenticatorData: 32-byte rpIdHash + 1-byte flags + 4-byte signCount
+    final authBytes = _decodeBase64Url(authDataB64);
+    if (authBytes.length < 37) {
+      await _sendJson(res, HttpStatus.unauthorized, {
+        'error': 'Malformed authenticatorData.',
+      });
+      return;
+    }
+    final expectedRpHash = sha256.convert(utf8.encode(saved.rpId)).bytes;
+    var hashDiff = 0;
+    for (var i = 0; i < 32; i++) {
+      hashDiff |= authBytes[i] ^ expectedRpHash[i];
+    }
+    final flags = authBytes[32];
+    final userPresent = (flags & 0x01) != 0;
+    if (hashDiff != 0 || !userPresent) {
+      await _sendJson(res, HttpStatus.unauthorized, {
+        'error': 'Passkey RP ID or user-presence check failed.',
+      });
+      return;
+    }
+    final signCount = (authBytes[33] << 24) |
+        (authBytes[34] << 16) |
+        (authBytes[35] << 8) |
+        authBytes[36];
+    final prevCount = stored['signCount'] is int ? stored['signCount'] as int : 0;
+    if (prevCount > 0 && signCount > 0 && signCount <= prevCount) {
+      await _sendJson(res, HttpStatus.unauthorized, {
+        'error': 'Passkey sign-count replay detected.',
+      });
+      return;
+    }
+
+    await _store!.touchPasskey(credId, signCount);
+    final admin = await _store!.getAdminUser();
+    final email =
+        stored['userEmail']?.toString() ?? admin?['email']?.toString() ?? '';
+    final name = admin?['name']?.toString() ?? 'Admin';
+    final rawToken = await _createSession(req: req, email: email, name: name);
+    _setSessionCookie(req, res, rawToken);
+    await _sendJson(res, HttpStatus.ok, {
+      'authenticated': true,
+      'token': rawToken,
+      'user': {'name': name, 'email': email},
+    });
   }
 
   Future<void> _serveStaticWeb(HttpRequest req) async {

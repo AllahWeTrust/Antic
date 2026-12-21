@@ -41,6 +41,12 @@ abstract interface class AnticServerStore {
   Future<List<Map<String, dynamic>>> listWorkspaces();
   Future<void> insertWorkspace(Map<String, dynamic> ws);
 
+  Future<void> insertPasskey(Map<String, dynamic> passkey);
+  Future<Map<String, dynamic>?> findPasskeyById(String credentialId);
+  Future<List<Map<String, dynamic>>> listPasskeys();
+  Future<void> touchPasskey(String credentialId, int signCount);
+  Future<bool> deletePasskeyById(String credentialId);
+
   Future<void> close();
 
   /// Opens the configured SQL backend from [databaseUrl], defaulting to
@@ -123,6 +129,17 @@ class SqliteServerStore implements AnticServerStore {
         deployment TEXT NOT NULL,
         location TEXT NOT NULL,
         created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS server_passkeys (
+        id TEXT PRIMARY KEY,
+        user_email TEXT NOT NULL,
+        name TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        algorithm INTEGER NOT NULL DEFAULT -7,
+        sign_count INTEGER NOT NULL DEFAULT 0,
+        transports TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
       );
     ''');
     try {
@@ -370,6 +387,90 @@ class SqliteServerStore implements AnticServerStore {
   }
 
   @override
+  Future<void> insertPasskey(Map<String, dynamic> pk) async {
+    _db.execute(
+      '''
+      INSERT OR REPLACE INTO server_passkeys
+        (id, user_email, name, public_key, algorithm, sign_count, transports, created_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        pk['id'],
+        pk['userEmail'],
+        pk['name'],
+        pk['publicKey'],
+        pk['algorithm'] ?? -7,
+        pk['signCount'] ?? 0,
+        pk['transports'] ?? '',
+        pk['createdAt'],
+        pk['lastUsedAt'],
+      ],
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>?> findPasskeyById(String credentialId) async {
+    final rows = _db.select(
+      'SELECT id, user_email, name, public_key, algorithm, sign_count, transports, created_at, last_used_at '
+      'FROM server_passkeys WHERE id = ? LIMIT 1',
+      [credentialId],
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    return {
+      'id': r['id'],
+      'userEmail': r['user_email'],
+      'name': r['name'],
+      'publicKey': r['public_key'],
+      'algorithm': r['algorithm'],
+      'signCount': r['sign_count'],
+      'transports': r['transports'],
+      'createdAt': r['created_at'],
+      'lastUsedAt': r['last_used_at'],
+    };
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listPasskeys() async {
+    final rows = _db.select(
+      'SELECT id, user_email, name, algorithm, sign_count, transports, created_at, last_used_at '
+      'FROM server_passkeys ORDER BY created_at DESC',
+    );
+    return [
+      for (final r in rows)
+        {
+          'id': r['id'],
+          'userEmail': r['user_email'],
+          'name': r['name'],
+          'algorithm': r['algorithm'],
+          'signCount': r['sign_count'],
+          'transports': r['transports'],
+          'createdAt': r['created_at'],
+          'lastUsedAt': r['last_used_at'],
+        },
+    ];
+  }
+
+  @override
+  Future<void> touchPasskey(String credentialId, int signCount) async {
+    _db.execute(
+      'UPDATE server_passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?',
+      [signCount, DateTime.now().toUtc().toIso8601String(), credentialId],
+    );
+  }
+
+  @override
+  Future<bool> deletePasskeyById(String credentialId) async {
+    final before = _db.select(
+      'SELECT COUNT(*) AS c FROM server_passkeys WHERE id = ?',
+      [credentialId],
+    ).first['c'] as int;
+    if (before == 0) return false;
+    _db.execute('DELETE FROM server_passkeys WHERE id = ?', [credentialId]);
+    return true;
+  }
+
+  @override
   Future<void> close() async {
     _db.close();
   }
@@ -461,6 +562,19 @@ class PostgresServerStore implements AnticServerStore {
         deployment TEXT NOT NULL,
         location TEXT NOT NULL,
         created_at TEXT NOT NULL
+      )
+    ''');
+    await pool.execute('''
+      CREATE TABLE IF NOT EXISTS server_passkeys (
+        id TEXT PRIMARY KEY,
+        user_email TEXT NOT NULL,
+        name TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        algorithm INTEGER NOT NULL DEFAULT -7,
+        sign_count INTEGER NOT NULL DEFAULT 0,
+        transports TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
       )
     ''');
 
@@ -724,6 +838,101 @@ class PostgresServerStore implements AnticServerStore {
   }
 
   @override
+  Future<void> insertPasskey(Map<String, dynamic> pk) async {
+    await _pool.execute(
+      pg.Sql.named('''
+        INSERT INTO server_passkeys
+          (id, user_email, name, public_key, algorithm, sign_count, transports, created_at, last_used_at)
+        VALUES (@id, @email, @name, @pubKey, @alg, @sc, @tr, @createdAt, @lastUsedAt)
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          public_key = EXCLUDED.public_key,
+          sign_count = EXCLUDED.sign_count,
+          last_used_at = EXCLUDED.last_used_at
+      '''),
+      parameters: {
+        'id': pk['id'],
+        'email': pk['userEmail'],
+        'name': pk['name'],
+        'pubKey': pk['publicKey'],
+        'alg': pk['algorithm'] ?? -7,
+        'sc': pk['signCount'] ?? 0,
+        'tr': pk['transports'] ?? '',
+        'createdAt': pk['createdAt'],
+        'lastUsedAt': pk['lastUsedAt'],
+      },
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>?> findPasskeyById(String credentialId) async {
+    final res = await _pool.execute(
+      pg.Sql.named(
+        'SELECT id, user_email, name, public_key, algorithm, sign_count, transports, created_at, last_used_at '
+        'FROM server_passkeys WHERE id = @id LIMIT 1',
+      ),
+      parameters: {'id': credentialId},
+    );
+    if (res.isEmpty) return null;
+    final r = res.first;
+    return {
+      'id': r[0],
+      'userEmail': r[1],
+      'name': r[2],
+      'publicKey': r[3],
+      'algorithm': r[4],
+      'signCount': r[5],
+      'transports': r[6],
+      'createdAt': r[7],
+      'lastUsedAt': r[8],
+    };
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listPasskeys() async {
+    final res = await _pool.execute(
+      'SELECT id, user_email, name, algorithm, sign_count, transports, created_at, last_used_at '
+      'FROM server_passkeys ORDER BY created_at DESC',
+    );
+    return [
+      for (final r in res)
+        {
+          'id': r[0],
+          'userEmail': r[1],
+          'name': r[2],
+          'algorithm': r[3],
+          'signCount': r[4],
+          'transports': r[5],
+          'createdAt': r[6],
+          'lastUsedAt': r[7],
+        },
+    ];
+  }
+
+  @override
+  Future<void> touchPasskey(String credentialId, int signCount) async {
+    await _pool.execute(
+      pg.Sql.named(
+        'UPDATE server_passkeys SET sign_count = @sc, last_used_at = @now WHERE id = @id',
+      ),
+      parameters: {
+        'sc': signCount,
+        'now': DateTime.now().toUtc().toIso8601String(),
+        'id': credentialId,
+      },
+    );
+  }
+
+  @override
+  Future<bool> deletePasskeyById(String credentialId) async {
+    final res = await _pool.execute(
+      pg.Sql.named('DELETE FROM server_passkeys WHERE id = @id'),
+      parameters: {'id': credentialId},
+    );
+    return res.affectedRows > 0;
+  }
+
+  @override
   Future<void> close() => _pool.close();
 }
 
@@ -806,6 +1015,19 @@ class MysqlServerStore implements AnticServerStore {
         deployment VARCHAR(64) NOT NULL,
         location TEXT NOT NULL,
         created_at VARCHAR(64) NOT NULL
+      )
+    ''');
+    await pool.execute('''
+      CREATE TABLE IF NOT EXISTS server_passkeys (
+        id VARCHAR(255) PRIMARY KEY,
+        user_email VARCHAR(255) NOT NULL,
+        name VARCHAR(255) NOT NULL,
+        public_key TEXT NOT NULL,
+        algorithm INT NOT NULL DEFAULT -7,
+        sign_count INT NOT NULL DEFAULT 0,
+        transports VARCHAR(255) NOT NULL DEFAULT '',
+        created_at VARCHAR(64) NOT NULL,
+        last_used_at VARCHAR(64) NULL
       )
     ''');
 
@@ -1063,6 +1285,97 @@ class MysqlServerStore implements AnticServerStore {
         'createdAt': ws['createdAt'],
       },
     );
+  }
+
+  @override
+  Future<void> insertPasskey(Map<String, dynamic> pk) async {
+    await _pool.execute(
+      '''
+      INSERT INTO server_passkeys
+        (id, user_email, name, public_key, algorithm, sign_count, transports, created_at, last_used_at)
+      VALUES (:id, :email, :name, :pubKey, :alg, :sc, :tr, :createdAt, :lastUsedAt)
+      ON DUPLICATE KEY UPDATE
+        name = VALUES(name),
+        public_key = VALUES(public_key),
+        sign_count = VALUES(sign_count),
+        last_used_at = VALUES(last_used_at)
+      ''',
+      {
+        'id': pk['id'],
+        'email': pk['userEmail'],
+        'name': pk['name'],
+        'pubKey': pk['publicKey'],
+        'alg': pk['algorithm'] ?? -7,
+        'sc': pk['signCount'] ?? 0,
+        'tr': pk['transports'] ?? '',
+        'createdAt': pk['createdAt'],
+        'lastUsedAt': pk['lastUsedAt'],
+      },
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>?> findPasskeyById(String credentialId) async {
+    final res = await _pool.execute(
+      'SELECT id, user_email, name, public_key, algorithm, sign_count, transports, created_at, last_used_at '
+      'FROM server_passkeys WHERE id = :id LIMIT 1',
+      {'id': credentialId},
+    );
+    if (res.rows.isEmpty) return null;
+    final r = res.rows.first;
+    return {
+      'id': r.colByName('id'),
+      'userEmail': r.colByName('user_email'),
+      'name': r.colByName('name'),
+      'publicKey': r.colByName('public_key'),
+      'algorithm': int.tryParse(r.colByName('algorithm') ?? '') ?? -7,
+      'signCount': int.tryParse(r.colByName('sign_count') ?? '') ?? 0,
+      'transports': r.colByName('transports') ?? '',
+      'createdAt': r.colByName('created_at'),
+      'lastUsedAt': r.colByName('last_used_at'),
+    };
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listPasskeys() async {
+    final res = await _pool.execute(
+      'SELECT id, user_email, name, algorithm, sign_count, transports, created_at, last_used_at '
+      'FROM server_passkeys ORDER BY created_at DESC',
+    );
+    return [
+      for (final r in res.rows)
+        {
+          'id': r.colByName('id'),
+          'userEmail': r.colByName('user_email'),
+          'name': r.colByName('name'),
+          'algorithm': int.tryParse(r.colByName('algorithm') ?? '') ?? -7,
+          'signCount': int.tryParse(r.colByName('sign_count') ?? '') ?? 0,
+          'transports': r.colByName('transports') ?? '',
+          'createdAt': r.colByName('created_at'),
+          'lastUsedAt': r.colByName('last_used_at'),
+        },
+    ];
+  }
+
+  @override
+  Future<void> touchPasskey(String credentialId, int signCount) async {
+    await _pool.execute(
+      'UPDATE server_passkeys SET sign_count = :sc, last_used_at = :now WHERE id = :id',
+      {
+        'sc': signCount,
+        'now': DateTime.now().toUtc().toIso8601String(),
+        'id': credentialId,
+      },
+    );
+  }
+
+  @override
+  Future<bool> deletePasskeyById(String credentialId) async {
+    final res = await _pool.execute(
+      'DELETE FROM server_passkeys WHERE id = :id',
+      {'id': credentialId},
+    );
+    return res.affectedRows > BigInt.zero;
   }
 
   @override

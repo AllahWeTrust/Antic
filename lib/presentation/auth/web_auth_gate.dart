@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +16,15 @@ import '../../core/widgets/antic_button.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
 import '../../infrastructure/platform/local_env_loader.dart';
+
+String _hashPasswordSync(({String password, String salt}) args) {
+  final key = utf8.encode(args.password);
+  var digest = Hmac(sha256, key).convert(utf8.encode(args.salt)).bytes;
+  for (var i = 0; i < 20000; i++) {
+    digest = Hmac(sha256, key).convert(digest).bytes;
+  }
+  return base64UrlEncode(digest);
+}
 
 /// Reactive Web authentication session state (allows any screen to show the
 /// signed-in email and trigger Sign Out).
@@ -151,14 +160,8 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
     super.dispose();
   }
 
-  String _hashPassword(String password, String salt) {
-    final key = utf8.encode(password);
-    var digest = Hmac(sha256, key).convert(utf8.encode(salt)).bytes;
-    for (var i = 0; i < 20000; i++) {
-      digest = Hmac(sha256, key).convert(digest).bytes;
-    }
-    return base64UrlEncode(digest);
-  }
+  Future<String> _hashPassword(String password, String salt) =>
+      compute(_hashPasswordSync, (password: password, salt: salt));
 
   String _randomSalt() {
     final rng = Random.secure();
@@ -450,7 +453,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       final store = ref.read(appPrefsStoreProvider);
       if (_setupRequired) {
         final salt = _randomSalt();
-        final hash = _hashPassword(password, salt);
+        final hash = await _hashPassword(password, salt);
         await store.write(
           _localAuthKey,
           jsonEncode({
@@ -479,8 +482,8 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
         final expectedEmail = saved?['email']?.toString() ?? '';
         final salt = saved?['salt']?.toString() ?? '';
         final expectedHash = saved?['passwordHash']?.toString() ?? '';
-        if (email != expectedEmail ||
-            _hashPassword(password, salt) != expectedHash) {
+        final candidateHash = await _hashPassword(password, salt);
+        if (email != expectedEmail || candidateHash != expectedHash) {
           if (!mounted) return;
           setState(() {
             _error = 'Invalid email or password.';
@@ -537,9 +540,13 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       );
     }
 
-    return Scaffold(
-      backgroundColor: AnticColors.obsidian,
-      body: Container(
+    return Navigator(
+      onDidRemovePage: (_) {},
+      pages: [
+        MaterialPage<void>(
+          child: Scaffold(
+            backgroundColor: AnticColors.obsidian,
+            body: Container(
         decoration: BoxDecoration(
           gradient: RadialGradient(
             center: Alignment.topCenter,
@@ -692,6 +699,9 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           ),
         ),
       ),
+          ),
+        ),
+      ],
     );
   }
 }

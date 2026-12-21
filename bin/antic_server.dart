@@ -50,6 +50,23 @@ Future<void> main(List<String> args) async {
   final seedPassword = (env['ANTIC_ADMIN_PASSWORD'] ?? '').trim();
   final ollamaHost = (env['OLLAMA_HOST'] ?? '').trim();
   final comfyUiHost = (env['COMFYUI_HOST'] ?? '').trim();
+  final corsOrigins = (env['ANTIC_CORS_ORIGINS'] ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList(growable: false);
+  final publicUrl = (env['ANTIC_PUBLIC_URL'] ?? '').trim();
+  final googleClientId = (env['ANTIC_OAUTH_GOOGLE_CLIENT_ID'] ?? '').trim();
+  final googleClientSecret =
+      (env['ANTIC_OAUTH_GOOGLE_CLIENT_SECRET'] ?? '').trim();
+  final githubClientId = (env['ANTIC_OAUTH_GITHUB_CLIENT_ID'] ?? '').trim();
+  final githubClientSecret =
+      (env['ANTIC_OAUTH_GITHUB_CLIENT_SECRET'] ?? '').trim();
+  final oauthAllowedEmails = (env['ANTIC_OAUTH_ALLOWED_EMAILS'] ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList(growable: false);
 
   final server = AnticServer(
     host: host,
@@ -64,6 +81,13 @@ Future<void> main(List<String> args) async {
     seedAdminPassword: seedPassword,
     ollamaHost: ollamaHost,
     comfyUiHost: comfyUiHost,
+    corsOrigins: corsOrigins,
+    publicUrl: publicUrl,
+    googleClientId: googleClientId,
+    googleClientSecret: googleClientSecret,
+    githubClientId: githubClientId,
+    githubClientSecret: githubClientSecret,
+    oauthAllowedEmails: oauthAllowedEmails,
   );
 
   await server.start();
