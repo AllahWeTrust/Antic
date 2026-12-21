@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import '../../core/widgets/antic_brand.dart';
 import '../../core/widgets/antic_button.dart';
 import '../../core/widgets/antic_keyboard_scroll.dart';
 import '../../core/widgets/antic_panel.dart';
+import '../auth/web_auth_gate.dart';
 import 'widgets/workspace_manager_panel.dart';
 import 'widgets/workspace_tile.dart';
 
@@ -113,28 +115,43 @@ class OnboardingScreen extends ConsumerWidget {
                   );
                 },
               ),
-              // Subtle Dark / Light theme switch in the top-right corner
+              // Subtle Dark / Light theme switch (+ Sign Out on Web) in the top-right corner
               Positioned(
                 top: 10,
                 right: 12,
-                child: Tooltip(
-                  message: prefs.themeMode == ThemeMode.dark
-                      ? 'Switch to Light theme'
-                      : 'Switch to Dark theme',
-                  child: IconButton(
-                    key: const ValueKey('onboarding-theme-toggle'),
-                    onPressed: () => prefsCtrl.setThemeMode(
-                      prefs.themeMode == ThemeMode.dark
-                          ? ThemeMode.light
-                          : ThemeMode.dark,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (kIsWeb && ref.watch(webAuthSessionProvider).authenticated)
+                      Tooltip(
+                        message: 'Sign Out',
+                        child: IconButton(
+                          key: const ValueKey('onboarding-sign-out'),
+                          onPressed: () =>
+                              ref.read(webAuthSessionProvider.notifier).signOut(),
+                          icon: const Icon(Icons.logout_rounded, size: 19),
+                        ),
+                      ),
+                    Tooltip(
+                      message: prefs.themeMode == ThemeMode.dark
+                          ? 'Switch to Light theme'
+                          : 'Switch to Dark theme',
+                      child: IconButton(
+                        key: const ValueKey('onboarding-theme-toggle'),
+                        onPressed: () => prefsCtrl.setThemeMode(
+                          prefs.themeMode == ThemeMode.dark
+                              ? ThemeMode.light
+                              : ThemeMode.dark,
+                        ),
+                        icon: Icon(
+                          prefs.themeMode == ThemeMode.dark
+                              ? Icons.light_mode_outlined
+                              : Icons.dark_mode_outlined,
+                          size: 19,
+                        ),
+                      ),
                     ),
-                    icon: Icon(
-                      prefs.themeMode == ThemeMode.dark
-                          ? Icons.light_mode_outlined
-                          : Icons.dark_mode_outlined,
-                      size: 19,
-                    ),
-                  ),
+                  ],
                 ),
               ),
               // Global App Settings button in the bottom-right corner

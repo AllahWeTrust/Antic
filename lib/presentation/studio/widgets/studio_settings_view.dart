@@ -18,6 +18,7 @@ import '../../../core/widgets/antic_segmented.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../domain/workspace/workspace_manifest.dart';
+import '../../auth/web_auth_gate.dart';
 import 'managed_runtime_section.dart';
 
 /// Global App Settings screen:
@@ -129,6 +130,33 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                         ),
                       ],
                     ),
+                    if (kIsWeb &&
+                        ref.watch(webAuthSessionProvider).authenticated) ...[
+                      const SizedBox(height: Gap.md),
+                      const Divider(height: 1),
+                      const SizedBox(height: Gap.md),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              ref.watch(webAuthSessionProvider).email.isNotEmpty
+                                  ? 'Signed in as ${ref.watch(webAuthSessionProvider).email}'
+                                  : 'Signed in to ANTIC Web',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          AnticButton(
+                            key: const ValueKey('settings-sign-out'),
+                            label: 'Sign Out',
+                            icon: Icons.logout_rounded,
+                            variant: AnticButtonVariant.outline,
+                            onPressed: () => ref
+                                .read(webAuthSessionProvider.notifier)
+                                .signOut(),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

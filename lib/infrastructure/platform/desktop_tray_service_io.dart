@@ -1,8 +1,10 @@
 // ignore_for_file: deprecated_member_use
 
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:tray_manager/legacy.dart';
 import 'package:window_manager/legacy.dart';
@@ -13,9 +15,12 @@ class _IoDesktopTrayService
     with TrayListener, WindowListener
     implements DesktopTrayService {
   bool _initialized = false;
+  bool _trayReady = false;
+  bool _quitting = false;
   bool Function() _shouldMinimize = () => true;
   Future<void> Function() _onQuit = () async {};
   String _publicUrl = '';
+  AppLifecycleListener? _lifecycleListener;
 
   @override
   Future<void> init({
@@ -24,42 +29,108 @@ class _IoDesktopTrayService
   }) async {
     if (_initialized) return;
     if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) return;
+    _initialized = true;
     _shouldMinimize = shouldMinimizeToTrayOnClose;
     _onQuit = onQuitRequested;
 
+    // 1. Cross-platform Flutter exit interception (Windows / macOS / Linux).
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: () async {
+        if (_quitting) return AppExitResponse.exit;
+        if (_shouldMinimize()) {
+          await _hideToTray();
+          return AppExitResponse.cancel;
+        }
+        await _onQuit();
+        return AppExitResponse.exit;
+      },
+    );
+
+    // 2. Defer native window/tray binding until after the first frame so the
+    //    platform HWND / NSWindow / GtkWindow is guaranteed to exist.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initNativeWindowAndTray();
+    });
+  }
+
+  Future<void> _initNativeWindowAndTray() async {
+    // 2a. Native window close interception (WM_CLOSE / NSWindow / GtkWindow).
     try {
       await windowManager.ensureInitialized();
-      await windowManager.setPreventClose(true);
       windowManager.addListener(this);
+      await windowManager.setPreventClose(true);
+    } catch (e) {
+      debugPrint('[DesktopTray] windowManager init warning: $e');
+    }
 
-      final iconPath = _resolveTrayIconPath();
-      if (iconPath.isNotEmpty) {
-        await trayManager.setIcon(iconPath);
-      }
+    // 2b. System tray icon & context menu (independent of windowManager).
+    try {
+      trayManager.addListener(this);
+      await _setTrayIconWithFallback();
       if (!Platform.isLinux) {
         await trayManager.setToolTip('ANTIC — AI Workspace');
       }
-      trayManager.addListener(this);
       await _rebuildMenu(serverRunning: false, port: 8420, publicUrl: '');
-      _initialized = true;
-    } catch (_) {
-      // Never block app startup if a headless CI/test host has no desktop tray.
+      _trayReady = true;
+    } catch (e) {
+      debugPrint('[DesktopTray] trayManager init warning: $e');
     }
   }
 
-  String _resolveTrayIconPath() {
-    if (Platform.isWindows) {
-      final devIco = p.join(
-        Directory.current.path,
-        'windows',
-        'runner',
-        'resources',
-        'app_icon.ico',
-      );
-      if (File(devIco).existsSync()) return devIco;
-      return 'assets/brand/antic_logo.png';
+  Future<void> _setTrayIconWithFallback() async {
+    final candidates = <String>[
+      if (Platform.isWindows) ...[
+        p.join(
+          Directory.current.path,
+          'windows',
+          'runner',
+          'resources',
+          'app_icon.ico',
+        ),
+        p.join(
+          File(Platform.resolvedExecutable).parent.path,
+          'data',
+          'flutter_assets',
+          'assets',
+          'brand',
+          'antic_logo.png',
+        ),
+      ],
+      'assets/brand/antic_logo.png',
+    ];
+
+    Object? lastError;
+    for (final candidate in candidates) {
+      try {
+        // Skip filesystem paths that don't exist, but always allow asset keys.
+        final isAssetKey = candidate.startsWith('assets/');
+        if (!isAssetKey && !File(candidate).existsSync()) continue;
+        await trayManager.setIcon(candidate);
+        return;
+      } catch (e) {
+        lastError = e;
+      }
     }
-    return 'assets/brand/antic_logo.png';
+    if (lastError != null) {
+      debugPrint('[DesktopTray] Failed to load tray icon: $lastError');
+    }
+  }
+
+  Future<void> _hideToTray() async {
+    try {
+      await windowManager.hide();
+    } catch (e) {
+      debugPrint('[DesktopTray] hide() failed: $e');
+    }
+  }
+
+  Future<void> _showFromTray() async {
+    try {
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (e) {
+      debugPrint('[DesktopTray] show() failed: $e');
+    }
   }
 
   Future<void> _rebuildMenu({
@@ -92,7 +163,7 @@ class _IoDesktopTrayService
     required int port,
     String publicUrl = '',
   }) async {
-    if (!_initialized) return;
+    if (!_trayReady) return;
     try {
       await _rebuildMenu(
         serverRunning: serverRunning,
@@ -111,8 +182,9 @@ class _IoDesktopTrayService
 
   @override
   Future<void> onWindowClose() async {
+    if (_quitting) return;
     if (_shouldMinimize()) {
-      await windowManager.hide();
+      await _hideToTray();
     } else {
       await _quitNow();
     }
@@ -120,8 +192,7 @@ class _IoDesktopTrayService
 
   @override
   void onTrayIconMouseDown() {
-    windowManager.show();
-    windowManager.focus();
+    _showFromTray();
   }
 
   @override
@@ -133,8 +204,7 @@ class _IoDesktopTrayService
   void onTrayMenuItemClick(MenuItem menuItem) {
     switch (menuItem.key) {
       case 'open_antic':
-        windowManager.show();
-        windowManager.focus();
+        _showFromTray();
       case 'copy_tunnel':
         if (_publicUrl.isNotEmpty) {
           Clipboard.setData(ClipboardData(text: _publicUrl));
@@ -145,6 +215,10 @@ class _IoDesktopTrayService
   }
 
   Future<void> _quitNow() async {
+    if (_quitting) return;
+    _quitting = true;
+    _lifecycleListener?.dispose();
+    _lifecycleListener = null;
     try {
       await _onQuit();
     } catch (_) {}

@@ -11,6 +11,73 @@ import '../../application/app_prefs_provider.dart';
 import '../../core/theme/antic_colors.dart';
 import '../../core/widgets/antic_button.dart';
 
+/// Reactive Web authentication session state (allows any screen to show the
+/// signed-in email and trigger Sign Out).
+class WebAuthSessionState {
+  const WebAuthSessionState({
+    this.authenticated = false,
+    this.serverBacked = false,
+    this.email = '',
+    this.logoutVersion = 0,
+  });
+
+  final bool authenticated;
+  final bool serverBacked;
+  final String email;
+  final int logoutVersion;
+
+  WebAuthSessionState copyWith({
+    bool? authenticated,
+    bool? serverBacked,
+    String? email,
+    int? logoutVersion,
+  }) => WebAuthSessionState(
+    authenticated: authenticated ?? this.authenticated,
+    serverBacked: serverBacked ?? this.serverBacked,
+    email: email ?? this.email,
+    logoutVersion: logoutVersion ?? this.logoutVersion,
+  );
+}
+
+class WebAuthSessionController extends Notifier<WebAuthSessionState> {
+  static const _apiBase = String.fromEnvironment('ANTIC_API_BASE_URL');
+
+  @override
+  WebAuthSessionState build() => const WebAuthSessionState();
+
+  void setAuthenticated({required bool serverBacked, String email = ''}) {
+    state = state.copyWith(
+      authenticated: true,
+      serverBacked: serverBacked,
+      email: email,
+    );
+  }
+
+  Future<void> signOut() async {
+    if (state.serverBacked) {
+      try {
+        final root = _apiBase.trim().replaceAll(RegExp(r'/+$'), '');
+        await Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 3),
+            receiveTimeout: const Duration(seconds: 3),
+            validateStatus: (s) => s != null && s < 600,
+          ),
+        ).post<dynamic>('$root/api/v1/auth/logout');
+      } catch (_) {}
+    }
+    state = state.copyWith(
+      authenticated: false,
+      logoutVersion: state.logoutVersion + 1,
+    );
+  }
+}
+
+final webAuthSessionProvider =
+    NotifierProvider<WebAuthSessionController, WebAuthSessionState>(
+      WebAuthSessionController.new,
+    );
+
 /// Web authentication & first-run setup gate.
 ///
 /// - On native desktop (`!kIsWeb`): passes [child] straight through (no-op).
@@ -101,9 +168,18 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       if (res.statusCode == 200 && res.data is Map) {
         final data = res.data as Map;
         if (!mounted) return;
+        final isAuth = data['authenticated'] == true;
+        final serverEmail = (data['user'] is Map)
+            ? (data['user']['email']?.toString() ?? '')
+            : '';
+        if (isAuth) {
+          ref
+              .read(webAuthSessionProvider.notifier)
+              .setAuthenticated(serverBacked: true, email: serverEmail);
+        }
         setState(() {
           _serverBacked = true;
-          _authenticated = data['authenticated'] == true;
+          _authenticated = isAuth;
           _setupRequired = data['setupRequired'] == true;
           _checking = false;
         });
@@ -184,6 +260,9 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           if (_setupRequired && name.isNotEmpty) {
             await ref.read(appPrefsProvider.notifier).setProfileName(name);
           }
+          ref
+              .read(webAuthSessionProvider.notifier)
+              .setAuthenticated(serverBacked: true, email: email);
           if (!mounted) return;
           setState(() {
             _authenticated = true;
@@ -218,6 +297,9 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           }),
         );
         await ref.read(appPrefsProvider.notifier).setProfileName(name);
+        ref
+            .read(webAuthSessionProvider.notifier)
+            .setAuthenticated(serverBacked: false, email: email);
         if (!mounted) return;
         setState(() {
           _authenticated = true;
@@ -245,6 +327,9 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
         if (savedName.isNotEmpty) {
           await ref.read(appPrefsProvider.notifier).setProfileName(savedName);
         }
+        ref
+            .read(webAuthSessionProvider.notifier)
+            .setAuthenticated(serverBacked: false, email: email);
         if (!mounted) return;
         setState(() {
           _authenticated = true;
@@ -262,6 +347,17 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<WebAuthSessionState>(webAuthSessionProvider, (prev, next) {
+      if (prev != null && next.logoutVersion != prev.logoutVersion) {
+        _pwCtrl.clear();
+        _confirmPwCtrl.clear();
+        setState(() {
+          _authenticated = false;
+          _error = null;
+        });
+      }
+    });
+
     if (!kIsWeb || _webAuthDisabled || _authenticated) {
       return widget.child;
     }
