@@ -81,6 +81,9 @@ class WebAuthSessionController extends Notifier<WebAuthSessionState> {
         ).post<dynamic>('$root/api/v1/auth/logout');
       } catch (_) {}
     }
+    try {
+      await ref.read(appPrefsStoreProvider).write('antic_local_session_v1', '');
+    } catch (_) {}
     state = state.copyWith(
       authenticated: false,
       logoutVersion: state.logoutVersion + 1,
@@ -119,6 +122,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       bool.fromEnvironment('ANTIC_WEB_AUTH_DISABLED') ||
       bool.fromEnvironment('ANTIC_AUTH_DISABLED');
   static const _localAuthKey = 'antic_web_owner_auth_v1';
+  static const _localSessionKey = 'antic_local_session_v1';
 
   bool get _bypassAuth =>
       _authDisabled ||
@@ -246,7 +250,15 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           final serverEmail = (data['user'] is Map)
               ? (data['user']['email']?.toString() ?? '')
               : '';
+          final serverName = (data['user'] is Map)
+              ? (data['user']['name']?.toString() ?? '').trim()
+              : '';
           if (isAuth) {
+            if (serverName.isNotEmpty) {
+              unawaited(
+                ref.read(appPrefsProvider.notifier).setProfileName(serverName),
+              );
+            }
             ref
                 .read(webAuthSessionProvider.notifier)
                 .setAuthenticated(serverBacked: true, email: serverEmail);
@@ -293,10 +305,37 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       envCreds = await loadLocalEnvAdminCredentials();
     }
 
+    // Check persisted 7-day local session so page refresh / relaunch stays signed in
+    var restoredAuth = false;
+    if (saved != null) {
+      final sessRaw = await store.read(_localSessionKey);
+      if (sessRaw != null && sessRaw.trim().isNotEmpty) {
+        try {
+          final sess = jsonDecode(sessRaw);
+          if (sess is Map<String, dynamic>) {
+            final sessEmail = sess['email']?.toString() ?? '';
+            final exp = DateTime.tryParse(sess['expiresAt']?.toString() ?? '');
+            if (sessEmail == saved['email']?.toString() &&
+                exp != null &&
+                exp.isAfter(DateTime.now().toUtc())) {
+              restoredAuth = true;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (restoredAuth) {
+      ref.read(webAuthSessionProvider.notifier).setAuthenticated(
+        serverBacked: false,
+        email: saved?['email']?.toString() ?? '',
+      );
+    }
+
     if (!mounted) return;
     setState(() {
       _serverBacked = false;
-      _authenticated = false;
+      _authenticated = restoredAuth;
       _envBootstrapCreds = envCreds;
       _envVerifyRequired = saved == null && envCreds != null;
       _setupRequired = saved == null && envCreds == null;
@@ -418,8 +457,12 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
         if (res.statusCode == 200 || res.statusCode == 201) {
           final mustRotate =
               res.data is Map && res.data['mustChangePassword'] == true;
-          if (_setupRequired && name.isNotEmpty) {
-            await ref.read(appPrefsProvider.notifier).setProfileName(name);
+          final returnedName = (res.data is Map && res.data['user'] is Map)
+              ? (res.data['user']['name']?.toString() ?? '').trim()
+              : '';
+          final profileName = name.isNotEmpty ? name : returnedName;
+          if (profileName.isNotEmpty) {
+            await ref.read(appPrefsProvider.notifier).setProfileName(profileName);
           }
           ref
               .read(webAuthSessionProvider.notifier)
@@ -466,6 +509,16 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
             'createdAt': DateTime.now().toUtc().toIso8601String(),
           }),
         );
+        await store.write(
+          _localSessionKey,
+          jsonEncode({
+            'email': email,
+            'expiresAt': DateTime.now()
+                .toUtc()
+                .add(const Duration(days: 7))
+                .toIso8601String(),
+          }),
+        );
         await ref.read(appPrefsProvider.notifier).setProfileName(name);
         ref
             .read(webAuthSessionProvider.notifier)
@@ -493,6 +546,16 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           });
           return;
         }
+        await store.write(
+          _localSessionKey,
+          jsonEncode({
+            'email': email,
+            'expiresAt': DateTime.now()
+                .toUtc()
+                .add(const Duration(days: 7))
+                .toIso8601String(),
+          }),
+        );
         final savedName = saved?['name']?.toString() ?? '';
         if (savedName.isNotEmpty) {
           await ref.read(appPrefsProvider.notifier).setProfileName(savedName);

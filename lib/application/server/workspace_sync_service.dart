@@ -9,6 +9,7 @@ import '../../domain/model/model_repository.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/playground/playground_tools.dart';
 import '../../domain/workspace/deployment.dart';
+import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
 import '../app_prefs_provider.dart';
 
@@ -864,9 +865,11 @@ class WorkspaceSyncService {
   String? _remoteOriginOf(Workspace ws) {
     if (ws.deployment != DeploymentType.custom) return null;
     final loc = ws.location.trim();
-    if (!loc.startsWith('http://') && !loc.startsWith('https://')) return null;
-    final uri = Uri.tryParse(loc);
-    if (uri == null || uri.host.isEmpty) return null;
-    return uri.origin;
+    if (loc.isEmpty) return null;
+    try {
+      return parseServerAddress(loc).origin;
+    } catch (_) {
+      return null;
+    }
   }
 }

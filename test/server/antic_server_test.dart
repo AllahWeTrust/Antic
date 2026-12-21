@@ -479,4 +479,54 @@ void main() {
     await delRes.drain<void>();
     expect(delRes.statusCode, HttpStatus.ok);
   });
+
+  test('Full workspace /sync round-trip (agents, resources, models) persists and serves cleanly', () async {
+    final server = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      accessToken: 'sync-secret-tok',
+    );
+    await server.start();
+    addTearDown(server.stop);
+
+    final syncUri = Uri.parse(
+      'http://127.0.0.1:${server.boundPort}/api/v1/workspaces/ws-sync-1/sync',
+    );
+    final payload = {
+      'workspaceId': 'ws-sync-1',
+      'agents': [
+        {'id': 'a-1', 'workspaceId': 'ws-sync-1', 'name': 'hey', 'type': 'rootOrchestrator'},
+      ],
+      'relationships': const <Object>[],
+      'agentResources': {
+        'a-1': {
+          'soul': {'agentId': 'a-1', 'purpose': 'Root orchestrator'},
+          'brain': {'agentId': 'a-1', 'modelName': 'qwen3.5:4b'},
+        },
+      },
+      'models': [
+        {'id': 'm-1', 'name': 'qwen3.5:4b', 'modelIdentifier': 'qwen3.5:4b'},
+      ],
+    };
+
+    final putReq = await client.putUrl(syncUri);
+    putReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer sync-secret-tok');
+    putReq.headers.contentType = ContentType.json;
+    putReq.write(jsonEncode(payload));
+    final putRes = await putReq.close();
+    await putRes.drain<void>();
+    expect(putRes.statusCode, HttpStatus.ok);
+
+    final getReq = await client.getUrl(syncUri);
+    getReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer sync-secret-tok');
+    final getRes = await getReq.close();
+    final body = jsonDecode(await utf8.decoder.bind(getRes).join()) as Map;
+    expect(getRes.statusCode, HttpStatus.ok);
+    expect(body['service'], 'antic');
+    expect((body['agents'] as List).length, 1);
+    expect(((body['agents'] as List).first as Map)['name'], 'hey');
+    expect((body['models'] as List).length, 1);
+  });
 }
