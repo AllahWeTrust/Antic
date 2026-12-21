@@ -456,7 +456,7 @@ class _ActionRow extends StatelessWidget {
             child: _ActionTab(
               key: const ValueKey('action-open-folder'),
               icon: Icons.folder_open_rounded,
-              label: compact ? 'Open' : 'Open Folder',
+              label: compact ? 'Open' : 'Open Workspace from Folder',
               semanticLabel: 'Open Existing Folder',
               selected: false,
               emphasized: false,

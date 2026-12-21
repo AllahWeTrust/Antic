@@ -121,16 +121,6 @@ class OnboardingScreen extends ConsumerWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (ref.watch(webAuthSessionProvider).authenticated)
-                      Tooltip(
-                        message: 'Sign Out',
-                        child: IconButton(
-                          key: const ValueKey('onboarding-sign-out'),
-                          onPressed: () =>
-                              ref.read(webAuthSessionProvider.notifier).signOut(),
-                          icon: const Icon(Icons.logout_rounded, size: 19),
-                        ),
-                      ),
                     Tooltip(
                       message: prefs.themeMode == ThemeMode.dark
                           ? 'Switch to Light theme'
@@ -150,6 +140,16 @@ class OnboardingScreen extends ConsumerWidget {
                         ),
                       ),
                     ),
+                    if (ref.watch(webAuthSessionProvider).authenticated)
+                      Tooltip(
+                        message: 'Sign Out',
+                        child: IconButton(
+                          key: const ValueKey('onboarding-sign-out'),
+                          onPressed: () =>
+                              ref.read(webAuthSessionProvider.notifier).signOut(),
+                          icon: const Icon(Icons.logout_rounded, size: 19),
+                        ),
+                      ),
                   ],
                 ),
               ),

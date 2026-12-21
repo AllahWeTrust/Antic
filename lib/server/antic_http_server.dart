@@ -39,6 +39,7 @@ class AnticServer {
     this.githubClientId = '',
     this.githubClientSecret = '',
     this.oauthAllowedEmails = const [],
+    this.syncedOwnerRecord,
     this.storeOverride,
     this.onListWorkspaces,
     this.onCreateWorkspace,
@@ -65,6 +66,7 @@ class AnticServer {
   final String githubClientId;
   final String githubClientSecret;
   final List<String> oauthAllowedEmails;
+  final Map<String, dynamic>? syncedOwnerRecord;
   final AnticServerStore? storeOverride;
   final Future<List<Map<String, dynamic>>> Function()? onListWorkspaces;
   final Future<Map<String, dynamic>> Function({
@@ -194,6 +196,24 @@ class AnticServer {
           dataDir: dataDir,
           databaseUrl: databaseUrl,
         );
+
+    // Sync owner credentials from host Desktop app if provided (ensures
+    // identical login between ANTIC Desktop and its embedded Local Server).
+    final synced = syncedOwnerRecord;
+    if (synced != null &&
+        (synced['email']?.toString() ?? '').isNotEmpty &&
+        (synced['salt']?.toString() ?? '').isNotEmpty &&
+        (synced['passwordHash']?.toString() ?? '').isNotEmpty) {
+      await _store!.upsertAdminUser(
+        name: (synced['name']?.toString() ?? '').trim().isNotEmpty
+            ? synced['name'].toString().trim()
+            : 'Admin',
+        email: synced['email'].toString().trim(),
+        salt: synced['salt'].toString(),
+        passwordHash: synced['passwordHash'].toString(),
+        mustChangePassword: false,
+      );
+    }
 
     // Hybrid Mode A: Seed initial admin from env vars if no owner exists yet.
     // Marks mustChangePassword=true so first login forces credential rotation
@@ -930,6 +950,12 @@ class AnticServer {
   input{width:100%;margin-top:6px;padding:10px 12px;border-radius:9px;border:1px solid #1e4232;
         background:#08110d;color:#ecfdf5;font-size:14px;outline:none}
   input:focus{border-color:#10b981}
+  .pw-wrap{position:relative;display:flex;align-items:center}
+  .pw-wrap input{padding-right:42px}
+  .eye{position:absolute;right:8px;top:50%;transform:translateY(-35%);width:28px;height:28px;
+       margin:0;padding:0;background:transparent;border:0;color:#8fb8a3;cursor:pointer;
+       display:flex;align-items:center;justify-content:center;font-size:14px}
+  .eye:hover{color:#ecfdf5;background:transparent}
   button{width:100%;margin-top:6px;padding:11px;border:0;border-radius:10px;
          background:#10b981;color:#042016;font-weight:700;font-size:14px;cursor:pointer}
   button:hover{background:#34d399}
@@ -950,15 +976,23 @@ class AnticServer {
       <label>Your Name<input id="name" type="text" ${isSetup ? 'required' : ''} placeholder="Adam" autocomplete="name"/></label>
     </div>
     <label id="emailLbl">Email<input id="email" type="email" required placeholder="you@domain.com" autocomplete="email"/></label>
-    <label id="pwLbl">Password<input id="pw" type="password" required minlength="8" placeholder="Minimum 8 characters" autocomplete="${isSetup ? 'new-password' : 'current-password'}"/></label>
+    <label id="pwLbl">Password<div class="pw-wrap"><input id="pw" type="password" required minlength="8" placeholder="Minimum 8 characters" autocomplete="${isSetup ? 'new-password' : 'current-password'}"/><button type="button" class="eye" data-target="pw" title="Show/hide password">&#128065;</button></div></label>
     <div id="confirmWrap" style="display:none">
-      <label>Confirm Password<input id="confirmPw" type="password" minlength="8" placeholder="Confirm password" autocomplete="new-password"/></label>
+      <label>Confirm Password<div class="pw-wrap"><input id="confirmPw" type="password" minlength="8" placeholder="Confirm password" autocomplete="new-password"/><button type="button" class="eye" data-target="confirmPw" title="Show/hide password">&#128065;</button></div></label>
     </div>
     <button type="submit" id="btn">$btnLabel</button>
     $altHtml
     <div id="err"></div>
   </form>
   <script>
+    document.querySelectorAll('.eye').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inp = document.getElementById(btn.dataset.target);
+        if (!inp) return;
+        inp.type = inp.type === 'password' ? 'text' : 'password';
+        btn.style.color = inp.type === 'text' ? '#10b981' : '#8fb8a3';
+      });
+    });
     let mode = '${isSetup ? 'setup' : 'login'}';
     let initialPw = '';
     document.getElementById('f').addEventListener('submit', async (e) => {

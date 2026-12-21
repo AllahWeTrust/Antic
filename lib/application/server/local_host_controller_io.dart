@@ -91,6 +91,14 @@ class _IoLocalHostController extends LocalHostControllerBase {
         p.join(docs.path, 'ANTIC', '.env'),
         p.join(Directory.current.path, '.env'),
       ]);
+      Map<String, dynamic>? desktopOwner;
+      try {
+        final rawOwner = await store.read('antic_web_owner_auth_v1');
+        if (rawOwner != null && rawOwner.trim().isNotEmpty) {
+          final decoded = jsonDecode(rawOwner);
+          if (decoded is Map<String, dynamic>) desktopOwner = decoded;
+        }
+      } catch (_) {}
       final srv = AnticServer(
         host: '0.0.0.0',
         port: targetPort,
@@ -98,6 +106,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
         webDir: webDir,
         databaseUrl: (env['DATABASE_URL'] ?? '').trim(),
         accessToken: token,
+        syncedOwnerRecord: desktopOwner,
         seedAdminName: (env['ANTIC_ADMIN_NAME'] ?? '').trim(),
         seedAdminEmail: (env['ANTIC_ADMIN_EMAIL'] ?? '').trim(),
         seedAdminPassword: (env['ANTIC_ADMIN_PASSWORD'] ?? '').trim(),

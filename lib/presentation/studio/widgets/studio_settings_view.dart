@@ -71,7 +71,9 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Settings',
+                widget.workspace == null
+                    ? 'App Settings'
+                    : 'Workspace Settings — ${widget.workspace!.name}',
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                   fontFamily: AnticTheme.displayFont,
                   fontWeight: FontWeight.w600,
@@ -79,7 +81,31 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
               ),
               const SizedBox(height: Gap.lg),
 
-              // 1. User Profile
+              if (widget.workspace != null) ...[
+                AnticPanel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Workspace Details',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: Gap.xs),
+                      Text(
+                        'Deployment: ${widget.workspace!.deployment.name}  •  Location: ${widget.workspace!.location}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: Gap.lg),
+              ],
+
+              // 1. User Profile (Global App Settings only)
+              if (widget.workspace == null) ...[
               AnticPanel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -232,6 +258,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                     prefsCtrl.setLightPalette(AnticPalettePresets.lightEmerald),
               ),
               const SizedBox(height: Gap.lg),
+              ],
 
               // 5. Inference Runtimes & Diagnostics (advanced infrastructure)
               AnticPanel(
@@ -918,7 +945,7 @@ class _RemoteAccessAndTrayCardState
             ),
             const SizedBox(height: Gap.xs),
             Text(
-              'Host your local ANTIC workspaces over HTTP or expose them securely to the internet via Cloudflare Tunnel so you can connect from Vercel, any browser, or another ANTIC device.',
+              'Host this ANTIC instance over HTTP or expose it securely to the internet via Cloudflare Tunnel so you can access all your workspaces and local runtimes from Vercel, any browser, or another ANTIC device.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: Gap.md),

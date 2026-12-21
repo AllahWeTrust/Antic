@@ -136,6 +136,8 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
   bool _mustChangePassword = false;
   bool _serverBacked = false;
   bool _busy = false;
+  bool _obscurePw = true;
+  bool _obscureConfirmPw = true;
   String? _error;
   String _initialLoginPassword = '';
   ({String email, String password})? _envBootstrapCreds;
@@ -639,7 +641,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _pwCtrl,
-                      obscureText: true,
+                      obscureText: _obscurePw,
                       textInputAction: (!_envVerifyRequired &&
                               (_setupRequired || _mustChangePassword))
                           ? TextInputAction.next
@@ -655,6 +657,17 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                                   ? 'New Password'
                                   : 'Password'),
                         hintText: 'Minimum 8 characters',
+                        suffixIcon: IconButton(
+                          tooltip: _obscurePw ? 'Show password' : 'Hide password',
+                          icon: Icon(
+                            _obscurePw
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            size: 18,
+                          ),
+                          onPressed: () =>
+                              setState(() => _obscurePw = !_obscurePw),
+                        ),
                       ),
                     ),
                     if (!_envVerifyRequired &&
@@ -662,11 +675,25 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                       const SizedBox(height: 12),
                       TextField(
                         controller: _confirmPwCtrl,
-                        obscureText: true,
+                        obscureText: _obscureConfirmPw,
                         textInputAction: TextInputAction.done,
                         onSubmitted: (_) => _submit(),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Confirm Password',
+                          suffixIcon: IconButton(
+                            tooltip: _obscureConfirmPw
+                                ? 'Show password'
+                                : 'Hide password',
+                            icon: Icon(
+                              _obscureConfirmPw
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                              size: 18,
+                            ),
+                            onPressed: () => setState(
+                              () => _obscureConfirmPw = !_obscureConfirmPw,
+                            ),
+                          ),
                         ),
                       ),
                     ],
