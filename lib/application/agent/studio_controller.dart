@@ -374,6 +374,10 @@ class StudioController extends Notifier<StudioState> {
   static const _uuid = Uuid();
   int _nextZ = 1;
   final List<Timer> _pulseTimers = [];
+  Timer? _remotePushDebounce;
+  Timer? _remotePullPoller;
+  String? _lastRemoteSyncSig;
+  bool _remoteSyncInFlight = false;
 
   AgentRepository get _repo => ref.read(agentRepositoryProvider);
 
@@ -383,6 +387,8 @@ class StudioController extends Notifier<StudioState> {
       for (final t in _pulseTimers) {
         t.cancel();
       }
+      _remotePushDebounce?.cancel();
+      _remotePullPoller?.cancel();
     });
     Future.microtask(_load);
     return StudioState(workspaceId: workspaceId);
@@ -428,15 +434,92 @@ class StudioController extends Notifier<StudioState> {
 
   Future<void> _pullRemoteAgentsIfConnected(Workspace? ws) async {
     if (ws == null) return;
-    await _syncService.pullFromRemote(ws);
+    final sig = await _syncService.pullFromRemoteWithSignature(ws);
+    if (sig != null) {
+      _lastRemoteSyncSig = sig;
+      _startRemoteSyncPoller(ws);
+    }
+  }
+
+  void _startRemoteSyncPoller(Workspace ws) {
+    if (_remotePullPoller != null) return;
+    _remotePullPoller = Timer.periodic(const Duration(seconds: 4), (_) async {
+      if (!ref.mounted ||
+          _remoteSyncInFlight ||
+          _remotePushDebounce?.isActive == true) {
+        return;
+      }
+      _remoteSyncInFlight = true;
+      try {
+        final nextSig = await _syncService.pullFromRemoteWithSignature(
+          ws,
+          previousSignature: _lastRemoteSyncSig,
+        );
+        if (nextSig != null && nextSig != _lastRemoteSyncSig && ref.mounted) {
+          _lastRemoteSyncSig = nextSig;
+          await _reloadFromLocalRepo();
+        }
+      } finally {
+        _remoteSyncInFlight = false;
+      }
+    });
+  }
+
+  /// Debounced push to the host `antic-server` whenever any edit occurs on a
+  /// connected remote workspace (agents, links, positions, sidebar, prefs).
+  void _scheduleRemotePush() {
+    _remotePushDebounce?.cancel();
+    _remotePushDebounce = Timer(const Duration(milliseconds: 450), () {
+      unawaited(_pushRemoteAgentsIfConnected());
+    });
   }
 
   Future<void> _pushRemoteAgentsIfConnected() async {
+    if (_remoteSyncInFlight) return;
+    _remoteSyncInFlight = true;
     try {
       final ws =
           await ref.read(workspaceRepositoryProvider).findById(workspaceId);
       if (ws == null) return;
-      await _syncService.pushToRemote(ws);
+      final ok = await _syncService.pushToRemote(ws);
+      if (ok) {
+        // Update signature so the next poll does not redundantly reload our own push.
+        final snap = await _syncService.exportSnapshot(workspaceId);
+        snap.remove('exportedAt');
+        _lastRemoteSyncSig = jsonEncode(snap);
+      }
+    } catch (_) {
+    } finally {
+      _remoteSyncInFlight = false;
+    }
+  }
+
+  Future<void> _reloadFromLocalRepo() async {
+    try {
+      final rawAgents = await _repo.listByWorkspace(workspaceId);
+      final agents = await _syncHierarchyTypes(rawAgents);
+      final rels = await _repo.listRelationships(workspaceId);
+      final modelLabels = await _loadModelLabels(agents);
+      final dockRaw = await _repo.readStudioPref(workspaceId, 'sidebar_dock');
+      final edgeOffsetRaw = await _repo.readStudioPref(
+        workspaceId,
+        'sidebar_edge_offset',
+      );
+      final expRaw = await _repo.readStudioPref(
+        workspaceId,
+        'sidebar_expanded',
+      );
+      final viewRaw = await _repo.readStudioPref(workspaceId, 'view_mode');
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        agents: agents,
+        agentModelLabels: modelLabels,
+        relationships: rels,
+        sidebarDock: dockRaw != null ? SidebarDockSide.fromWire(dockRaw) : null,
+        sidebarEdgeOffset: double.tryParse(edgeOffsetRaw ?? ''),
+        sidebarExpanded: expRaw != null ? expRaw == 'true' : null,
+        viewMode: viewRaw != null ? HierarchyViewMode.fromWire(viewRaw) : null,
+      );
     } catch (_) {}
   }
 
@@ -580,6 +663,7 @@ class StudioController extends Notifier<StudioState> {
   Future<void> setViewMode(HierarchyViewMode mode) async {
     state = state.copyWith(viewMode: mode, connectingFromId: () => null);
     await _repo.writeStudioPref(workspaceId, 'view_mode', mode.wireName);
+    _scheduleRemotePush();
   }
 
   void toggleTreeOrientation() => state = state.copyWith(
@@ -765,6 +849,7 @@ class StudioController extends Notifier<StudioState> {
       'agent_panel_prefs',
       jsonEncode(panel.toPrefsJson()),
     );
+    _scheduleRemotePush();
   }
 
   void toggleBranchCollapse(String agentId) {
@@ -789,12 +874,14 @@ class StudioController extends Notifier<StudioState> {
       'sidebar_edge_offset',
       nextOffset.toStringAsFixed(4),
     );
+    _scheduleRemotePush();
   }
 
   Future<void> toggleSidebarExpanded() async {
     final next = !state.sidebarExpanded;
     state = state.copyWith(sidebarExpanded: next);
     await _repo.writeStudioPref(workspaceId, 'sidebar_expanded', '$next');
+    _scheduleRemotePush();
   }
 
   void startConnecting(String sourceAgentId) =>
@@ -927,6 +1014,7 @@ class StudioController extends Notifier<StudioState> {
     if (ref.mounted) {
       state = state.copyWith(agents: agents);
     }
+    _scheduleRemotePush();
   }
 
   Future<AgentEntity> duplicateAgent(String sourceId) async {
@@ -979,6 +1067,7 @@ class StudioController extends Notifier<StudioState> {
       connectingFromId: () =>
           state.connectingFromId == agentId ? null : state.connectingFromId,
     );
+    _scheduleRemotePush();
   }
 
   Future<void> deleteAgents(Set<String> agentIds) async {
@@ -1150,6 +1239,7 @@ class StudioController extends Notifier<StudioState> {
     if (mode == HierarchyViewMode.graph) {
       await _repo.updatePosition(agentId, x, y);
     }
+    _scheduleRemotePush();
   }
 
   Future<void> resetPositionsForMode(HierarchyViewMode mode) async {
@@ -1163,6 +1253,7 @@ class StudioController extends Notifier<StudioState> {
       'node_positions_${mode.wireName}',
       '{}',
     );
+    _scheduleRemotePush();
   }
 
   Future<void> createRelationship({
@@ -1186,6 +1277,7 @@ class StudioController extends Notifier<StudioState> {
     if (ref.mounted) {
       state = state.copyWith(relationships: rels, connectingFromId: () => null);
     }
+    _scheduleRemotePush();
   }
 
   Future<void> deleteRelationship(String relationshipId) async {
@@ -1194,6 +1286,7 @@ class StudioController extends Notifier<StudioState> {
     if (ref.mounted) {
       state = state.copyWith(relationships: rels);
     }
+    _scheduleRemotePush();
   }
 
   // ---- Floating / Dockable Multi-Agent Chat Windows ----

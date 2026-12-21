@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 
 import '../../domain/agent/agent.dart';
@@ -40,6 +42,11 @@ class WorkspaceSyncService {
     'sidebar_expanded',
     'view_mode',
     'tree_orientation',
+    'agent_panel_prefs',
+    'node_positions_radial',
+    'node_positions_tree',
+    'node_positions_graph',
+    'workspace_models',
   ];
 
   /// Exports the complete workspace state as a JSON-serializable map.
@@ -328,13 +335,15 @@ class WorkspaceSyncService {
   ) async {
     final now = DateTime.now().toUtc();
 
-    // 1. Agents
+    // 1. Agents (upsert + remove deleted agents when authoritative)
     final rawAgents = snapshot['agents'];
     if (rawAgents is List) {
+      final incomingIds = <String>{};
       for (final raw in rawAgents.whereType<Map>()) {
         final id = raw['id']?.toString() ?? '';
         final name = raw['name']?.toString() ?? '';
         if (id.isEmpty || name.isEmpty) continue;
+        incomingIds.add(id);
         await agentRepo.saveAgent(
           AgentEntity(
             id: id,
@@ -361,16 +370,24 @@ class WorkspaceSyncService {
           ),
         );
       }
+      final existingAgents = await agentRepo.listByWorkspace(workspaceId);
+      for (final ea in existingAgents) {
+        if (!incomingIds.contains(ea.id)) {
+          await agentRepo.deleteAgent(ea.id);
+        }
+      }
     }
 
-    // 2. Relationships
+    // 2. Relationships (upsert + remove deleted relationships)
     final rawRels = snapshot['relationships'];
     if (rawRels is List) {
+      final incomingRelIds = <String>{};
       for (final raw in rawRels.whereType<Map>()) {
         final id = raw['id']?.toString() ?? '';
         final src = raw['sourceAgentId']?.toString() ?? '';
         final tgt = raw['targetAgentId']?.toString() ?? '';
         if (id.isEmpty || src.isEmpty || tgt.isEmpty) continue;
+        incomingRelIds.add(id);
         await agentRepo.saveRelationship(
           AgentRelationship(
             id: id,
@@ -385,6 +402,12 @@ class WorkspaceSyncService {
             isSample: raw['isSample'] == true,
           ),
         );
+      }
+      final existingRels = await agentRepo.listRelationships(workspaceId);
+      for (final er in existingRels) {
+        if (!incomingRelIds.contains(er.id)) {
+          await agentRepo.deleteRelationship(er.id);
+        }
       }
     }
 
@@ -801,16 +824,21 @@ class WorkspaceSyncService {
   }
 
   /// Pulls the full workspace snapshot from a connected remote `antic-server`.
-  Future<bool> pullFromRemote(Workspace ws) async {
+  /// Returns a stable content signature (excluding `exportedAt`) so callers can
+  /// detect whether anything actually changed during live background polling.
+  Future<String?> pullFromRemoteWithSignature(
+    Workspace ws, {
+    String? previousSignature,
+  }) async {
     final origin = _remoteOriginOf(ws);
-    if (origin == null) return false;
+    if (origin == null) return null;
     try {
       final token =
           (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
       final dio = Dio(
         BaseOptions(
-          connectTimeout: const Duration(seconds: 8),
-          receiveTimeout: const Duration(seconds: 15),
+          connectTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 12),
           validateStatus: (s) => s != null && s < 500,
         ),
       );
@@ -823,13 +851,23 @@ class WorkspaceSyncService {
           },
         ),
       );
-      if (res.statusCode != 200 || res.data is! Map) return false;
-      await importSnapshot(ws.id, Map<String, dynamic>.from(res.data as Map));
-      return true;
+      if (res.statusCode != 200 || res.data is! Map) return null;
+      final map = Map<String, dynamic>.from(res.data as Map);
+      final sigMap = Map<String, dynamic>.from(map)..remove('exportedAt');
+      final signature = jsonEncode(sigMap);
+      if (previousSignature != null && signature == previousSignature) {
+        return signature;
+      }
+      await importSnapshot(ws.id, map);
+      return signature;
     } catch (_) {
-      return false;
+      return null;
     }
   }
+
+  /// Pulls the full workspace snapshot from a connected remote `antic-server`.
+  Future<bool> pullFromRemote(Workspace ws) async =>
+      (await pullFromRemoteWithSignature(ws)) != null;
 
   /// Pushes the full workspace snapshot to a connected remote `antic-server`.
   Future<bool> pushToRemote(Workspace ws) async {

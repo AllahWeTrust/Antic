@@ -53,7 +53,7 @@ $RequiredFile = ''
 
 switch ($Target) {
   'web' {
-    flutter build web "--$FlutterMode" --base-href $BaseHref @ExtraFlags @Defines
+    flutter build web "--$FlutterMode" --pwa-strategy=none --base-href $BaseHref @ExtraFlags @Defines
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $SrcDir = Join-Path $RootDir 'build\web'
     $RequiredFile = 'index.html'

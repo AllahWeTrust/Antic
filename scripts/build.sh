@@ -141,7 +141,7 @@ REQUIRED_FILE=""
 
 case "$TARGET" in
   web)
-    flutter build web "--$FLUTTER_MODE" --base-href "$BASE_HREF" "${EXTRA_FLAGS[@]}" "${DART_DEFINES[@]}"
+    flutter build web "--$FLUTTER_MODE" --pwa-strategy=none --base-href "$BASE_HREF" "${EXTRA_FLAGS[@]}" "${DART_DEFINES[@]}"
     SRC_DIR="$ROOT_DIR/build/web"
     REQUIRED_FILE="index.html"
     ;;
