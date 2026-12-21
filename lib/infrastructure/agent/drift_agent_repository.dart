@@ -198,6 +198,16 @@ class DriftAgentRepository implements AgentRepository {
               ..limit(200))
             .get();
 
+    final autonomyRaw = await readStudioPref(
+      '__agent_brain__',
+      'autonomy_$agentId',
+    );
+    final autonomyLevel =
+        (autonomyRaw != null &&
+            const {'Assistive', 'Adaptive', 'Autonomous'}.contains(autonomyRaw))
+        ? autonomyRaw
+        : 'Adaptive';
+
     return AgentResourcesBundle(
       soul: soulRow == null
           ? AgentSoul(agentId: agentId)
@@ -220,6 +230,7 @@ class DriftAgentRepository implements AgentRepository {
               primaryModelId: brainRow.primaryModelId,
               fallbackModelId: brainRow.fallbackModelId,
               reasoningMode: brainRow.reasoningMode,
+              autonomyLevel: autonomyLevel,
               planningBehavior: brainRow.planningBehavior,
               taskDecomposition: brainRow.taskDecomposition,
               contextManagement: brainRow.contextManagement,
@@ -378,36 +389,43 @@ class DriftAgentRepository implements AgentRepository {
       );
 
   @override
-  Future<void> saveBrain(AgentBrain b) => _db
-      .into(_db.agentBrains)
-      .insertOnConflictUpdate(
-        AgentBrainsCompanion.insert(
-          agentId: b.agentId,
-          provider: Value(b.provider),
-          modelName: Value(b.modelName),
-          fallbackModel: Value(b.fallbackModel),
-          primaryModelId: Value(b.primaryModelId),
-          fallbackModelId: Value(b.fallbackModelId),
-          reasoningMode: Value(b.reasoningMode),
-          planningBehavior: Value(b.planningBehavior),
-          taskDecomposition: Value(b.taskDecomposition),
-          contextManagement: Value(b.contextManagement),
-          decisionStrategy: Value(b.decisionStrategy),
-          responseStyle: Value(b.responseStyle),
-          errorHandling: Value(b.errorHandling),
-          delegationStrategy: Value(b.delegationStrategy),
-          temperature: Value(b.temperature),
-          topP: Value(b.topP),
-          maxTokens: Value(b.maxTokens),
-          toolCallingEnabled: Value(b.toolCallingEnabled),
-          memoryRetrievalMode: Value(b.memoryRetrievalMode),
-          memoryRetentionPolicy: Value(b.memoryRetentionPolicy),
-          scheduleMode: Value(b.scheduleMode),
-          scheduleExpression: Value(b.scheduleExpression),
-          isLocalModel: Value(b.isLocalModel),
-          apiCredentialRef: Value(b.apiCredentialRef),
-        ),
-      );
+  Future<void> saveBrain(AgentBrain b) async {
+    await _db
+        .into(_db.agentBrains)
+        .insertOnConflictUpdate(
+          AgentBrainsCompanion.insert(
+            agentId: b.agentId,
+            provider: Value(b.provider),
+            modelName: Value(b.modelName),
+            fallbackModel: Value(b.fallbackModel),
+            primaryModelId: Value(b.primaryModelId),
+            fallbackModelId: Value(b.fallbackModelId),
+            reasoningMode: Value(b.reasoningMode),
+            planningBehavior: Value(b.planningBehavior),
+            taskDecomposition: Value(b.taskDecomposition),
+            contextManagement: Value(b.contextManagement),
+            decisionStrategy: Value(b.decisionStrategy),
+            responseStyle: Value(b.responseStyle),
+            errorHandling: Value(b.errorHandling),
+            delegationStrategy: Value(b.delegationStrategy),
+            temperature: Value(b.temperature),
+            topP: Value(b.topP),
+            maxTokens: Value(b.maxTokens),
+            toolCallingEnabled: Value(b.toolCallingEnabled),
+            memoryRetrievalMode: Value(b.memoryRetrievalMode),
+            memoryRetentionPolicy: Value(b.memoryRetentionPolicy),
+            scheduleMode: Value(b.scheduleMode),
+            scheduleExpression: Value(b.scheduleExpression),
+            isLocalModel: Value(b.isLocalModel),
+            apiCredentialRef: Value(b.apiCredentialRef),
+          ),
+        );
+    await writeStudioPref(
+      '__agent_brain__',
+      'autonomy_${b.agentId}',
+      b.autonomyLevel,
+    );
+  }
 
   @override
   Future<void> savePermissions(AgentPermissions p) => _db

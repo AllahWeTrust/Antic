@@ -13,6 +13,7 @@ import '../../domain/model/canonical_model.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/model/ollama_catalog.dart';
+import '../../domain/runtime/model_workflow_resolver.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
 import 'ollama_web_catalog_adapter.dart';
@@ -236,12 +237,40 @@ class ModelAcquisitionService {
   /// `onnx/`, `openvino/`, or redundant root single-file checkpoints alongside
   /// subfolder weights.
   static List<RemoteModelArtifact> selectEssentialDiffusersFiles(
-    List<RemoteModelArtifact> allFiles,
-  ) {
+    List<RemoteModelArtifact> allFiles, {
+    String repoId = '',
+  }) {
     final hasModelIndex = allFiles.any(
       (f) => f.path.toLowerCase() == 'model_index.json',
     );
-    if (!hasModelIndex) return allFiles;
+    if (!hasModelIndex) {
+      // ComfyUI / split-component multimodal repositories (e.g. Qwen-Image-2512,
+      // LTX-2.5) do not ship model_index.json. Resolve mandatory workflow
+      // dependencies (preferring FP8 over BF16, excluding optional LoRAs and
+      // auxiliary upscalers) rather than downloading every file in the repo.
+      final workflowPlan = ModelWorkflowResolver.resolve(
+        repoId: repoId,
+        files: [
+          for (final f in allFiles)
+            WorkflowFileEntry(path: f.path, sizeBytes: f.sizeBytes),
+        ],
+      );
+      if (workflowPlan.mandatoryDependencies.isNotEmpty) {
+        final mandatoryPaths = {
+          for (final d in workflowPlan.mandatoryDependencies)
+            d.path.replaceAll('\\', '/').toLowerCase(),
+        };
+        final matched = allFiles
+            .where(
+              (f) => mandatoryPaths.contains(
+                f.path.replaceAll('\\', '/').toLowerCase(),
+              ),
+            )
+            .toList();
+        if (matched.isNotEmpty) return matched;
+      }
+      return allFiles;
+    }
 
     // Check whether Diffusers component subfolders contain weights (unet/,
     // transformer/, vae/, text_encoder/, etc.).
@@ -346,14 +375,27 @@ class ModelAcquisitionService {
     String ownerRepo, {
     String? token,
   }) async {
-    final clean = ownerRepo
-        .trim()
-        .replaceFirst(RegExp(r'^https?://github\.com/'), '')
-        .replaceAll(RegExp(r'/$'), '');
-    final res = await _dio.get<List<dynamic>>(
+    var clean = ownerRepo.trim();
+    // Strip query string (?utm_source=...), fragment (#...), protocol, and host.
+    clean = clean.split('?').first.split('#').first.trim();
+    clean = clean
+        .replaceFirst(RegExp(r'^https?://(www\.)?github\.com/', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\.git$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'^/+|/+$'), '');
+    // Keep strictly "owner/repo" even if the user pasted /releases, /tree/main, etc.
+    final segs = clean.split('/').where((s) => s.isNotEmpty).toList();
+    if (segs.length < 2) {
+      throw Exception(
+        'Enter a valid GitHub repository (e.g. "owner/repo" or "https://github.com/owner/repo").',
+      );
+    }
+    clean = '${segs[0]}/${segs[1]}';
+
+    final res = await _dio.get<dynamic>(
       'https://api.github.com/repos/$clean/releases',
       queryParameters: {'per_page': 5},
       options: Options(
+        validateStatus: (s) => s != null && s < 500,
         headers: {
           'Accept': 'application/vnd.github+json',
           if (token != null && token.trim().isNotEmpty)
@@ -361,7 +403,25 @@ class ModelAcquisitionService {
         },
       ),
     );
-    final releases = res.data ?? const [];
+    if (res.statusCode == 404) {
+      throw Exception('GitHub repository "$clean" was not found (or is private).');
+    }
+    if (res.statusCode == 403) {
+      final msg = res.data is Map ? (res.data['message']?.toString() ?? '') : '';
+      throw Exception(
+        msg.isNotEmpty
+            ? 'GitHub API limit / access denied: $msg'
+            : 'GitHub API rate limit reached or access denied for "$clean".',
+      );
+    }
+    if (res.statusCode != null && res.statusCode! >= 400) {
+      final msg = res.data is Map ? (res.data['message']?.toString() ?? '') : '';
+      throw Exception('GitHub API error (${res.statusCode}): $msg');
+    }
+    if (res.data is! List) {
+      throw Exception('Unexpected GitHub Releases response for "$clean".');
+    }
+    final releases = res.data as List<dynamic>;
     final out = <RemoteModelArtifact>[];
     for (final rel in releases) {
       if (rel is! Map<String, dynamic>) continue;
@@ -390,6 +450,13 @@ class ModelAcquisitionService {
           ),
         );
       }
+    }
+    if (out.isEmpty) {
+      throw Exception(
+        'No downloadable release assets found in "$clean". '
+        'GitHub Releases only lists published model/binary assets; '
+        'for model weights hosted on Hugging Face, use the Hugging Face tab.',
+      );
     }
     return out;
   }
@@ -1403,6 +1470,7 @@ class ModelAcquisitionService {
       architecture: arch,
       tags: tags,
       filePaths: allFiles,
+      modelCardExcerpt: cardExcerpt,
     );
 
     return HfRepoMetadata(

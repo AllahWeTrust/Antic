@@ -131,14 +131,15 @@ class AgentBrain {
     this.fallbackModel = '',
     this.primaryModelId,
     this.fallbackModelId,
-    this.reasoningMode = 'Balanced',
-    this.planningBehavior = 'Direct',
-    this.taskDecomposition = 'Single-step',
-    this.contextManagement = 'Sliding window',
-    this.decisionStrategy = 'Deterministic',
-    this.responseStyle = 'Concise',
-    this.errorHandling = 'Surface error',
-    this.delegationStrategy = 'Manual',
+    this.reasoningMode = 'Medium',
+    this.autonomyLevel = 'Adaptive',
+    this.planningBehavior = 'Adaptive',
+    this.taskDecomposition = 'Automatic',
+    this.contextManagement = 'Adaptive',
+    this.decisionStrategy = 'Adaptive',
+    this.responseStyle = 'Match Soul',
+    this.errorHandling = 'Retry + Fallback',
+    this.delegationStrategy = 'Ask before delegating',
     this.temperature = 0.4,
     this.topP = 1.0,
     this.maxTokens = 4096,
@@ -158,6 +159,7 @@ class AgentBrain {
   final String? primaryModelId;
   final String? fallbackModelId;
   final String reasoningMode;
+  final String autonomyLevel;
   final String planningBehavior;
   final String taskDecomposition;
   final String contextManagement;
@@ -183,6 +185,7 @@ class AgentBrain {
     String? Function()? primaryModelId,
     String? Function()? fallbackModelId,
     String? reasoningMode,
+    String? autonomyLevel,
     String? planningBehavior,
     String? taskDecomposition,
     String? contextManagement,
@@ -212,6 +215,7 @@ class AgentBrain {
         ? fallbackModelId()
         : this.fallbackModelId,
     reasoningMode: reasoningMode ?? this.reasoningMode,
+    autonomyLevel: autonomyLevel ?? this.autonomyLevel,
     planningBehavior: planningBehavior ?? this.planningBehavior,
     taskDecomposition: taskDecomposition ?? this.taskDecomposition,
     contextManagement: contextManagement ?? this.contextManagement,
@@ -322,6 +326,23 @@ enum MemoryTier {
   );
 }
 
+enum MemoryKind {
+  working('working', 'Working Memory'),
+  episodic('episodic', 'Episodic Memory'),
+  semantic('semantic', 'Semantic Memory'),
+  project('project', 'Project Memory'),
+  historicalSummary('historical_summary', 'Historical Summary');
+
+  const MemoryKind(this.wireName, this.label);
+  final String wireName;
+  final String label;
+
+  static MemoryKind fromWire(String raw) => MemoryKind.values.firstWhere(
+    (k) => k.wireName == raw,
+    orElse: () => MemoryKind.semantic,
+  );
+}
+
 class AgentMemoryItem {
   const AgentMemoryItem({
     required this.id,
@@ -331,7 +352,10 @@ class AgentMemoryItem {
     required this.category,
     required this.createdAt,
     this.tier = MemoryTier.longTerm,
+    this.kind = MemoryKind.semantic,
     this.source = 'Explicit',
+    this.sourceConversationId,
+    this.sourceMessageId,
     this.updatedAt,
   });
 
@@ -342,7 +366,10 @@ class AgentMemoryItem {
   final String category;
   final DateTime createdAt;
   final MemoryTier tier;
+  final MemoryKind kind;
   final String source;
+  final String? sourceConversationId;
+  final String? sourceMessageId;
   final DateTime? updatedAt;
 }
 
@@ -581,6 +608,8 @@ class AgentKnowledgeFile {
 enum ExecutionType {
   humanChat('human_chat', 'Human Chat'),
   agentDelegation('agent_delegation', 'Delegation'),
+  scheduled('scheduled', 'Scheduled'),
+  event('event', 'Event'),
   modelInvocation('model_invocation', 'Model Call'),
   toolCall('tool_call', 'Tool Call'),
   mcpCall('mcp_call', 'MCP Call');

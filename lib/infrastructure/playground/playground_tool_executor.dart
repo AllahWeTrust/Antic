@@ -66,28 +66,38 @@ class PlaygroundToolExecutor {
     if (policy.allowConversationRecall) {
       tools.addAll(ConversationRetrievalService.toolDefinitions);
     }
+    final pathScopeHint = policy.allowOutsideWorkspaceAccess
+        ? 'Relative path inside workspace or any full absolute path on this machine (e.g. Desktop, Documents)'
+        : 'Relative path inside workspace (default ".")';
+    final scopeNoun = policy.allowOutsideWorkspaceAccess
+        ? 'in the workspace or at any absolute path on this machine'
+        : 'inside the workspace';
+
     if (policy.allowFilesystemRead) {
-      tools.addAll(const [
+      tools.addAll([
         AnticToolDefinition(
           name: 'list_workspace_files',
-          description: 'List files and directories inside the workspace.',
+          description: 'List files and directories $scopeNoun.',
           parametersSchema: {
             'type': 'object',
             'properties': {
               'path': {
                 'type': 'string',
-                'description': 'Relative path inside workspace (default ".")',
+                'description': pathScopeHint,
               },
             },
           },
         ),
         AnticToolDefinition(
           name: 'read_file',
-          description: 'Read text contents of a file inside the workspace.',
+          description: 'Read text contents of a file $scopeNoun.',
           parametersSchema: {
             'type': 'object',
             'properties': {
-              'path': {'type': 'string'},
+              'path': {
+                'type': 'string',
+                'description': pathScopeHint,
+              },
             },
             'required': ['path'],
           },
@@ -95,12 +105,15 @@ class PlaygroundToolExecutor {
         AnticToolDefinition(
           name: 'search_files',
           description:
-              'Search text files in the workspace for a case-insensitive substring.',
+              'Search text files $scopeNoun for a case-insensitive substring.',
           parametersSchema: {
             'type': 'object',
             'properties': {
               'query': {'type': 'string'},
-              'path': {'type': 'string'},
+              'path': {
+                'type': 'string',
+                'description': pathScopeHint,
+              },
             },
             'required': ['query'],
           },
@@ -108,15 +121,18 @@ class PlaygroundToolExecutor {
       ]);
     }
     if (policy.allowFilesystemWrite) {
-      tools.addAll(const [
+      tools.addAll([
         AnticToolDefinition(
           name: 'write_file',
-          description: 'Create or overwrite a text file inside the workspace.',
+          description: 'Create or overwrite a text file $scopeNoun.',
           requiresWrite: true,
           parametersSchema: {
             'type': 'object',
             'properties': {
-              'path': {'type': 'string'},
+              'path': {
+                'type': 'string',
+                'description': pathScopeHint,
+              },
               'content': {'type': 'string'},
             },
             'required': ['path', 'content'],
@@ -125,12 +141,15 @@ class PlaygroundToolExecutor {
         AnticToolDefinition(
           name: 'edit_file',
           description:
-              'Replace an exact target string in an existing workspace file.',
+              'Replace an exact target string in an existing file $scopeNoun.',
           requiresWrite: true,
           parametersSchema: {
             'type': 'object',
             'properties': {
-              'path': {'type': 'string'},
+              'path': {
+                'type': 'string',
+                'description': pathScopeHint,
+              },
               'target': {'type': 'string'},
               'replacement': {'type': 'string'},
             },
@@ -139,13 +158,13 @@ class PlaygroundToolExecutor {
         ),
         AnticToolDefinition(
           name: 'move_file',
-          description: 'Move or rename a file inside the workspace.',
+          description: 'Move or rename a file $scopeNoun.',
           requiresWrite: true,
           parametersSchema: {
             'type': 'object',
             'properties': {
-              'from': {'type': 'string'},
-              'to': {'type': 'string'},
+              'from': {'type': 'string', 'description': pathScopeHint},
+              'to': {'type': 'string', 'description': pathScopeHint},
             },
             'required': ['from', 'to'],
           },
@@ -154,15 +173,15 @@ class PlaygroundToolExecutor {
     }
     if (policy.allowFilesystemDelete) {
       tools.add(
-        const AnticToolDefinition(
+        AnticToolDefinition(
           name: 'delete_file',
           description:
-              'Delete a file inside the workspace (requires explicit user confirmation).',
+              'Delete a file $scopeNoun (requires explicit user confirmation).',
           requiresDelete: true,
           parametersSchema: {
             'type': 'object',
             'properties': {
-              'path': {'type': 'string'},
+              'path': {'type': 'string', 'description': pathScopeHint},
             },
             'required': ['path'],
           },
@@ -287,17 +306,32 @@ class PlaygroundToolExecutor {
   }
 
   /// Resolves [relativePath] strictly within [workspaceRootPath].
-  /// Throws if the path escapes the workspace sandbox.
-  String _resolveWorkspacePath(String relativePath) {
+  bool _isOutsideWorkspace(String rawPath) {
+    final root = p.canonicalize(workspaceRootPath);
+    final raw = rawPath.trim().isEmpty ? '.' : rawPath.trim();
+    final candidate = p.isAbsolute(raw)
+        ? p.canonicalize(raw)
+        : p.canonicalize(p.join(root, raw));
+    return candidate != root && !p.isWithin(root, candidate);
+  }
+
+  /// Resolves [relativePath] relative to the workspace root, or allows
+  /// absolute paths outside the workspace when [allowOutsideWorkspace] is true.
+  String _resolveWorkspacePath(
+    String relativePath, {
+    bool allowOutsideWorkspace = false,
+  }) {
     final root = p.canonicalize(workspaceRootPath);
     final raw = relativePath.trim().isEmpty ? '.' : relativePath.trim();
     final candidate = p.isAbsolute(raw)
         ? p.canonicalize(raw)
         : p.canonicalize(p.join(root, raw));
     if (candidate != root && !p.isWithin(root, candidate)) {
-      throw Exception(
-        'Access denied: "$relativePath" is outside the workspace directory.',
-      );
+      if (!allowOutsideWorkspace) {
+        throw Exception(
+          'Access denied: "$relativePath" is outside the workspace directory.',
+        );
+      }
     }
     return candidate;
   }
@@ -320,13 +354,49 @@ class PlaygroundToolExecutor {
     PlaygroundToolPermissionPolicy policy,
   ) {
     if (call.name == 'delete_file') {
+      final pathArg = call.arguments['path']?.toString() ?? '';
       return ToolApprovalRequest(
         id: _uuid.v4(),
         toolName: call.name,
-        summary: 'Delete workspace file',
-        detail: 'Path: ${call.arguments['path']}',
+        summary: _isOutsideWorkspace(pathArg)
+            ? 'Delete file outside workspace'
+            : 'Delete workspace file',
+        detail: 'Path: $pathArg',
         riskLevel: ToolRiskLevel.destructive,
       );
+    }
+    if (const {
+      'list_workspace_files',
+      'read_file',
+      'write_file',
+      'edit_file',
+      'move_file',
+      'search_files',
+    }.contains(call.name)) {
+      final pathArgs = <String>[
+        if (call.arguments['path'] != null) call.arguments['path'].toString(),
+        if (call.arguments['from'] != null) call.arguments['from'].toString(),
+        if (call.arguments['to'] != null) call.arguments['to'].toString(),
+      ];
+      final outsidePaths = pathArgs.where(_isOutsideWorkspace).toList();
+      if (outsidePaths.isNotEmpty) {
+        if (!policy.allowOutsideWorkspaceAccess) {
+          return null; // Will be blocked cleanly in _resolveWorkspacePath.
+        }
+        if (policy.requireApprovalForOutsideWorkspace) {
+          final isWrite = const {'write_file', 'edit_file', 'move_file'}
+              .contains(call.name);
+          return ToolApprovalRequest(
+            id: _uuid.v4(),
+            toolName: call.name,
+            summary: isWrite
+                ? 'Write/modify file outside workspace'
+                : 'Read file outside workspace',
+            detail: 'Path: ${outsidePaths.join(" → ")}',
+            riskLevel: isWrite ? ToolRiskLevel.medium : ToolRiskLevel.low,
+          );
+        }
+      }
     }
     if (call.name == 'run_command' ||
         call.name == 'run_tests' ||
@@ -451,7 +521,11 @@ class PlaygroundToolExecutor {
         }
       }
 
-      final (output, exitCode) = await _dispatch(call, cancelToken: cancelToken);
+      final (output, exitCode) = await _dispatch(
+        call,
+        policy: policy,
+        cancelToken: cancelToken,
+      );
       sw.stop();
       return PlaygroundToolExecutionRecord(
         id: recordId,
@@ -483,8 +557,10 @@ class PlaygroundToolExecutor {
 
   Future<(String, int?)> _dispatch(
     AnticToolCall call, {
+    required PlaygroundToolPermissionPolicy policy,
     CancelToken? cancelToken,
   }) async {
+    final allowOutside = policy.allowOutsideWorkspaceAccess;
     if (retrievalService.handles(call.name)) {
       final out = await retrievalService.execute(
         workspaceId: workspaceId,
@@ -508,6 +584,7 @@ class PlaygroundToolExecutor {
       case 'list_workspace_files':
         final target = _resolveWorkspacePath(
           call.arguments['path']?.toString() ?? '.',
+          allowOutsideWorkspace: allowOutside,
         );
         final dir = Directory(target);
         if (!await dir.exists()) {
@@ -531,6 +608,7 @@ class PlaygroundToolExecutor {
       case 'read_file':
         final target = _resolveWorkspacePath(
           call.arguments['path']?.toString() ?? '',
+          allowOutsideWorkspace: allowOutside,
         );
         final file = File(target);
         if (!await file.exists()) throw Exception('File not found: $target');
@@ -543,6 +621,7 @@ class PlaygroundToolExecutor {
       case 'write_file':
         final target = _resolveWorkspacePath(
           call.arguments['path']?.toString() ?? '',
+          allowOutsideWorkspace: allowOutside,
         );
         final content = call.arguments['content']?.toString() ?? '';
         final file = File(target);
@@ -559,6 +638,7 @@ class PlaygroundToolExecutor {
       case 'edit_file':
         final target = _resolveWorkspacePath(
           call.arguments['path']?.toString() ?? '',
+          allowOutsideWorkspace: allowOutside,
         );
         final needle = call.arguments['target']?.toString() ?? '';
         final replacement = call.arguments['replacement']?.toString() ?? '';
@@ -577,9 +657,11 @@ class PlaygroundToolExecutor {
       case 'move_file':
         final from = _resolveWorkspacePath(
           call.arguments['from']?.toString() ?? '',
+          allowOutsideWorkspace: allowOutside,
         );
         final to = _resolveWorkspacePath(
           call.arguments['to']?.toString() ?? '',
+          allowOutsideWorkspace: allowOutside,
         );
         final src = File(from);
         if (!await src.exists()) throw Exception('Source file not found: $from');
@@ -596,6 +678,7 @@ class PlaygroundToolExecutor {
       case 'delete_file':
         final target = _resolveWorkspacePath(
           call.arguments['path']?.toString() ?? '',
+          allowOutsideWorkspace: allowOutside,
         );
         final file = File(target);
         if (!await file.exists()) throw Exception('File not found: $target');
@@ -609,7 +692,10 @@ class PlaygroundToolExecutor {
         final query = (call.arguments['query']?.toString() ?? '').toLowerCase();
         if (query.isEmpty) throw Exception('search_files requires "query".');
         final rootDir = Directory(
-          _resolveWorkspacePath(call.arguments['path']?.toString() ?? '.'),
+          _resolveWorkspacePath(
+            call.arguments['path']?.toString() ?? '.',
+            allowOutsideWorkspace: allowOutside,
+          ),
         );
         final hits = <Map<String, dynamic>>[];
         if (await rootDir.exists()) {

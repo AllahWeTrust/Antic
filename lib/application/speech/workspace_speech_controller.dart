@@ -68,6 +68,9 @@ class WorkspaceSpeechState {
   final Map<String, SpeechCapabilitiesDiscovery> discoveries;
   final Map<String, AgentVoiceOverride> agentOverrides;
   final List<AudioInputDevice> microphones;
+
+  /// True when workspace voice output (TTS) is enabled.
+  bool get isVoiceEnabled => settings.ttsVolume > 0.0;
   final bool isLoading;
   final String? activeSpeakingMessageId;
   final bool isSpeaking;
@@ -400,6 +403,45 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
 
   // ── TTS Playback & Interruption ───────────────────────────────────────────
 
+  /// Strips internal reasoning tags (`<think>`, `<thought>`, `<reasoning>`)
+  /// and interactive JSON card blocks so TTS reads ONLY the final assistant
+  /// response, never the thought process or raw JSON payloads.
+  static String sanitizeForSpeech(String raw) {
+    final s = raw
+        .replaceAll(
+          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'<thought>[\s\S]*?</thought>', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'<reasoning>[\s\S]*?</reasoning>', caseSensitive: false),
+          '',
+        )
+        // Also strip unclosed trailing <think> blocks.
+        .replaceAll(RegExp(r'<think>[\s\S]*$', caseSensitive: false), '')
+        .replaceAll(
+          RegExp(r'```antic-(?:action|card|chart)[\s\S]*?```', caseSensitive: false),
+          '',
+        );
+    return s.trim();
+  }
+
+  Future<void> setVoiceEnabled(bool enabled) async {
+    if (!enabled) {
+      await stopSpeaking();
+      await updateSettings(
+        (s) => s.copyWith(ttsVolume: 0.0, autoSpeakResponses: false),
+      );
+    } else {
+      await updateSettings(
+        (s) => s.copyWith(ttsVolume: s.ttsVolume <= 0.0 ? 1.0 : s.ttsVolume),
+      );
+    }
+  }
+
   Future<void> speakMessage({
     required String messageId,
     required String text,
@@ -409,6 +451,9 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
     double? overrideSpeed,
   }) async {
     await stopSpeaking();
+    if (!state.isVoiceEnabled) return;
+    final cleanText = sanitizeForSpeech(text);
+    if (cleanText.isEmpty) return;
     final agentOv = agentId == null ? null : state.agentOverrides[agentId];
     final targetConnId = overrideConnectionId ?? agentOv?.ttsConnectionId;
     final conn = targetConnId != null
@@ -441,7 +486,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
                 ? agentOv.voiceId
                 : state.settings.ttsVoiceId);
       final req = AnticTtsRequest(
-        text: text,
+        text: cleanText,
         voiceId: resolvedVoice,
         language: state.settings.ttsLanguage,
         speed: overrideSpeed ?? agentOv?.speed ?? state.settings.ttsSpeed,

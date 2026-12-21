@@ -48,10 +48,12 @@ class PlaygroundToolPermissionPolicy {
     this.allowFilesystemRead = true,
     this.allowFilesystemWrite = true,
     this.allowFilesystemDelete = true,
+    this.allowOutsideWorkspaceAccess = true,
     this.allowTerminal = true,
     this.allowDevTools = true,
     this.allowConversationRecall = true,
     this.allowWebSearch = false,
+    this.requireApprovalForOutsideWorkspace = true,
     this.requireApprovalForDestructive = true,
     this.requireApprovalForInstallOrPrivileged = true,
     this.requireApprovalForNetwork = true,
@@ -61,10 +63,12 @@ class PlaygroundToolPermissionPolicy {
   final bool allowFilesystemRead;
   final bool allowFilesystemWrite;
   final bool allowFilesystemDelete;
+  final bool allowOutsideWorkspaceAccess;
   final bool allowTerminal;
   final bool allowDevTools;
   final bool allowConversationRecall;
   final bool allowWebSearch;
+  final bool requireApprovalForOutsideWorkspace;
   final bool requireApprovalForDestructive;
   final bool requireApprovalForInstallOrPrivileged;
   final bool requireApprovalForNetwork;
@@ -74,10 +78,12 @@ class PlaygroundToolPermissionPolicy {
     bool? allowFilesystemRead,
     bool? allowFilesystemWrite,
     bool? allowFilesystemDelete,
+    bool? allowOutsideWorkspaceAccess,
     bool? allowTerminal,
     bool? allowDevTools,
     bool? allowConversationRecall,
     bool? allowWebSearch,
+    bool? requireApprovalForOutsideWorkspace,
     bool? requireApprovalForDestructive,
     bool? requireApprovalForInstallOrPrivileged,
     bool? requireApprovalForNetwork,
@@ -86,11 +92,16 @@ class PlaygroundToolPermissionPolicy {
     allowFilesystemRead: allowFilesystemRead ?? this.allowFilesystemRead,
     allowFilesystemWrite: allowFilesystemWrite ?? this.allowFilesystemWrite,
     allowFilesystemDelete: allowFilesystemDelete ?? this.allowFilesystemDelete,
+    allowOutsideWorkspaceAccess:
+        allowOutsideWorkspaceAccess ?? this.allowOutsideWorkspaceAccess,
     allowTerminal: allowTerminal ?? this.allowTerminal,
     allowDevTools: allowDevTools ?? this.allowDevTools,
     allowConversationRecall:
         allowConversationRecall ?? this.allowConversationRecall,
     allowWebSearch: allowWebSearch ?? this.allowWebSearch,
+    requireApprovalForOutsideWorkspace:
+        requireApprovalForOutsideWorkspace ??
+        this.requireApprovalForOutsideWorkspace,
     requireApprovalForDestructive:
         requireApprovalForDestructive ?? this.requireApprovalForDestructive,
     requireApprovalForInstallOrPrivileged:
@@ -106,10 +117,12 @@ class PlaygroundToolPermissionPolicy {
     'allowFilesystemRead': allowFilesystemRead,
     'allowFilesystemWrite': allowFilesystemWrite,
     'allowFilesystemDelete': allowFilesystemDelete,
+    'allowOutsideWorkspaceAccess': allowOutsideWorkspaceAccess,
     'allowTerminal': allowTerminal,
     'allowDevTools': allowDevTools,
     'allowConversationRecall': allowConversationRecall,
     'allowWebSearch': allowWebSearch,
+    'requireApprovalForOutsideWorkspace': requireApprovalForOutsideWorkspace,
     'requireApprovalForDestructive': requireApprovalForDestructive,
     'requireApprovalForInstallOrPrivileged':
         requireApprovalForInstallOrPrivileged,
@@ -122,10 +135,14 @@ class PlaygroundToolPermissionPolicy {
         allowFilesystemRead: j['allowFilesystemRead'] as bool? ?? true,
         allowFilesystemWrite: j['allowFilesystemWrite'] as bool? ?? true,
         allowFilesystemDelete: j['allowFilesystemDelete'] as bool? ?? true,
+        allowOutsideWorkspaceAccess:
+            j['allowOutsideWorkspaceAccess'] as bool? ?? true,
         allowTerminal: j['allowTerminal'] as bool? ?? true,
         allowDevTools: j['allowDevTools'] as bool? ?? true,
         allowConversationRecall: j['allowConversationRecall'] as bool? ?? true,
         allowWebSearch: j['allowWebSearch'] as bool? ?? false,
+        requireApprovalForOutsideWorkspace:
+            j['requireApprovalForOutsideWorkspace'] as bool? ?? true,
         requireApprovalForDestructive:
             j['requireApprovalForDestructive'] as bool? ?? true,
         requireApprovalForInstallOrPrivileged:

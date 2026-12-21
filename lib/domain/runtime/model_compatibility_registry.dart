@@ -431,6 +431,88 @@ class ModelCompatibilityRegistry {
       ],
     ),
     ModelCompatibilitySpec(
+      id: 'qwen-image-2512',
+      displayName: 'Qwen-Image-2512',
+      repoId: 'Comfy-Org/Qwen-Image_ComfyUI',
+      architecture: 'Qwen-Image-2512 DiT (ComfyUI)',
+      supportedTasks: {
+        ModelModalityCapability.imageGeneration,
+        ModelModalityCapability.imageEditing,
+      },
+      requiredPipeline: 'ComfyUI:QwenImage2512',
+      supportedBackends: [
+        ExecutionBackendKind.cuda124,
+        ExecutionBackendKind.cuda121,
+      ],
+      supportedOs: ['windows', 'linux'],
+      minVramGb: 12.0,
+      recommendedVramGb: 16.0,
+      minRamGb: 24.0,
+      estimatedWeightBytes: 22 * 1024 * 1024 * 1024,
+      precisionOptions: ['fp8_e4m3fn', 'bf16'],
+      requiredDependencies: [
+        'ComfyUI>=0.3.20',
+        'qwen_image_2512_fp8_e4m3fn.safetensors',
+        'qwen_2.5_vl_7b_fp8_scaled.safetensors',
+        'qwen_image_vae.safetensors',
+      ],
+      fileRoles: {
+        'qwen_image_2512_fp8_e4m3fn.safetensors': 'Mandatory FP8 diffusion model',
+        'qwen_2.5_vl_7b_fp8_scaled.safetensors': 'Mandatory FP8 text encoder',
+        'qwen_image_vae.safetensors': 'Mandatory Qwen-Image VAE',
+      },
+      license: 'Apache-2.0',
+      supportStatus: ModelSupportStatus.compatiblePendingValidation,
+      supportsNegativePrompt: true,
+      supportsGuidanceScale: true,
+      supportsImageToImage: true,
+      knownLimitations: [
+        'Packaged for ComfyUI split-file workflow (FP8 preferred over BF16 by default). Connect a ComfyUI engine to execute.',
+      ],
+    ),
+    ModelCompatibilitySpec(
+      id: 'ltx-2-5',
+      displayName: 'LTX-2.5',
+      repoId: 'Lightricks/LTX-2.5',
+      architecture: 'LTX-2.5 Audio-Video DiT',
+      supportedTasks: {
+        ModelModalityCapability.textToVideo,
+        ModelModalityCapability.imageToVideo,
+      },
+      requiredPipeline: 'ComfyUI:LTX2.5',
+      supportedBackends: [
+        ExecutionBackendKind.cuda124,
+        ExecutionBackendKind.cuda121,
+      ],
+      supportedOs: ['windows', 'linux'],
+      minVramGb: 16.0,
+      recommendedVramGb: 24.0,
+      minRamGb: 32.0,
+      estimatedWeightBytes: 24 * 1024 * 1024 * 1024,
+      precisionOptions: ['fp8', 'bf16'],
+      requiredDependencies: [
+        'ComfyUI-LTXVideo',
+        'LTXVBaseSampler',
+        'LTXVAudioVAEDecode',
+      ],
+      fileRoles: {
+        'ltx-2.5-*-distilled*.safetensors': 'Mandatory standalone distilled checkpoint',
+        'text_encoder': 'Mandatory text encoder',
+        'vae': 'Mandatory video + audio VAE',
+        '*lora*.safetensors': 'Optional LoRA adapter',
+      },
+      license: 'LTX-2.5 Community License (Gated)',
+      supportStatus: ModelSupportStatus.compatiblePendingValidation,
+      accessRestricted: true,
+      supportsNegativePrompt: true,
+      supportsGuidanceScale: true,
+      supportsImageToImage: true,
+      knownLimitations: [
+        'Gated Hugging Face repository: requires accepting the license and providing an authorized HF token.',
+        'Standalone Video + Audio model; requires ComfyUI with ComfyUI-LTXVideo workflow nodes to execute.',
+      ],
+    ),
+    ModelCompatibilitySpec(
       id: 'ltx-video',
       displayName: 'LTX-Video',
       repoId: 'Lightricks/LTX-Video',
@@ -714,6 +796,45 @@ class ModelCompatibilityRegistry {
           ],
         );
       }
+    }
+
+    // 2.5. Separate model recognition from runtime support: ComfyUI-packaged
+    // repositories (e.g. Qwen-Image-2512, LTX-2.5) are valid standalone models,
+    // but they require a ComfyUI runtime rather than ANTIC Managed Diffusers.
+    if (spec.requiredPipeline.startsWith('ComfyUI:')) {
+      if (spec.accessRestricted) {
+        warnings.add(
+          'This repository is gated on Hugging Face. A valid HF access token '
+          'with accepted license terms is required.',
+        );
+      }
+      if (hardware.profile.availableDiskBytes > 0 &&
+          hardware.profile.availableDiskBytes < spec.estimatedWeightBytes) {
+        final freeGb = hardware.profile.availableDiskGb.toStringAsFixed(1);
+        final reqGb = (spec.estimatedWeightBytes / (1024 * 1024 * 1024))
+            .toStringAsFixed(1);
+        blocking.add(
+          'Insufficient disk space: $freeGb GB free, but ${spec.displayName} '
+          'requires approximately $reqGb GB.',
+        );
+      }
+      warnings.addAll(spec.knownLimitations);
+      blocking.insert(
+        0,
+        '${spec.displayName} is recognized as a standalone ${spec.architecture} '
+        'model, but it requires a ComfyUI runtime (${spec.requiredPipeline}) '
+        'rather than ANTIC Managed Diffusers Runtime.',
+      );
+      return ModelCompatibilityEvaluation(
+        compatible: false,
+        executableNow: false,
+        spec: spec,
+        summary:
+            '${spec.displayName} recognized — requires ComfyUI runtime '
+            '(${spec.requiredPipeline})',
+        warnings: warnings,
+        blockingIssues: blocking,
+      );
     }
 
     // 3. Video models: recognize compatibility metadata honestly, but NEVER

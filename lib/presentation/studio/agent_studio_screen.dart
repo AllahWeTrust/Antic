@@ -6,12 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/routes.dart';
 import '../../application/agent/studio_controller.dart';
 import '../../application/app_prefs_provider.dart';
+import '../../application/model/model_hub_controller.dart';
 import '../../application/workspace/opened_workspace.dart';
 import '../../core/layout/edge_dock_layout.dart';
 import '../../core/layout/responsive_scale.dart';
 import '../../core/theme/antic_colors.dart';
 import '../../core/theme/antic_theme.dart';
-import '../../core/widgets/agent_icons.dart';
 import '../../core/widgets/antic_brand.dart';
 import '../../core/widgets/antic_button.dart';
 import '../../core/widgets/antic_confirm_dialog.dart';
@@ -20,8 +20,8 @@ import '../../core/widgets/antic_segmented.dart';
 import '../../core/widgets/deployment_style.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_types.dart';
+import '../../domain/model/model_types.dart';
 import '../../domain/workspace/workspace.dart';
-import '../../infrastructure/agent/agent_templates.dart';
 import 'widgets/agent_editor_dialog.dart';
 import 'widgets/contextual_action_menu.dart';
 import 'widgets/floating_sidebar.dart';
@@ -98,7 +98,7 @@ class AgentStudioScreen extends ConsumerWidget {
                       onSwitchWorkspace: () => context.go(AppRoutes.onboarding),
                       onViewChanged: controller.setViewMode,
                       onAddAgent: () =>
-                          _openCreateAgent(context, studio, controller),
+                          _openCreateAgent(context, ref, studio, controller),
                       themeMode: appPrefs.themeMode,
                       onToggleTheme: () => ref
                           .read(appPrefsProvider.notifier)
@@ -117,12 +117,18 @@ class AgentStudioScreen extends ConsumerWidget {
                         rs: rs,
                         onCreateAgent: (parentId) => _openCreateAgent(
                           context,
+                          ref,
                           studio,
                           controller,
                           initialParentId: parentId,
                         ),
-                        onEditAgent: (agent) =>
-                            _openEditAgent(context, studio, controller, agent),
+                        onEditAgent: (agent) => _openEditAgent(
+                          context,
+                          ref,
+                          studio,
+                          controller,
+                          agent,
+                        ),
                         onOpenAgent: (agent) =>
                             controller.openAgentPanel(agent.id),
                       ),
@@ -137,8 +143,29 @@ class AgentStudioScreen extends ConsumerWidget {
     );
   }
 
+  List<WorkspaceModelEntry> _registeredModelEntries(
+    WidgetRef ref,
+    String workspaceId,
+  ) {
+    final hub = ref.read(modelHubControllerProvider(workspaceId));
+    return [
+      for (final m in hub.models)
+        WorkspaceModelEntry(
+          id: m.id,
+          name: m.modelIdentifier,
+          source: hub.providers
+                  .where((p) => p.id == m.providerConnectionId)
+                  .firstOrNull
+                  ?.name ??
+              m.source.label,
+          isLocal: m.category == ModelCategory.localArtifact,
+        ),
+    ];
+  }
+
   Future<void> _openCreateAgent(
     BuildContext context,
+    WidgetRef ref,
     StudioState studio,
     StudioController controller, {
     String? initialParentId,
@@ -146,7 +173,7 @@ class AgentStudioScreen extends ConsumerWidget {
     final result = await showAgentEditorDialog(
       context,
       allAgents: studio.agents,
-      workspaceModels: studio.workspaceModels,
+      workspaceModels: _registeredModelEntries(ref, studio.workspaceId),
       initialParentId: initialParentId,
       wouldCreateCycle: controller.wouldCreateCycle,
     );
@@ -156,6 +183,7 @@ class AgentStudioScreen extends ConsumerWidget {
 
   Future<void> _openEditAgent(
     BuildContext context,
+    WidgetRef ref,
     StudioState studio,
     StudioController controller,
     AgentEntity agent,
@@ -163,7 +191,7 @@ class AgentStudioScreen extends ConsumerWidget {
     final result = await showAgentEditorDialog(
       context,
       allAgents: studio.agents,
-      workspaceModels: studio.workspaceModels,
+      workspaceModels: _registeredModelEntries(ref, studio.workspaceId),
       editing: agent,
       wouldCreateCycle: controller.wouldCreateCycle,
     );
@@ -606,7 +634,6 @@ class _StudioBodyState extends State<_StudioBody> {
         workspace: workspace,
         studio: studio,
         controller: controller,
-        onChooseTemplate: () => _showTemplatePicker(context, controller),
       );
     }
     if (studio.activeSection == StudioSection.settings) {
@@ -645,8 +672,7 @@ class _StudioBodyState extends State<_StudioBody> {
                   ),
                   const SizedBox(height: Gap.xs),
                   Text(
-                    'Start fresh by creating your first Root Orchestrator, or '
-                    'load the starter hierarchy template.',
+                    'Start fresh by creating your first Root Orchestrator.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 13,
@@ -655,26 +681,11 @@ class _StudioBodyState extends State<_StudioBody> {
                     ),
                   ),
                   const SizedBox(height: Gap.lg),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: Gap.sm,
-                    runSpacing: Gap.sm,
-                    children: [
-                      AnticButton(
-                        key: const ValueKey('empty-create-agent'),
-                        label: 'Create First Agent',
-                        icon: Icons.add_rounded,
-                        onPressed: () => onCreateAgent(null),
-                      ),
-                      AnticButton(
-                        key: const ValueKey('empty-load-template'),
-                        label: 'Choose Template',
-                        icon: Icons.auto_awesome_outlined,
-                        variant: AnticButtonVariant.outline,
-                        onPressed: () =>
-                            _showTemplatePicker(context, controller),
-                      ),
-                    ],
+                  AnticButton(
+                    key: const ValueKey('empty-create-agent'),
+                    label: 'Create First Agent',
+                    icon: Icons.add_rounded,
+                    onPressed: () => onCreateAgent(null),
                   ),
                 ],
               ),
@@ -686,10 +697,12 @@ class _StudioBodyState extends State<_StudioBody> {
 
     return HierarchyCanvas(
       agents: studio.agents,
+      agentModelLabels: studio.agentModelLabels,
       relationships: studio.relationships,
       viewMode: studio.viewMode,
       treeOrientation: studio.treeOrientation,
       selectedAgentId: studio.selectedAgentId,
+      selectedAgentIds: studio.selectedAgentIds,
       connectingFromId: studio.connectingFromId,
       collapsedIds: studio.collapsedIds,
       savedPositions: studio.customPositions[studio.viewMode] ?? const {},
@@ -699,10 +712,14 @@ class _StudioBodyState extends State<_StudioBody> {
       thinkingAgentIds: studio.thinkingAgentIds,
       activeDelegations: studio.activeDelegations,
       onSelectAgent: (id) => controller.selectAgent(id),
+      onToggleSelectAgent: controller.toggleSelectAgent,
       onOpenAgent: onOpenAgent,
       onToggleCollapse: controller.toggleBranchCollapse,
       onNodeMoved: (id, x, y) =>
           controller.updateNodePosition(studio.viewMode, id, x, y),
+      onNodesMoved: (updates) =>
+          controller.updateMultipleNodePositions(studio.viewMode, updates),
+      onBulkAction: (ids, action) => _handleBulkAction(context, ids, action),
       onToggleTreeOrientation: controller.toggleTreeOrientation,
       onResetLayout: () => controller.resetPositionsForMode(studio.viewMode),
       inspectorPopoverBuilder: null,
@@ -756,106 +773,87 @@ class _StudioBodyState extends State<_StudioBody> {
       },
     );
   }
-}
 
-Future<void> _showTemplatePicker(
-  BuildContext context,
-  StudioController controller,
-) async {
-  final picked = await showDialog<String>(
-    context: context,
-    barrierColor: AnticColors.barrier,
-    builder: (ctx) => Dialog(
-      backgroundColor: Theme.of(ctx).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AnticRadii.panel),
-        side: BorderSide(color: Theme.of(ctx).colorScheme.outline),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 520),
-        child: Padding(
-          padding: const EdgeInsets.all(Gap.xl),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+  Future<void> _handleBulkAction(
+    BuildContext context,
+    Set<String> ids,
+    BulkAgentAction action,
+  ) async {
+    if (ids.isEmpty) return;
+    switch (action) {
+      case BulkAgentAction.duplicate:
+        await controller.duplicateAgents(ids);
+      case BulkAgentAction.pause:
+        await controller.setAgentsStatus(ids, AgentStatus.paused);
+      case BulkAgentAction.resume:
+        await controller.setAgentsStatus(ids, AgentStatus.idle);
+      case BulkAgentAction.moveToParent:
+        final candidates = studio.agents
+            .where((a) => !ids.contains(a.id))
+            .toList(growable: false);
+        final picked = await showDialog<String?>(
+          context: context,
+          barrierColor: AnticColors.barrier,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: AnticColors.obsidian,
+            title: Text(
+              'Move ${ids.length} Agents Under…',
+              style: const TextStyle(fontSize: 15),
+            ),
+            content: SizedBox(
+              width: 320,
+              child: ListView(
+                shrinkWrap: true,
                 children: [
-                  const Text(
-                    'Choose Hierarchy Template',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                  ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.hub_outlined,
+                      size: 16,
+                      color: AnticColors.gold,
+                    ),
+                    title: const Text('Top level (Root)'),
+                    onTap: () => Navigator.of(ctx).pop('__root__'),
                   ),
-                  const Spacer(),
-                  IconButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    icon: const Icon(Icons.close_rounded, size: 19),
-                  ),
+                  for (final c in candidates)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        Icons.account_tree_outlined,
+                        size: 16,
+                        color: AnticColors.emerald,
+                      ),
+                      title: Text(c.name),
+                      onTap: () => Navigator.of(ctx).pop(c.id),
+                    ),
                 ],
               ),
-              const SizedBox(height: Gap.sm),
-              Expanded(
-                child: ListView.separated(
-                  itemCount: AgentTemplateCatalog.all.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: Gap.sm),
-                  itemBuilder: (context, i) {
-                    final t = AgentTemplateCatalog.all[i];
-                    return InkWell(
-                      key: ValueKey('template-${t.id}'),
-                      onTap: () => Navigator.of(ctx).pop(t.id),
-                      borderRadius: BorderRadius.circular(AnticRadii.control),
-                      child: Container(
-                        padding: const EdgeInsets.all(Gap.md),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(
-                            AnticRadii.control,
-                          ),
-                          border: Border.all(
-                            color: Theme.of(context).colorScheme.outline,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              AgentIconCatalog.resolve(t.iconKey),
-                              color: Theme.of(context).colorScheme.primary,
-                              size: 22,
-                            ),
-                            const SizedBox(width: Gap.md),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '${t.name} (${t.agentCount} agents)',
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    t.subtitle,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(null),
+                child: const Text('Cancel'),
               ),
             ],
           ),
-        ),
-      ),
-    ),
-  );
-  if (picked != null) {
-    await controller.loadTemplate(picked);
+        );
+        if (picked != null) {
+          await controller.reparentAgents(
+            ids,
+            picked == '__root__' ? null : picked,
+          );
+        }
+      case BulkAgentAction.delete:
+        final ok = await confirmAnticDelete(
+          context,
+          title: 'Delete ${ids.length} Agents?',
+          message:
+              'Permanently delete ${ids.length} selected agents and their conversations, memory, and configuration?',
+        );
+        if (ok) {
+          await controller.deleteAgents(ids);
+        }
+    }
   }
 }
 

@@ -1,6 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/antic_colors.dart';
+import '../../../core/theme/antic_theme.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import 'rich_message_renderer.dart';
 
 /// Lightweight view-model for a queued follow-up message shared between
@@ -229,7 +232,8 @@ class AnticQueuedMessagesPanel extends StatelessWidget {
 }
 
 /// Shared DRY renderer for an assistant message's Thinking trace + Rich Markdown
-/// body (tables, code blocks, callouts, antic-cards, antic-charts).
+/// body (tables, code blocks, callouts, antic-cards, antic-charts, and
+/// interactive `antic-action` Flutter cards).
 /// Used identically across Model Playground, Unified Agent Panel Chat, and
 /// Floating Agent Chat Windows.
 class AnticAssistantReplyBody extends StatelessWidget {
@@ -238,11 +242,13 @@ class AnticAssistantReplyBody extends StatelessWidget {
     required this.content,
     this.explicitThinking = '',
     this.isThinkingLive = false,
+    this.onAction,
   });
 
   final String content;
   final String explicitThinking;
   final bool isThinkingLive;
+  final AnticChatActionCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -254,15 +260,657 @@ class AnticAssistantReplyBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (thinking.isNotEmpty) ...[
+        if (thinking.isNotEmpty || isThinkingLive) ...[
           AnticThinkingAccordion(
             thinkingText: thinking,
             isStreaming: isThinkingLive,
           ),
           const SizedBox(height: 6),
         ],
-        if (split.body.isNotEmpty) RichMessageRenderer(content: split.body),
+        if (split.body.isNotEmpty)
+          RichMessageRenderer(content: split.body, onAction: onAction),
       ],
+    );
+  }
+}
+
+/// Shared DRY assistant message header (`✦ modelName` on the left, Copy / Speak
+/// / optional extra actions on the right) used identically in Model Chat and
+/// Agent Chat so both views have the exact same visual structure.
+class AnticAssistantMessageHeader extends StatelessWidget {
+  const AnticAssistantMessageHeader({
+    super.key,
+    required this.modelLabel,
+    required this.onCopy,
+    required this.isSpeaking,
+    required this.ttsTooltip,
+    this.onSpeak,
+    required this.onStopSpeaking,
+    this.trailingActions = const [],
+  });
+
+  final String modelLabel;
+  final VoidCallback onCopy;
+  final bool isSpeaking;
+  final String ttsTooltip;
+  final VoidCallback? onSpeak;
+  final VoidCallback onStopSpeaking;
+  final List<Widget> trailingActions;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return Row(
+      children: [
+        if (modelLabel.isNotEmpty) ...[
+          Icon(
+            Icons.auto_awesome_rounded,
+            size: 12.5,
+            color: AnticColors.emerald,
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              modelLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: AnticColors.emerald,
+              ),
+            ),
+          ),
+        ],
+        const Spacer(),
+        Tooltip(
+          message: 'Copy message',
+          child: InkWell(
+            onTap: onCopy,
+            borderRadius: BorderRadius.circular(5),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(
+                Icons.copy_rounded,
+                size: 14,
+                color: AnticColors.textMuted,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 2),
+        if (isSpeaking)
+          Tooltip(
+            message: 'Stop speaking',
+            child: InkWell(
+              onTap: onStopSpeaking,
+              borderRadius: BorderRadius.circular(5),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.stop_rounded,
+                  size: 14.5,
+                  color: AnticColors.danger,
+                ),
+              ),
+            ),
+          )
+        else if (onSpeak != null)
+          Tooltip(
+            message: ttsTooltip,
+            child: InkWell(
+              onTap: onSpeak,
+              borderRadius: BorderRadius.circular(5),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.volume_up_outlined,
+                  size: 14.5,
+                  color: AnticColors.textMuted,
+                ),
+              ),
+            ),
+          )
+        else
+          Tooltip(
+            message: 'Voice output disabled (enable in Voice & Speech)',
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(
+                Icons.volume_off_outlined,
+                size: 14.5,
+                color: AnticColors.textMuted.withValues(alpha: 0.45),
+              ),
+            ),
+          ),
+        ...trailingActions,
+      ],
+    );
+  }
+}
+
+/// Shared DRY chat composer written ONCE and used identically in both
+/// Model Playground and Agent Studio Chat.
+///
+/// Renders the rounded floating input box (`surfaceRaised`, `hairline` border,
+/// 14px radius), optional top slot (attachment errors / chips), borderless
+/// multi-line [TextField], bottom-left `+` attach button + customisable
+/// [leadingTrigger] (e.g. `[ProviderLogo] modelName  effort ⌄`), and
+/// bottom-right mic, circular Stop (`■`), and circular Send/Queue (`→`).
+class AnticChatComposer extends StatelessWidget {
+  const AnticChatComposer({
+    super.key,
+    required this.controller,
+    required this.focusNode,
+    required this.hintText,
+    required this.onSend,
+    this.inputKey,
+    this.attachKey,
+    this.micKey,
+    this.stopKey,
+    this.sendKey,
+    this.queueKey,
+    this.enabled = true,
+    this.isSending = false,
+    this.isTranscribing = false,
+    this.isRecording = false,
+    this.showAttach = true,
+    this.attachTooltip = 'Attach files',
+    this.onAttach,
+    this.leadingTrigger,
+    this.onMicPressed,
+    this.onStopPressed,
+    this.topSlot,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final String hintText;
+  final VoidCallback? onSend;
+  final Key? inputKey;
+  final Key? attachKey;
+  final Key? micKey;
+  final Key? stopKey;
+  final Key? sendKey;
+  final Key? queueKey;
+  final bool enabled;
+  final bool isSending;
+  final bool isTranscribing;
+  final bool isRecording;
+  final bool showAttach;
+  final String attachTooltip;
+  final VoidCallback? onAttach;
+  final Widget? leadingTrigger;
+  final VoidCallback? onMicPressed;
+  final VoidCallback? onStopPressed;
+  final Widget? topSlot;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ?topSlot,
+          TextField(
+            key: inputKey,
+            controller: controller,
+            focusNode: focusNode,
+            enabled: enabled,
+            onSubmitted: (_) => onSend?.call(),
+            minLines: 1,
+            maxLines: 4,
+            decoration: InputDecoration(
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              filled: false,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: 8,
+              ),
+              hintText: hintText,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              if (showAttach)
+                IconButton(
+                  key: attachKey,
+                  tooltip: attachTooltip,
+                  constraints: const BoxConstraints(),
+                  padding: const EdgeInsets.all(6),
+                  icon: Icon(
+                    Icons.add_rounded,
+                    size: 19,
+                    color: AnticColors.textSecondary,
+                  ),
+                  onPressed: onAttach,
+                ),
+              if (showAttach && leadingTrigger != null)
+                const SizedBox(width: 4),
+              ?leadingTrigger,
+              const Spacer(),
+              IconButton(
+                key: micKey,
+                tooltip: isTranscribing
+                    ? 'Transcribing speech…'
+                    : (isRecording
+                          ? 'Stop recording & transcribe'
+                          : 'Voice input'),
+                constraints: const BoxConstraints(),
+                padding: const EdgeInsets.all(6),
+                icon: isTranscribing
+                    ? SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AnticColors.emerald,
+                        ),
+                      )
+                    : Icon(
+                        isRecording
+                            ? Icons.stop_circle_rounded
+                            : Icons.mic_none_rounded,
+                        size: 18,
+                        color: isRecording
+                            ? AnticColors.danger
+                            : AnticColors.textSecondary,
+                      ),
+                onPressed: onMicPressed,
+              ),
+              const SizedBox(width: 6),
+              if (isSending) ...[
+                InkWell(
+                  key: stopKey,
+                  onTap: onStopPressed,
+                  borderRadius: BorderRadius.circular(AnticRadii.pill),
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: AnticColors.surfaceInput,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AnticColors.emeraldLine),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.stop_rounded,
+                      size: 16,
+                      color: AnticColors.textPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: 'Queue message (Enter)',
+                  child: InkWell(
+                    key: queueKey,
+                    onTap: onSend,
+                    borderRadius: BorderRadius.circular(AnticRadii.pill),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: AnticColors.emerald,
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 17,
+                        color: AnticColors.onPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ] else
+                InkWell(
+                  key: sendKey,
+                  onTap: onSend,
+                  borderRadius: BorderRadius.circular(AnticRadii.pill),
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: onSend == null
+                          ? AnticColors.hairline
+                          : AnticColors.emerald,
+                      shape: BoxShape.circle,
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 17,
+                      color: AnticColors.onPrimary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Canonical DRY message item rendered identically by [AnticChatConversationView]
+/// in both Model Playground and Agent Chat.
+class AnticChatMessageItem {
+  const AnticChatMessageItem({
+    required this.id,
+    required this.role, // 'user' | 'assistant' | 'delegator' | 'error'
+    required this.content,
+    this.modelLabel = '',
+    this.explicitThinking = '',
+    this.isSpeaking = false,
+    this.ttsTooltip = 'Read aloud',
+    this.onSpeak,
+    this.onStopSpeaking,
+    this.trailingActions = const [],
+    this.userFooter,
+    this.assistantTopWidget,
+    this.assistantBottomWidget,
+  });
+
+  final String id;
+  final String role;
+  final String content;
+  final String modelLabel;
+  final String explicitThinking;
+  final bool isSpeaking;
+  final String ttsTooltip;
+  final VoidCallback? onSpeak;
+  final VoidCallback? onStopSpeaking;
+  final List<Widget> trailingActions;
+
+  /// Optional extra widget rendered below the user text (e.g. image/file chips).
+  final Widget? userFooter;
+
+  /// Optional widget rendered above the assistant markdown body (e.g. Tool Activity card).
+  final Widget? assistantTopWidget;
+
+  /// Optional widget rendered below the assistant markdown body (e.g. generated images).
+  final Widget? assistantBottomWidget;
+}
+
+/// Single unified DRY conversation message container used identically by both
+/// **Model Playground** and **Agent Chat**.
+///
+/// Owns:
+/// - Responsive centered column width (`contentMaxW` & 77% human bubble cap)
+/// - Keyboard PageUp/PageDown/Home/End scrolling (`AnticKeyboardScrollScope`)
+/// - `SelectionArea` + `ListView.builder`
+/// - Human bubbles, Error bubbles, Assistant bubbles (`AnticAssistantMessageHeader`
+///   + `AnticAssistantReplyBody`), and live Streaming/Thinking bubbles.
+class AnticChatConversationView extends StatelessWidget {
+  const AnticChatConversationView({
+    super.key,
+    required this.scrollController,
+    required this.messages,
+    required this.emptyText,
+    this.isStreaming = false,
+    this.streamingModelLabel = '',
+    this.streamingText = '',
+    this.streamingThinking = '',
+    this.customStreamingBody,
+    this.onAction,
+  });
+
+  final ScrollController scrollController;
+  final List<AnticChatMessageItem> messages;
+  final String emptyText;
+  final bool isStreaming;
+  final String streamingModelLabel;
+  final String streamingText;
+  final String streamingThinking;
+  final Widget? customStreamingBody;
+  final AnticChatActionCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final contentMaxW = box.maxWidth >= 900
+            ? (box.maxWidth * 0.80).clamp(680.0, 960.0)
+            : box.maxWidth;
+        final maxHumanW = (contentMaxW * 0.77).clamp(220.0, contentMaxW);
+
+        if (messages.isEmpty && !isStreaming) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(Gap.lg),
+              child: Text(
+                emptyText,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: AnticColors.textMuted),
+              ),
+            ),
+          );
+        }
+
+        return AnticKeyboardScrollScope(
+          controller: scrollController,
+          builder: (context, ctrl) => SelectionArea(
+            child: ListView.builder(
+              controller: ctrl,
+              padding: const EdgeInsets.symmetric(
+                horizontal: Gap.lg,
+                vertical: Gap.lg,
+              ),
+              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+              itemCount: messages.length + (isStreaming ? 1 : 0),
+              itemBuilder: (context, i) {
+                final Widget item;
+                if (i == messages.length && isStreaming) {
+                  item = _buildStreamingBubble();
+                } else {
+                  final m = messages[i];
+                  if (m.role == 'user') {
+                    item = _buildHumanBubble(m, maxHumanW);
+                  } else if (m.role == 'error') {
+                    item = _buildErrorBubble(m);
+                  } else {
+                    item = _buildAssistantBubble(m);
+                  }
+                }
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: contentMaxW),
+                    child: item,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHumanBubble(AnticChatMessageItem m, double maxWidth) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
+              border: Border.all(color: AnticColors.emeraldLine),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (m.content.isNotEmpty)
+                  Text(
+                    m.content,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: AnticColors.textPrimary,
+                      height: 1.45,
+                    ),
+                  ),
+                if (m.userFooter != null) ...[
+                  if (m.content.isNotEmpty) const SizedBox(height: 6),
+                  m.userFooter!,
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorBubble(AnticChatMessageItem m) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          color: AnticColors.danger.withValues(alpha: 0.10),
+          border: Border.all(color: AnticColors.danger.withValues(alpha: 0.50)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(
+                Icons.error_outline_rounded,
+                size: 15,
+                color: AnticColors.danger,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                m.content,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: AnticColors.danger,
+                  height: 1.45,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAssistantBubble(AnticChatMessageItem m) {
+    final isDelegator = m.role == 'delegator';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Container(
+        width: double.infinity,
+        padding: isDelegator
+            ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
+            : const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        decoration: isDelegator
+            ? BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                color: AnticColors.heritageGold.withValues(alpha: 0.10),
+                border: Border.all(
+                  color: AnticColors.heritageGold.withValues(alpha: 0.45),
+                ),
+              )
+            : null,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AnticAssistantMessageHeader(
+              modelLabel: m.modelLabel,
+              onCopy: () => Clipboard.setData(ClipboardData(text: m.content)),
+              isSpeaking: m.isSpeaking,
+              ttsTooltip: m.ttsTooltip,
+              onSpeak: m.onSpeak,
+              onStopSpeaking: m.onStopSpeaking ?? () {},
+              trailingActions: m.trailingActions,
+            ),
+            if (m.assistantTopWidget != null) ...[
+              const SizedBox(height: 8),
+              m.assistantTopWidget!,
+            ],
+            const SizedBox(height: 6),
+            AnticAssistantReplyBody(
+              content: m.content,
+              explicitThinking: m.explicitThinking,
+              onAction: onAction,
+            ),
+            if (m.assistantBottomWidget != null) ...[
+              const SizedBox(height: 8),
+              m.assistantBottomWidget!,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStreamingBubble() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (streamingModelLabel.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 12.5,
+                      color: AnticColors.emerald,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      streamingModelLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AnticColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (customStreamingBody != null)
+              customStreamingBody!
+            else
+              AnticAssistantReplyBody(
+                content: streamingText,
+                explicitThinking: streamingThinking,
+                isThinkingLive: streamingText.isEmpty,
+                onAction: onAction,
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

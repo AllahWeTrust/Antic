@@ -12,6 +12,7 @@ import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/model/interaction_contract.dart';
 import '../../../infrastructure/agent/knowledge_indexer.dart';
@@ -185,13 +186,13 @@ class _AgentSkillsSectionState extends ConsumerState<AgentSkillsSection> {
                 decoration: const InputDecoration(labelText: 'Description'),
               ),
               const SizedBox(height: Gap.xs),
-              TextField(
+              AnticRichTextEditor(
                 controller: _instructionsCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Skill instructions (injected when enabled)',
-                  hintText: 'Define exact procedures, constraints, or output format…',
-                ),
+                label: 'Skill instructions (injected when enabled)',
+                hintText:
+                    'Define exact procedures, constraints, or output format…',
+                minLines: 6,
+                maxLines: 16,
               ),
               const SizedBox(height: Gap.xs),
               Row(
@@ -504,13 +505,14 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
                 decoration: const InputDecoration(labelText: 'Description'),
               ),
               const SizedBox(height: Gap.xs),
-              TextField(
+              AnticRichTextEditor(
                 controller: _schemaCtrl,
-                maxLines: 2,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-                decoration: const InputDecoration(
-                  labelText: 'Input JSON Schema',
-                ),
+                label: 'Input JSON Schema',
+                hintText: '{"type": "object", "properties": {}}',
+                minLines: 4,
+                maxLines: 12,
+                monospace: true,
+                showFormattingToolbar: false,
               ),
               const SizedBox(height: Gap.xs),
               AnticButton(

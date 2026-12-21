@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/agent/studio_controller.dart';
@@ -11,6 +12,10 @@ import '../../../domain/agent/agent_types.dart';
 import '../layouts/hierarchy_layouts.dart';
 import 'agent_node_widget.dart';
 import 'contextual_action_menu.dart';
+
+/// Bulk actions available when multiple agents are selected via Ctrl+Click
+/// across Radial, Tree, and 3D Graph views.
+enum BulkAgentAction { duplicate, moveToParent, pause, resume, delete }
 
 class _ProjectedPoint {
   const _ProjectedPoint({
@@ -31,22 +36,27 @@ class HierarchyCanvas extends StatefulWidget {
   const HierarchyCanvas({
     super.key,
     required this.agents,
+    this.agentModelLabels = const {},
     required this.relationships,
     required this.viewMode,
     required this.treeOrientation,
     required this.selectedAgentId,
+    this.selectedAgentIds = const {},
     required this.connectingFromId,
     required this.collapsedIds,
     required this.savedPositions,
     required this.thinkingAgentIds,
     required this.activeDelegations,
     required this.onSelectAgent,
+    this.onToggleSelectAgent,
     required this.onOpenAgent,
     required this.onToggleCollapse,
     required this.onNodeMoved,
+    this.onNodesMoved,
     required this.onCompleteConnection,
     required this.onCancelConnection,
     required this.onContextualAction,
+    this.onBulkAction,
     required this.onToggleTreeOrientation,
     this.onResetLayout,
     this.initialZoom = 0.92,
@@ -56,23 +66,29 @@ class HierarchyCanvas extends StatefulWidget {
   });
 
   final List<AgentEntity> agents;
+  final Map<String, String> agentModelLabels;
   final List<AgentRelationship> relationships;
   final HierarchyViewMode viewMode;
   final TreeOrientation treeOrientation;
   final String? selectedAgentId;
+  final Set<String> selectedAgentIds;
   final String? connectingFromId;
   final Set<String> collapsedIds;
   final Map<String, (double, double)> savedPositions;
   final Set<String> thinkingAgentIds;
   final List<ActiveDelegation> activeDelegations;
   final ValueChanged<String?> onSelectAgent;
+  final ValueChanged<String>? onToggleSelectAgent;
   final ValueChanged<AgentEntity> onOpenAgent;
   final ValueChanged<String> onToggleCollapse;
   final void Function(String agentId, double x, double y) onNodeMoved;
+  final void Function(Map<String, (double, double)> updates)? onNodesMoved;
   final void Function(String sourceId, String targetId) onCompleteConnection;
   final VoidCallback onCancelConnection;
   final void Function(AgentEntity agent, ContextualAgentAction action)
   onContextualAction;
+  final void Function(Set<String> agentIds, BulkAgentAction action)?
+  onBulkAction;
   final VoidCallback onToggleTreeOrientation;
   final VoidCallback? onResetLayout;
   final double initialZoom;
@@ -93,6 +109,7 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
   late Offset _pan = widget.initialPan;
   late double _zoom = widget.initialZoom;
   final Map<String, Offset> _dragOverrides = {};
+  final Map<String, bool> _ctrlAtPointerDown = {};
   late final AnimationController _pulseCtrl;
 
   // 3D Graph camera angles (radians)
@@ -332,7 +349,12 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
         // Radial concentric circles always follow the center of everything.
         final radialOriginXY = gridCenterXY;
 
-        final selectedAgent = widget.selectedAgentId == null
+        final effectiveSelectedIds = <String>{
+          ...widget.selectedAgentIds,
+          if (widget.selectedAgentId != null) widget.selectedAgentId!,
+        };
+        final isMultiSelected = effectiveSelectedIds.length > 1;
+        final selectedAgent = (isMultiSelected || widget.selectedAgentId == null)
             ? null
             : orderedAgents
                   .where((a) => a.id == widget.selectedAgentId)
@@ -392,7 +414,7 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                 projected: projected,
                                 viewMode: widget.viewMode,
                                 treeOrientation: widget.treeOrientation,
-                                selectedAgentId: widget.selectedAgentId,
+                                selectedAgentIds: effectiveSelectedIds,
                                 center: center,
                                 pan: _pan,
                                 zoom: _zoom,
@@ -433,21 +455,32 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                       .clamp(0.56, 1.0)
                                   : 1.0;
 
+                              final isNodeSelected =
+                                  effectiveSelectedIds.contains(agent.id);
                               return Positioned(
                                 left: p.screen.dx - scaledW / 2,
                                 top: p.screen.dy - scaledH / 2,
                                 child: Opacity(
-                                  opacity: agent.id == widget.selectedAgentId
-                                      ? 1.0
-                                      : depthOpacity,
+                                  opacity: isNodeSelected ? 1.0 : depthOpacity,
                                   child: Transform.scale(
                                     scale: p.scale,
                                     alignment: Alignment.topLeft,
-                                    child: AgentNodeWidget(
+                                    child: Listener(
+                                      onPointerDown: (_) {
+                                        _ctrlAtPointerDown[agent.id] =
+                                            HardwareKeyboard
+                                                .instance
+                                                .isControlPressed ||
+                                            HardwareKeyboard
+                                                .instance
+                                                .isMetaPressed;
+                                      },
+                                      child: AgentNodeWidget(
                                       agent: agent,
                                       viewMode: widget.viewMode,
-                                      selected:
-                                          agent.id == widget.selectedAgentId,
+                                      selected: isNodeSelected,
+                                      modelLabel:
+                                          widget.agentModelLabels[agent.id],
                                       isThinking: widget.thinkingAgentIds
                                           .contains(agent.id),
                                       isConnectSource:
@@ -463,6 +496,17 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                           layout.hiddenChildCounts[agent.id] ??
                                           0,
                                       onTap: () {
+                                        final ctrlHeld =
+                                            (_ctrlAtPointerDown.remove(
+                                                  agent.id,
+                                                ) ??
+                                                false) ||
+                                            HardwareKeyboard
+                                                .instance
+                                                .isControlPressed ||
+                                            HardwareKeyboard
+                                                .instance
+                                                .isMetaPressed;
                                         if (widget.connectingFromId != null) {
                                           if (widget.connectingFromId !=
                                               agent.id) {
@@ -473,6 +517,10 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                           } else {
                                             widget.onCancelConnection();
                                           }
+                                        } else if (ctrlHeld &&
+                                            widget.onToggleSelectAgent !=
+                                                null) {
+                                          widget.onToggleSelectAgent!(agent.id);
                                         } else {
                                           widget.onSelectAgent(agent.id);
                                         }
@@ -486,28 +534,53 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                           screenDelta,
                                           p.scale,
                                         );
+                                        final dragGroup = isNodeSelected &&
+                                                effectiveSelectedIds.length > 1
+                                            ? effectiveSelectedIds
+                                            : {agent.id};
                                         setState(() {
-                                          _dragOverrides[agent.id] =
-                                              (positions[agent.id] ??
-                                                  Offset.zero) +
-                                              worldDelta;
+                                          for (final id in dragGroup) {
+                                            final base =
+                                                _dragOverrides[id] ??
+                                                positions[id] ??
+                                                Offset.zero;
+                                            _dragOverrides[id] =
+                                                base + worldDelta;
+                                          }
                                         });
                                       },
                                       onDragEnd: () {
-                                        final finalPos =
-                                            _dragOverrides[agent.id];
-                                        if (finalPos != null) {
-                                          widget.onNodeMoved(
-                                            agent.id,
-                                            finalPos.dx,
-                                            finalPos.dy,
-                                          );
-                                          setState(
-                                            () =>
-                                                _dragOverrides.remove(agent.id),
-                                          );
+                                        final dragGroup = isNodeSelected &&
+                                                effectiveSelectedIds.length > 1
+                                            ? effectiveSelectedIds
+                                            : {agent.id};
+                                        final moved = <String, (double, double)>{};
+                                        for (final id in dragGroup) {
+                                          final pos = _dragOverrides[id];
+                                          if (pos != null) {
+                                            moved[id] = (pos.dx, pos.dy);
+                                          }
                                         }
+                                        if (moved.isEmpty) return;
+                                        if (moved.length > 1 &&
+                                            widget.onNodesMoved != null) {
+                                          widget.onNodesMoved!(moved);
+                                        } else {
+                                          for (final e in moved.entries) {
+                                            widget.onNodeMoved(
+                                              e.key,
+                                              e.value.$1,
+                                              e.value.$2,
+                                            );
+                                          }
+                                        }
+                                        setState(() {
+                                          for (final id in moved.keys) {
+                                            _dragOverrides.remove(id);
+                                          }
+                                        });
                                       },
+                                    ),
                                     ),
                                   ),
                                 ),
@@ -519,6 +592,25 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                   ),
                 ),
               ),
+
+              if (isMultiSelected &&
+                  widget.connectingFromId == null &&
+                  widget.onBulkAction != null)
+                Positioned(
+                  top: 12,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: _BulkSelectionBar(
+                      count: effectiveSelectedIds.length,
+                      onAction: (action) => widget.onBulkAction!(
+                        Set<String>.from(effectiveSelectedIds),
+                        action,
+                      ),
+                      onClear: () => widget.onSelectAgent(null),
+                    ),
+                  ),
+                ),
 
               if (selectedAgent != null && widget.connectingFromId == null)
                 Builder(
@@ -857,7 +949,7 @@ class _CanvasEdgesPainter extends CustomPainter {
     required this.projected,
     required this.viewMode,
     required this.treeOrientation,
-    required this.selectedAgentId,
+    required this.selectedAgentIds,
     required this.center,
     required this.pan,
     required this.zoom,
@@ -879,7 +971,7 @@ class _CanvasEdgesPainter extends CustomPainter {
   final Map<String, _ProjectedPoint> projected;
   final HierarchyViewMode viewMode;
   final TreeOrientation treeOrientation;
-  final String? selectedAgentId;
+  final Set<String> selectedAgentIds;
   final Offset center;
   final Offset pan;
   final double zoom;
@@ -955,7 +1047,8 @@ class _CanvasEdgesPainter extends CustomPainter {
 
       final p = pProj.screen;
       final c = cProj.screen;
-      final isHighlighted = selectedAgentId == a.id || selectedAgentId == pid;
+      final isHighlighted =
+          selectedAgentIds.contains(a.id) || selectedAgentIds.contains(pid);
 
       final paint = Paint()
         ..style = PaintingStyle.stroke
@@ -995,8 +1088,8 @@ class _CanvasEdgesPainter extends CustomPainter {
           RelationshipType.sharedResource => AnticColors.softEmerald,
         };
         final isSel =
-            selectedAgentId == r.sourceAgentId ||
-            selectedAgentId == r.targetAgentId;
+            selectedAgentIds.contains(r.sourceAgentId) ||
+            selectedAgentIds.contains(r.targetAgentId);
 
         final mid = Offset((s.dx + t.dx) / 2, (s.dy + t.dy) / 2);
         final perp = Offset(-(t.dy - s.dy), t.dx - s.dx);
@@ -1042,4 +1135,139 @@ class _CanvasEdgesPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CanvasEdgesPainter old) => true;
+}
+
+class _BulkSelectionBar extends StatelessWidget {
+  const _BulkSelectionBar({
+    required this.count,
+    required this.onAction,
+    required this.onClear,
+  });
+
+  final int count;
+  final ValueChanged<BulkAgentAction> onAction;
+  final VoidCallback onClear;
+
+  Widget _btn({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    Color? color,
+  }) {
+    final c = color ?? AnticColors.textPrimary;
+    return InkWell(
+      key: key,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14.5, color: c),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: c,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return Container(
+      key: const ValueKey('canvas-bulk-action-bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: AnticColors.obsidian.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(AnticRadii.pill),
+        border: Border.all(color: AnticColors.emeraldLine),
+        boxShadow: [
+          BoxShadow(
+            color: AnticColors.shadow.withValues(alpha: 0.45),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: AnticColors.emerald.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(AnticRadii.pill),
+            ),
+            child: Text(
+              '$count selected',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: AnticColors.emerald,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          _btn(
+            key: const ValueKey('bulk-duplicate'),
+            icon: Icons.copy_all_rounded,
+            label: 'Duplicate',
+            onTap: () => onAction(BulkAgentAction.duplicate),
+          ),
+          _btn(
+            key: const ValueKey('bulk-move'),
+            icon: Icons.drive_file_move_outlined,
+            label: 'Move',
+            onTap: () => onAction(BulkAgentAction.moveToParent),
+          ),
+          _btn(
+            key: const ValueKey('bulk-pause'),
+            icon: Icons.pause_circle_outline_rounded,
+            label: 'Pause',
+            onTap: () => onAction(BulkAgentAction.pause),
+          ),
+          _btn(
+            key: const ValueKey('bulk-resume'),
+            icon: Icons.play_circle_outline_rounded,
+            label: 'Resume',
+            onTap: () => onAction(BulkAgentAction.resume),
+          ),
+          _btn(
+            key: const ValueKey('bulk-delete'),
+            icon: Icons.delete_outline_rounded,
+            label: 'Delete',
+            color: AnticColors.danger,
+            onTap: () => onAction(BulkAgentAction.delete),
+          ),
+          const SizedBox(width: 2),
+          Tooltip(
+            message: 'Clear selection',
+            child: InkWell(
+              key: const ValueKey('bulk-clear'),
+              onTap: onClear,
+              borderRadius: BorderRadius.circular(999),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 15,
+                  color: AnticColors.textMuted,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

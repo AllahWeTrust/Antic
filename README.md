@@ -79,9 +79,74 @@ flutter run -d windows
 ```bash
 flutter analyze
 flutter test
-flutter build windows --release
-flutter build web --release
+bash scripts/build.sh --target web --profile production
 ```
+
+See [docs/BUILD_AND_RELEASE.md](docs/BUILD_AND_RELEASE.md) for the unified cross-platform build engine (`web`, `windows`, `macos`, `linux`, `android`, `ios`), release packager, and deployment adapters (Vercel, Netlify, Cloudflare Pages, GitHub Pages, Docker, and bare-metal Linux).
+
+---
+
+## Self-Hosting & Server Deployment
+
+ANTIC ships with a standalone, zero-dependency headless server ([bin/antic_server.dart](bin/antic_server.dart)) that serves the compiled **Flutter Web Panel** on `/` and exposes authenticated REST/proxy APIs (`/api/v1/*`) on port `8420`.
+
+### Option 1: Docker Compose (Recommended)
+```bash
+git clone https://github.com/AllahWeTrust/Antic.git
+cd Antic
+ANTIC_ACCESS_TOKEN=change-me-strong-token docker compose up -d --build
+```
+- Data (workspaces, models, media) persists in the `antic-data` volume (`/data`).
+- To run **Ollama** alongside ANTIC on the same server (with optional NVIDIA GPU), uncomment the `ollama` service in [docker-compose.yml](docker-compose.yml) and set `OLLAMA_HOST=http://ollama:11434`.
+
+### Option 2: Dokploy (One-Click VPS Deployment)
+1. In **Dokploy**, click **Create Service → Compose** (or **Application → Dockerfile**) and connect your ANTIC Git repository.
+2. Add a persistent volume mount to `/data`.
+3. In the **Environment** tab, set:
+   ```env
+   ANTIC_ACCESS_TOKEN=your-strong-secret-token
+   ANTIC_PORT=8420
+   # Optional:
+   OLLAMA_HOST=http://ollama:11434
+   COMFYUI_HOST=http://comfyui:8188
+   ```
+4. In the **Domains** tab, bind `antic.yourdomain.com` → container port `8420` with **HTTPS** enabled.
+5. Click **Deploy**. Dokploy automatically monitors `/api/v1/health`.
+
+### Option 3: Without Docker (Bare-Metal Linux + `systemd`)
+```bash
+git clone https://github.com/AllahWeTrust/Antic.git
+cd Antic
+chmod +x scripts/install-server.sh
+./scripts/install-server.sh
+```
+This compiles the native `antic-server` AOT binary + Flutter Web bundle, generates `/etc/antic-server.env`, and installs/starts `antic-server.service`.
+
+Put **Caddy** (automatic HTTPS) in front of port `8420`:
+```caddy
+antic.yourdomain.com {
+  reverse_proxy 127.0.0.1:8420
+}
+```
+
+### Accessing the Panel
+- **Web Browser:** Open `https://antic.yourdomain.com` (or `http://<server-ip>:8420`).
+- **ANTIC Desktop App:** Click **Add Workspace → Self-Hosted / Remote Server**, enter `https://antic.yourdomain.com`, and supply your `ANTIC_ACCESS_TOKEN`.
+
+### Server Environment Variables
+| Variable | Default | Description |
+|---|---|---|
+| `ANTIC_HOST` | `0.0.0.0` | Bind address |
+| `ANTIC_PORT` | `8420` | HTTP port |
+| `ANTIC_DATA_DIR` | `/data` | Persistent storage for workspaces, models, and media |
+| `ANTIC_WEB_DIR` | `/app/web` | Compiled Flutter Web static assets (`build/web`) |
+| `ANTIC_ADMIN_NAME` | *(optional)* | Pre-seed admin display name on first boot |
+| `ANTIC_ADMIN_EMAIL` | *(optional)* | Pre-seed admin email (with `ANTIC_ADMIN_PASSWORD`, skips first-run setup) |
+| `ANTIC_ADMIN_PASSWORD` | *(optional)* | Pre-seed admin password (min 8 chars, stored salted+hashed in `/data/auth.json`) |
+| `ANTIC_ACCESS_TOKEN` | *(optional)* | Static Bearer token for ANTIC Desktop / automation |
+| `ANTIC_ALLOW_UNAUTHENTICATED` | `false` | Set `true` only on a private LAN/VPN |
+| `OLLAMA_HOST` | *(empty)* | Upstream Ollama URL proxied at `/api/v1/proxy/ollama` |
+| `COMFYUI_HOST` | *(empty)* | Upstream ComfyUI URL proxied at `/api/v1/proxy/comfyui` |
 
 ---
 

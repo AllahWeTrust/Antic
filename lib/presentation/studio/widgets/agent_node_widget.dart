@@ -16,6 +16,7 @@ class AgentNodeWidget extends StatefulWidget {
     required this.agent,
     required this.viewMode,
     required this.selected,
+    this.modelLabel,
     required this.isThinking,
     required this.isConnectSource,
     required this.isConnectingMode,
@@ -32,6 +33,7 @@ class AgentNodeWidget extends StatefulWidget {
   final AgentEntity agent;
   final HierarchyViewMode viewMode;
   final bool selected;
+  final String? modelLabel;
   final bool isThinking;
   final bool isConnectSource;
   final bool isConnectingMode;
@@ -280,6 +282,24 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
             ),
           ),
         ],
+        if (widget.modelLabel != null && widget.modelLabel!.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Text(
+              widget.modelLabel!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: isRoot ? 8.5 : (isOrch ? 8.0 : 7.5),
+                fontWeight: FontWeight.w500,
+                color: AnticColors.softEmerald,
+                height: 1.1,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 3),
         Container(
           width: 6,
@@ -345,12 +365,18 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
-                      a.type.label,
+                      (widget.modelLabel != null &&
+                              widget.modelLabel!.isNotEmpty)
+                          ? widget.modelLabel!
+                          : a.type.label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 9.5,
-                        color: AnticColors.textSecondary,
+                        color: (widget.modelLabel != null &&
+                                widget.modelLabel!.isNotEmpty)
+                            ? AnticColors.softEmerald
+                            : AnticColors.textSecondary,
                       ),
                     ),
                   ),

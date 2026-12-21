@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +13,7 @@ import 'package:uuid/uuid.dart';
 import '../../../application/agent/agent_execution_layer.dart';
 import '../../../application/agent/studio_controller.dart';
 import '../../../application/app_prefs_provider.dart';
+import '../../../application/chat/chat_title_generator.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
 import '../../../application/speech/workspace_speech_controller.dart';
@@ -20,20 +23,23 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/agent_icons.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
-import '../../../core/widgets/antic_keyboard_scroll.dart';
+import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_repository.dart';
 import '../../../domain/agent/agent_types.dart';
 import '../../../domain/model/interaction_contract.dart';
 import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_specification.dart';
+import '../../../domain/playground/playground_tools.dart';
+import '../../../domain/workspace/deployment.dart';
 import '../../../infrastructure/platform/clipboard_image_service.dart';
+import '../../../infrastructure/playground/playground_tool_executor.dart';
 import 'agent_capability_sections.dart';
 import 'agent_config_sections.dart';
+import 'agent_triggers_section.dart';
 import 'icon_picker_dialog.dart';
 import 'live_voice_bar.dart';
 import 'model_info_panel.dart';
-import 'request_inspector_dialog.dart';
 import 'shared_chat_widgets.dart';
 
 /// Unified, IDE-inspector-grade Agent Panel combining:
@@ -1122,13 +1128,27 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   ConversationFilter _filter = ConversationFilter.mixed;
   bool _showHistory = true;
   bool _narrowHistoryOpen = false;
-  bool _showDelegateBar = false;
-  bool _isSending = false;
+  bool _showSettingsPopup = false;
   String? _activeConvId;
   List<AgentMessage> _messages = const [];
   final ScrollController _messagesScrollCtrl = ScrollController();
-  final List<({String id, String prompt})> _queuedMessages = [];
+  final Map<String, List<({String id, String prompt})>> _queuedByConv = {};
   bool _queueExpanded = true;
+  final Map<String, String> _streamingTextByConv = {};
+  final Map<String, String> _streamingReasoningByConv = {};
+  final Map<String, CancelToken> _cancelTokensByConv = {};
+
+  bool get _isSending =>
+      _activeConvId != null && _cancelTokensByConv.containsKey(_activeConvId);
+  String get _streamingText =>
+      _activeConvId != null ? (_streamingTextByConv[_activeConvId] ?? '') : '';
+  String get _streamingReasoning => _activeConvId != null
+      ? (_streamingReasoningByConv[_activeConvId] ?? '')
+      : '';
+  List<({String id, String prompt})> _queueFor(String convId) =>
+      _queuedByConv.putIfAbsent(convId, () => <({String id, String prompt})>[]);
+  List<({String id, String prompt})> get _queuedMessages =>
+      _activeConvId == null ? const [] : (_queuedByConv[_activeConvId!] ?? const []);
   final _draftCtrl = TextEditingController();
   late final FocusNode _draftFocusNode = FocusNode(
     onKeyEvent: (node, event) {
@@ -1136,11 +1156,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         if ((event.logicalKey == LogicalKeyboardKey.enter ||
                 event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
             !HardwareKeyboard.instance.isShiftPressed) {
-          if (_showDelegateBar) {
-            _sendDelegation();
-          } else {
-            _sendMessage();
-          }
+          _sendMessage();
           return KeyEventResult.handled;
         }
         if (event.logicalKey == LogicalKeyboardKey.keyV &&
@@ -1154,22 +1170,12 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     },
   );
   final _searchCtrl = TextEditingController();
-  int _retentionLimit = 0; // 0 = Unlimited, 50, 200
-  String? _delegateTargetId;
-  String? _delegateResumeConvId;
-  List<AgentConversation> _targetConversations = const [];
 
   AgentRepository get _repo => ref.read(agentRepositoryProvider);
 
   List<AgentEntity> get _children => widget.allAgents
       .where((a) => a.parentId == widget.agent.id)
       .toList(growable: false);
-
-  @override
-  void initState() {
-    super.initState();
-    _loadRetention();
-  }
 
   @override
   void didUpdateWidget(covariant _AgentPanelChatTab oldWidget) {
@@ -1179,44 +1185,30 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       setState(() {
         _activeConvId = null;
         _messages = const [];
-        _queuedMessages.clear();
-        _isSending = false;
+        _queuedByConv.clear();
+        _showSettingsPopup = false;
+        _streamingTextByConv.clear();
+        _streamingReasoningByConv.clear();
+        for (final token in _cancelTokensByConv.values) {
+          token.cancel('Switched agent');
+        }
+        _cancelTokensByConv.clear();
         _draftCtrl.clear();
-        _delegateTargetId = null;
-        _delegateResumeConvId = null;
-        _targetConversations = const [];
-        _showDelegateBar = false;
       });
-      _loadRetention();
     }
   }
 
   @override
   void dispose() {
+    for (final token in _cancelTokensByConv.values) {
+      token.cancel('Panel disposed');
+    }
+    _cancelTokensByConv.clear();
     _messagesScrollCtrl.dispose();
     _draftFocusNode.dispose();
     _draftCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadRetention() async {
-    final raw = await _repo.readStudioPref(
-      widget.workspaceId,
-      'chat_retention_${widget.agent.id}',
-    );
-    if (mounted) {
-      setState(() => _retentionLimit = int.tryParse(raw ?? '') ?? 0);
-    }
-  }
-
-  Future<void> _setRetention(int limit) async {
-    setState(() => _retentionLimit = limit);
-    await _repo.writeStudioPref(
-      widget.workspaceId,
-      'chat_retention_${widget.agent.id}',
-      '$limit',
-    );
   }
 
   Future<void> _selectConversation(String id) async {
@@ -1233,12 +1225,6 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         );
       }
     });
-  }
-
-  static String _deriveAgentChatTitle(String text) {
-    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (clean.isEmpty) return 'New Chat';
-    return clean.length > 36 ? '${clean.substring(0, 36)}…' : clean;
   }
 
   Future<void> _renameAgentConversationDialog(AgentConversation conv) async {
@@ -1324,59 +1310,71 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       ),
     );
     ctrl.dispose();
-    if (result != null && result.trim().isNotEmpty && mounted) {
+    if (result != null &&
+        result.trim().isNotEmpty &&
+        mounted &&
+        _activeConvId != null) {
       setState(() {
-        final idx = _queuedMessages.indexWhere((q) => q.id == item.id);
+        final qList = _queueFor(_activeConvId!);
+        final idx = qList.indexWhere((q) => q.id == item.id);
         if (idx >= 0) {
-          _queuedMessages[idx] = (id: item.id, prompt: result.trim());
+          qList[idx] = (id: item.id, prompt: result.trim());
         }
       });
     }
   }
 
-  Future<void> _sendMessage({String? overridePrompt}) async {
+  Future<void> _renameConversationById(String convId, String newTitle) async {
+    final clean = newTitle.trim();
+    if (clean.isEmpty) return;
+    final res = await _repo.loadResources(widget.agent.id);
+    final existing = res.conversations.where((c) => c.id == convId).firstOrNull;
+    if (existing == null) return;
+    await _repo.saveConversation(
+      AgentConversation(
+        id: existing.id,
+        agentId: existing.agentId,
+        title: clean,
+        channel: existing.channel,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    ref.invalidate(agentResourcesProvider(widget.agent.id));
+  }
+
+  void _stopStreaming() {
+    final activeId = _activeConvId;
+    if (activeId == null) return;
+    _cancelTokensByConv[activeId]?.cancel('Stopped by user');
+  }
+
+  Future<void> _sendMessage({
+    String? overridePrompt,
+    String? targetConvId,
+  }) async {
     final text = (overridePrompt ?? _draftCtrl.text).trim();
     if (text.isEmpty) return;
-    if (_isSending) {
-      // Queue follow-up while agent is busy (Antigravity-style steering queue).
-      if (overridePrompt == null) _draftCtrl.clear();
+    if (overridePrompt == null) _draftCtrl.clear();
+    var convId = targetConvId ?? _activeConvId;
+    if (convId != null && _cancelTokensByConv.containsKey(convId)) {
+      // Queue follow-up ONLY for this specific busy conversation.
       setState(() {
-        _queuedMessages.add((id: _uuid.v4(), prompt: text));
+        _queueFor(convId!).add((id: _uuid.v4(), prompt: text));
       });
       return;
     }
-    var convId = _activeConvId;
     if (convId == null) {
       convId = _uuid.v4();
       await _repo.saveConversation(
         AgentConversation(
           id: convId,
           agentId: widget.agent.id,
-          title: _deriveAgentChatTitle(text),
+          title: 'New Chat',
           channel: ConversationChannel.human,
           updatedAt: DateTime.now(),
         ),
       );
       _activeConvId = convId;
-    } else if (_messages.isEmpty) {
-      // Auto-title the conversation from its very first message.
-      final res = await _repo.loadResources(widget.agent.id);
-      final existing = res.conversations
-          .where((c) => c.id == convId)
-          .firstOrNull;
-      if (existing != null &&
-          (existing.title.trim().toLowerCase() == 'new chat' ||
-              existing.title.startsWith('Chat '))) {
-        await _repo.saveConversation(
-          AgentConversation(
-            id: existing.id,
-            agentId: existing.agentId,
-            title: _deriveAgentChatTitle(text),
-            channel: existing.channel,
-            updatedAt: DateTime.now(),
-          ),
-        );
-      }
     }
     await _repo.addMessage(
       AgentMessage(
@@ -1387,12 +1385,19 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         createdAt: DateTime.now(),
       ),
     );
-    _draftCtrl.clear();
     ref.invalidate(agentResourcesProvider(widget.agent.id));
-    await _selectConversation(convId);
+    if (_activeConvId == convId) {
+      await _selectConversation(convId);
+    }
 
     if (!mounted) return;
-    setState(() => _isSending = true);
+    final cancelToken = CancelToken();
+    _cancelTokensByConv[convId] = cancelToken;
+    setState(() {
+      _showSettingsPopup = false;
+      _streamingTextByConv[convId!] = '';
+      _streamingReasoningByConv[convId] = '';
+    });
     widget.onExecutionStatusChanged(AgentStatus.active);
     var failed = false;
     final startedAt = DateTime.now();
@@ -1446,13 +1451,18 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       );
       final reasoningEffort = reasoningOpts.contains(res.brain.reasoningMode)
           ? res.brain.reasoningMode
-          : '';
+          : (reasoningOpts.contains('Medium')
+              ? 'Medium'
+              : (reasoningOpts.contains('Standard')
+                  ? 'Standard'
+                  : (reasoningOpts.isNotEmpty ? reasoningOpts.first : '')));
       final reasoningCfg = AnticReasoningConfig(
         enabled: reasoningEffort.isNotEmpty && reasoningEffort != 'Off',
         effort: reasoningEffort,
       );
 
-      final interactionMessages = _messages
+      final convMessages = await _repo.listMessages(convId);
+      final interactionMessages = convMessages
           .where((m) => m.role != 'error')
           .map(
             (m) => m.role == 'assistant'
@@ -1481,6 +1491,70 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               .where((p) => p.id == fallbackModel!.providerConnectionId)
               .firstOrNull;
 
+      String wsRoot = !kIsWeb ? Directory.current.path : '';
+      String wsName = '';
+      try {
+        final ws = await ref
+            .read(workspaceRepositoryProvider)
+            .findById(widget.workspaceId);
+        if (ws != null) {
+          wsName = ws.name.trim();
+          if (ws.deployment == DeploymentType.local &&
+              ws.location.trim().isNotEmpty) {
+            wsRoot = ws.location.trim();
+          }
+        }
+      } catch (_) {}
+      final activeUserName = ref.read(appPrefsProvider).displayName;
+
+      final computerExecutor = !kIsWeb
+          ? PlaygroundToolExecutor(
+              workspaceId: widget.workspaceId,
+              workspaceRootPath: wsRoot,
+              retrievalService: ref.read(conversationRetrievalServiceProvider),
+              onSetConversationTitle: (newTitle) =>
+                  _renameConversationById(convId!, newTitle),
+            )
+          : null;
+
+      Future<bool> promptApproval(ToolApprovalRequest req) async {
+        if (!mounted) return false;
+        final approved = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: AnticColors.obsidian,
+            title: Text(
+              req.summary,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: AnticColors.textPrimary,
+              ),
+            ),
+            content: Text(
+              '${widget.agent.name} wants to run "${req.toolName}":\n\n${req.detail}',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AnticColors.textSecondary,
+                height: 1.45,
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Deny'),
+              ),
+              AnticButton(
+                label: 'Approve',
+                onPressed: () => Navigator.of(ctx).pop(true),
+              ),
+            ],
+          ),
+        );
+        return approved ?? false;
+      }
+
       final execLayer = AgentExecutionLayer(
         gateway: ref.read(modelProviderGatewayProvider),
         toolExecutor: BuiltinAgentToolExecutor(_repo),
@@ -1495,6 +1569,31 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         resources: res,
         initialMessages: interactionMessages,
         reasoning: reasoningCfg,
+        stream: true,
+        cancelToken: cancelToken,
+        onStreamEvent: (ev) {
+          if (!mounted || cancelToken.isCancelled || ev.text.isEmpty) return;
+          if (ev.type == AnticStreamEventType.reasoningDelta) {
+            setState(() {
+              _streamingReasoningByConv[convId!] =
+                  (_streamingReasoningByConv[convId] ?? '') + ev.text;
+            });
+          } else if (ev.type == AnticStreamEventType.textDelta) {
+            setState(() {
+              _streamingTextByConv[convId!] =
+                  (_streamingTextByConv[convId] ?? '') + ev.text;
+            });
+          }
+        },
+        computerExecutor: computerExecutor,
+        onComputerApprovalRequired: promptApproval,
+        workspaceRootPath: wsRoot,
+        userName: activeUserName,
+        workspaceName: wsName,
+        childAgents: _children,
+        workspaceAgents: widget.allAgents,
+        onDelegateToChild: ({required toAgentId, required prompt}) =>
+            widget.onDelegateToChild(toAgentId: toAgentId, prompt: prompt),
       );
       events.addAll(turn.timelineEvents);
 
@@ -1521,27 +1620,69 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         ),
       );
       ref.invalidate(agentResourcesProvider(widget.agent.id));
-      await _selectConversation(convId);
-    } catch (e) {
-      failed = true;
-      if (execStatus == ExecutionStatus.completed) {
-        execStatus = ExecutionStatus.failed;
+      if (_activeConvId == convId) {
+        await _selectConversation(convId);
       }
-      final errText = e.toString().replaceFirst('Exception: ', '');
-      execError = errText;
-      events.add('Error: $errText');
-      await _repo.addMessage(
-        AgentMessage(
-          id: _uuid.v4(),
-          conversationId: convId,
-          role: 'error',
-          content: errText,
-          createdAt: DateTime.now(),
-        ),
-      );
-      ref.invalidate(agentResourcesProvider(widget.agent.id));
-      await _selectConversation(convId);
+
+      // Generate concise 2–5 word AI title once after the first reply,
+      // identically to Model Playground (shared ChatTitleGenerator).
+      final freshRes = await _repo.loadResources(widget.agent.id);
+      final currentConv = freshRes.conversations
+          .where((c) => c.id == convId)
+          .firstOrNull;
+      if (currentConv != null &&
+          ChatTitleGenerator.isDefaultTitle(currentConv.title) &&
+          text.length >= 3 &&
+          reply.isNotEmpty) {
+        final targetConvId = convId;
+        final recentSnapshot = [
+          for (final m in _messages) (role: m.role, content: m.content),
+        ];
+        unawaited(() async {
+          final generated = await ChatTitleGenerator.generate(
+            gateway: ref.read(modelProviderGatewayProvider),
+            provider: provider,
+            model: matchedModel,
+            recentMessages: recentSnapshot,
+          );
+          if (generated != null && mounted) {
+            await _renameConversationById(targetConvId, generated);
+          }
+        }());
+      }
+    } catch (e) {
+      if (cancelToken.isCancelled) {
+        events.add('Cancelled by user');
+      } else {
+        failed = true;
+        if (execStatus == ExecutionStatus.completed) {
+          execStatus = ExecutionStatus.failed;
+        }
+        final errText = e.toString().replaceFirst('Exception: ', '');
+        execError = errText;
+        events.add('Error: $errText');
+        await _repo.addMessage(
+          AgentMessage(
+            id: _uuid.v4(),
+            conversationId: convId,
+            role: 'error',
+            content: errText,
+            createdAt: DateTime.now(),
+          ),
+        );
+        ref.invalidate(agentResourcesProvider(widget.agent.id));
+        await _selectConversation(convId);
+      }
     } finally {
+      if (_cancelTokensByConv[convId] == cancelToken) {
+        _cancelTokensByConv.remove(convId);
+      }
+      if (mounted) {
+        setState(() {
+          _streamingTextByConv.remove(convId);
+          _streamingReasoningByConv.remove(convId);
+        });
+      }
       final finishedAt = DateTime.now();
       await _repo.saveExecutionLog(
         AgentExecutionLog(
@@ -1560,16 +1701,23 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         ),
       );
       ref.invalidate(agentResourcesProvider(widget.agent.id));
-      widget.onExecutionStatusChanged(
-        failed ? AgentStatus.error : AgentStatus.idle,
-      );
+      if (_cancelTokensByConv.isEmpty) {
+        widget.onExecutionStatusChanged(
+          failed ? AgentStatus.error : AgentStatus.idle,
+        );
+      }
       if (mounted) {
-        setState(() => _isSending = false);
-        if (_queuedMessages.isNotEmpty) {
-          final next = _queuedMessages.removeAt(0);
+        final qList = _queuedByConv[convId];
+        if (qList != null && qList.isNotEmpty) {
+          final next = qList.removeAt(0);
           setState(() {});
           unawaited(
-            Future.microtask(() => _sendMessage(overridePrompt: next.prompt)),
+            Future.microtask(
+              () => _sendMessage(
+                overridePrompt: next.prompt,
+                targetConvId: convId,
+              ),
+            ),
           );
         }
       }
@@ -1624,32 +1772,6 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     final tags = files.map((f) => '[Attached: ${f.name}]').join(' ');
     final prefix = _draftCtrl.text.trim();
     _draftCtrl.text = prefix.isEmpty ? '$tags ' : '$prefix $tags';
-  }
-
-  Future<void> _loadTargetConversations(String targetId) async {
-    final res = await _repo.loadResources(targetId);
-    if (!mounted) return;
-    final agentConvs = res.conversations
-        .where((c) => c.channel == ConversationChannel.agent)
-        .toList(growable: false);
-    setState(() {
-      _delegateTargetId = targetId;
-      _targetConversations = agentConvs;
-      _delegateResumeConvId = null;
-    });
-  }
-
-  Future<void> _sendDelegation() async {
-    final targetId = _delegateTargetId;
-    final text = _draftCtrl.text.trim();
-    if (targetId == null || text.isEmpty) return;
-    await widget.onDelegateToChild(
-      toAgentId: targetId,
-      prompt: text,
-      resumeConversationId: _delegateResumeConvId,
-    );
-    _draftCtrl.clear();
-    if (mounted) setState(() => _showDelegateBar = false);
   }
 
   List<AgentConversation> _filterConversations(List<AgentConversation> all) {
@@ -1737,8 +1859,6 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                     ],
                   ),
                 ),
-                if (_children.isNotEmpty && _showDelegateBar)
-                  _buildDelegateBar(),
                 _buildComposer(res),
               ],
             );
@@ -1827,50 +1947,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                 connection: boundConn,
               ),
             ),
-            const SizedBox(width: 2),
+            const SizedBox(width: 4),
           ],
-          _HeaderIconBtn(
-            key: const ValueKey('chat-request-inspector'),
-            tooltip: 'Inspect Provider Requests',
-            icon: Icons.http_rounded,
-            onTap: () => showRequestInspectorDialog(
-              context,
-              records: ref.read(modelProviderGatewayProvider).recentInspections,
-            ),
-          ),
-          const SizedBox(width: 2),
-          PopupMenuButton<int>(
-            tooltip: 'Conversation retention',
-            color: AnticColors.obsidian,
-            onSelected: _setRetention,
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 0, child: Text('Keep Unlimited')),
-              PopupMenuItem(value: 50, child: Text('Keep Last 50')),
-              PopupMenuItem(value: 200, child: Text('Keep Last 200')),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.history_toggle_off_rounded,
-                    size: 13,
-                    color: AnticColors.textSecondary,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    _retentionLimit == 0 ? 'All' : 'Last $_retentionLimit',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: AnticColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 4),
           InkWell(
             key: const ValueKey('panel-new-chat'),
             onTap: _newConversation,
@@ -1978,6 +2056,17 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                               : Colors.transparent,
                           child: Row(
                             children: [
+                              if (_cancelTokensByConv.containsKey(c.id)) ...[
+                                SizedBox(
+                                  width: 11,
+                                  height: 11,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: AnticColors.emerald,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2067,343 +2156,50 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
 
   Widget _buildMessagesPane(String profileName) {
     final showThinking = _isSending || widget.isThinking;
-    if (_messages.isEmpty && !showThinking) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(Gap.lg),
-          child: Text(
-            'Start a conversation with ${widget.agent.name} or delegate a task below.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12.5, color: AnticColors.textMuted),
-          ),
-        ),
-      );
-    }
-
-    return LayoutBuilder(
-      builder: (context, paneBox) {
-        final contentMaxW = paneBox.maxWidth >= 900
-            ? (paneBox.maxWidth * 0.80).clamp(680.0, 960.0)
-            : paneBox.maxWidth;
-        final maxHumanWidth = (contentMaxW - Gap.md * 2) * 0.77;
-        final sidePad = paneBox.maxWidth >= 900
-            ? ((paneBox.maxWidth - contentMaxW) / 2).clamp(Gap.md, 400.0)
-            : Gap.md;
-        return AnticKeyboardScrollScope(
-          controller: _messagesScrollCtrl,
-          builder: (context, scrollCtrl) => SelectionArea(
-            child: ListView.builder(
-              controller: scrollCtrl,
-              padding: EdgeInsets.symmetric(horizontal: sidePad, vertical: Gap.md),
-              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
-              itemCount: _messages.length + (showThinking ? 1 : 0),
-          itemBuilder: (context, i) {
-            if (i == _messages.length) {
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    color: AnticColors.emerald.withValues(alpha: 0.08),
-                    border: Border.all(
-                      color: AnticColors.emerald.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
-                          color: AnticColors.emerald,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${widget.agent.name} is processing…',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: AnticColors.emerald,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            final m = _messages[i];
-            final isUser = m.role == 'user';
-            final isDelegator = m.role == 'delegator';
-            final isError = m.role == 'error';
-
-            if (isUser) {
-              // Human message: right-aligned, capped at 77% width, no name header.
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: maxHumanWidth),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
-                        color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
-                        border: Border.all(color: AnticColors.emeraldLine),
-                      ),
-                      child: Text(
-                        m.content,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AnticColors.textPrimary,
-                          height: 1.4,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            // AI response: borderless full-width; Error/Delegator keep subtle tinted box.
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Container(
-                width: double.infinity,
-                padding: isError || isDelegator
-                    ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
-                    : const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                decoration: isError || isDelegator
-                    ? BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        color: isError
-                            ? AnticColors.danger.withValues(alpha: 0.10)
-                            : AnticColors.heritageGold.withValues(alpha: 0.10),
-                        border: Border.all(
-                          color: isError
-                              ? AnticColors.danger.withValues(alpha: 0.50)
-                              : AnticColors.heritageGold.withValues(alpha: 0.45),
-                        ),
-                      )
-                    : null,
-                child: isError
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Icon(
-                              Icons.error_outline_rounded,
-                              size: 15,
-                              color: AnticColors.danger,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              m.content,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AnticColors.danger,
-                                height: 1.45,
-                              ),
-                            ),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          AnticAssistantReplyBody(content: m.content),
-                          const SizedBox(height: 4),
-                          Builder(
-                            builder: (context) {
-                              final sp = ref.watch(
-                                workspaceSpeechControllerProvider(
-                                  widget.workspaceId,
-                                ),
-                              );
-                              final spCtrl = ref.read(
-                                workspaceSpeechControllerProvider(
-                                  widget.workspaceId,
-                                ).notifier,
-                              );
-                              final isThis =
-                                  sp.activeSpeakingMessageId == m.id;
-                              final agentRes = ref
-                                  .watch(agentResourcesProvider(widget.agent.id))
-                                  .asData
-                                  ?.value;
-                              final modelLabel =
-                                  (agentRes?.brain.modelName ?? '').trim();
-                              return Row(
-                                  children: [
-                                    if (modelLabel.isNotEmpty) ...[
-                                      Icon(
-                                        Icons.auto_awesome_rounded,
-                                        size: 11.5,
-                                        color: AnticColors.emerald,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        modelLabel,
-                                        style: TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: AnticColors.emerald,
-                                        ),
-                                      ),
-                                    ],
-                                    const Spacer(),
-                                    Tooltip(
-                                      message: 'Copy message',
-                                      child: InkWell(
-                                        onTap: () => Clipboard.setData(
-                                          ClipboardData(text: m.content),
-                                        ),
-                                        borderRadius: BorderRadius.circular(5),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(3),
-                                          child: Icon(
-                                            Icons.copy_rounded,
-                                            size: 13.5,
-                                            color: AnticColors.textMuted,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    if (isThis && sp.isSpeaking)
-                                    InkWell(
-                                      onTap: spCtrl.stopSpeaking,
-                                      borderRadius: BorderRadius.circular(5),
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(3),
-                                        child: Icon(
-                                          Icons.stop_rounded,
-                                          size: 14,
-                                          color: AnticColors.danger,
-                                        ),
-                                      ),
-                                    )
-                                  else
-                                    Tooltip(
-                                      message:
-                                          'Read aloud (${sp.defaultTtsConnection?.name ?? 'TTS'})',
-                                      child: InkWell(
-                                        onTap: () => spCtrl.speakMessage(
-                                          messageId: m.id,
-                                          text: m.content,
-                                          agentId: widget.agent.id,
-                                        ),
-                                        borderRadius: BorderRadius.circular(5),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(3),
-                                          child: Icon(
-                                            Icons.volume_up_outlined,
-                                            size: 14,
-                                            color: AnticColors.textMuted,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                );
-                            },
-                          ),
-                        ],
-                      ),
-              ),
-            );
-          },
-        ),
-        ),
-        );
-      },
+    final sp = ref.watch(
+      workspaceSpeechControllerProvider(widget.workspaceId),
     );
-  }
+    final spCtrl = ref.read(
+      workspaceSpeechControllerProvider(widget.workspaceId).notifier,
+    );
+    final agentRes = ref
+        .watch(agentResourcesProvider(widget.agent.id))
+        .asData
+        ?.value;
+    final modelLabel = (agentRes?.brain.modelName ?? '').trim();
 
-  Widget _buildDelegateBar() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: AnticColors.surfaceInput,
-        border: Border(top: BorderSide(color: AnticColors.hairline)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.alt_route_rounded,
-                size: 14,
-                color: AnticColors.heritageGold,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: DropdownButton<String>(
-                  isExpanded: true,
-                  isDense: true,
-                  underline: const SizedBox.shrink(),
-                  dropdownColor: AnticColors.obsidian,
-                  hint: const Text(
-                    'Select child agent to delegate…',
-                    style: TextStyle(fontSize: 11.5),
-                  ),
-                  value: _delegateTargetId,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: AnticColors.textPrimary,
-                  ),
-                  items: [
-                    for (final c in _children)
-                      DropdownMenuItem(value: c.id, child: Text(c.name)),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) _loadTargetConversations(v);
-                  },
-                ),
-              ),
-            ],
-          ),
-          if (_delegateTargetId != null) ...[
-            const SizedBox(height: 4),
-            DropdownButton<String?>(
-              isExpanded: true,
-              isDense: true,
-              underline: const SizedBox.shrink(),
-              dropdownColor: AnticColors.obsidian,
-              value: _delegateResumeConvId,
-              style: TextStyle(
-                fontSize: 11,
-                color: AnticColors.textSecondary,
-              ),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('Start new agent thread'),
-                ),
-                for (final c in _targetConversations)
-                  DropdownMenuItem<String?>(
-                    value: c.id,
-                    child: Text('Resume: ${c.title}'),
-                  ),
-              ],
-              onChanged: (v) => setState(() => _delegateResumeConvId = v),
-            ),
-          ],
-        ],
+    final items = <AnticChatMessageItem>[
+      for (final m in _messages)
+        AnticChatMessageItem(
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          modelLabel: modelLabel,
+          isSpeaking: sp.activeSpeakingMessageId == m.id && sp.isSpeaking,
+          ttsTooltip:
+              'Read aloud (${sp.defaultTtsConnection?.name ?? 'TTS'})',
+          onSpeak: sp.isVoiceEnabled
+              ? () => spCtrl.speakMessage(
+                    messageId: m.id,
+                    text: m.content,
+                    agentId: widget.agent.id,
+                  )
+              : null,
+          onStopSpeaking: spCtrl.stopSpeaking,
+        ),
+    ];
+
+    return AnticChatConversationView(
+      scrollController: _messagesScrollCtrl,
+      messages: items,
+      emptyText:
+          'Start a conversation with ${widget.agent.name} or delegate a task below.',
+      isStreaming: showThinking,
+      streamingModelLabel: modelLabel,
+      streamingText: _streamingText,
+      streamingThinking: _streamingReasoning,
+      onAction: (ev) => _sendMessage(
+        overridePrompt: ev.toFollowUpMessage(),
       ),
     );
   }
@@ -2474,17 +2270,112 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     final reasoningOpts = _reasoningOptionsForModel(res.brain.modelName);
     final activeReasoning = reasoningOpts.contains(res.brain.reasoningMode)
         ? res.brain.reasoningMode
-        : (reasoningOpts.isNotEmpty ? reasoningOpts.first : null);
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: AnticColors.surfaceRaised,
-        border: Border(top: BorderSide(color: AnticColors.hairline)),
-      ),
+        : (reasoningOpts.contains('Medium')
+            ? 'Medium'
+            : (reasoningOpts.contains('Standard')
+                ? 'Standard'
+                : (reasoningOpts.isNotEmpty ? reasoningOpts.first : null)));
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (_showSettingsPopup && reasoningOpts.isNotEmpty) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AnticColors.surfaceRaised,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AnticColors.emeraldLine),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Thinking Effort',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.textPrimary,
+                        ),
+                      ),
+                      const Spacer(),
+                      InkWell(
+                        onTap: () => setState(() => _showSettingsPopup = false),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 15,
+                            color: AnticColors.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final opt in reasoningOpts)
+                        InkWell(
+                          key: ValueKey('agent-reasoning-$opt'),
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () async {
+                            await _repo.saveBrain(
+                              res.brain.copyWith(reasoningMode: opt),
+                            );
+                            ref.invalidate(
+                              agentResourcesProvider(widget.agent.id),
+                            );
+                            if (mounted) {
+                              setState(() => _showSettingsPopup = false);
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              color: opt == activeReasoning
+                                  ? AnticColors.emerald.withValues(alpha: 0.16)
+                                  : AnticColors.surfaceInput,
+                              border: Border.all(
+                                color: opt == activeReasoning
+                                    ? AnticColors.emerald
+                                    : AnticColors.hairline,
+                              ),
+                            ),
+                            child: Text(
+                              opt,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: opt == activeReasoning
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: opt == activeReasoning
+                                    ? AnticColors.emerald
+                                    : AnticColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_queuedMessages.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
@@ -2498,17 +2389,21 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                 onToggleExpanded: () =>
                     setState(() => _queueExpanded = !_queueExpanded),
                 onReorder: (oldIdx, newIdx) {
+                  if (_activeConvId == null) return;
                   setState(() {
-                    final item = _queuedMessages.removeAt(oldIdx);
-                    _queuedMessages.insert(newIdx, item);
+                    final qList = _queueFor(_activeConvId!);
+                    final item = qList.removeAt(oldIdx);
+                    qList.insert(newIdx, item);
                   });
                 },
                 onSteer: (msgId) {
+                  if (_activeConvId == null) return;
                   setState(() {
-                    final idx = _queuedMessages.indexWhere((q) => q.id == msgId);
+                    final qList = _queueFor(_activeConvId!);
+                    final idx = qList.indexWhere((q) => q.id == msgId);
                     if (idx > 0) {
-                      final moved = _queuedMessages.removeAt(idx);
-                      _queuedMessages.insert(0, moved);
+                      final moved = qList.removeAt(idx);
+                      qList.insert(0, moved);
                     }
                   });
                 },
@@ -2518,208 +2413,100 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                       .firstOrNull;
                   if (match != null) _editQueuedAgentMessage(match);
                 },
-                onDelete: (msgId) => setState(
-                  () => _queuedMessages.removeWhere((q) => q.id == msgId),
-                ),
+                onDelete: (msgId) {
+                  if (_activeConvId == null) return;
+                  setState(
+                    () => _queueFor(_activeConvId!)
+                        .removeWhere((q) => q.id == msgId),
+                  );
+                },
               ),
             ),
           ],
-          Row(
-            children: [
-          Tooltip(
-            message: 'Attach file reference',
-            child: InkWell(
-              onTap: _attachReference,
-              borderRadius: BorderRadius.circular(7),
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: Icon(
-                  Icons.attach_file_rounded,
-                  size: 16,
-                  color: AnticColors.textSecondary,
-                ),
-              ),
-            ),
-          ),
-          Builder(
-            builder: (context) {
-              final sp = ref.watch(
-                workspaceSpeechControllerProvider(widget.workspaceId),
-              );
-              final spCtrl = ref.read(
-                workspaceSpeechControllerProvider(widget.workspaceId).notifier,
-              );
-              return Tooltip(
-                message: sp.isRecording
-                    ? 'Stop recording & transcribe'
-                    : 'Voice input (Push-to-talk STT)',
-                child: InkWell(
-                  key: const ValueKey('agent-chat-mic'),
-                  onTap: sp.isTranscribing
-                      ? null
-                      : () async {
-                          if (sp.isRecording) {
-                            final text = await spCtrl.stopAndTranscribe();
-                            if (text != null && text.isNotEmpty && mounted) {
-                              final cur = _draftCtrl.text.trim();
-                              _draftCtrl.text =
-                                  cur.isEmpty ? text : '$cur $text';
-                            }
-                          } else {
-                            await spCtrl.startRecording();
-                          }
-                        },
-                  borderRadius: BorderRadius.circular(7),
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: sp.isTranscribing
-                        ? SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.8,
-                              color: AnticColors.emerald,
+          AnticChatComposer(
+            inputKey: const ValueKey('panel-chat-input'),
+            micKey: const ValueKey('agent-chat-mic'),
+            stopKey: const ValueKey('panel-chat-stop'),
+            sendKey: const ValueKey('panel-chat-send'),
+            queueKey: const ValueKey('panel-chat-queue'),
+            controller: _draftCtrl,
+            focusNode: _draftFocusNode,
+            hintText: 'Ask ${widget.agent.name} anything…',
+            isSending: _isSending,
+            isTranscribing: sp.isTranscribing,
+            isRecording: sp.isRecording,
+            attachTooltip: 'Attach file reference',
+            onAttach: _attachReference,
+            onMicPressed: sp.isTranscribing
+                ? null
+                : () async {
+                    if (sp.isRecording) {
+                      final text = await spCtrl.stopAndTranscribe();
+                      if (text != null && text.isNotEmpty && mounted) {
+                        final cur = _draftCtrl.text.trim();
+                        _draftCtrl.text = cur.isEmpty ? text : '$cur $text';
+                      }
+                    } else {
+                      await spCtrl.startRecording();
+                    }
+                  },
+            onStopPressed: _stopStreaming,
+            onSend: _sendMessage,
+            leadingTrigger: reasoningOpts.isEmpty
+                ? null
+                : Tooltip(
+                    message: 'Thinking effort',
+                    child: InkWell(
+                      key: const ValueKey('chat-reasoning-picker'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: _isSending
+                          ? null
+                          : () => setState(
+                                () => _showSettingsPopup = !_showSettingsPopup,
+                              ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.psychology_outlined,
+                              size: 14,
+                              color: activeReasoning != null &&
+                                      activeReasoning != 'Off'
+                                  ? AnticColors.emerald
+                                  : AnticColors.textMuted,
                             ),
-                          )
-                        : Icon(
-                            sp.isRecording
-                                ? Icons.stop_circle_rounded
-                                : Icons.mic_none_rounded,
-                            size: 16,
-                            color: sp.isRecording
-                                ? AnticColors.danger
-                                : AnticColors.textSecondary,
-                          ),
-                  ),
-                ),
-              );
-            },
-          ),
-          if (reasoningOpts.isNotEmpty && activeReasoning != null) ...[
-            const SizedBox(width: 2),
-            PopupMenuButton<String>(
-              key: const ValueKey('chat-reasoning-picker'),
-              tooltip: 'Reasoning effort (${res.brain.modelName})',
-              color: AnticColors.obsidian,
-              onSelected: (v) async {
-                await _repo.saveBrain(res.brain.copyWith(reasoningMode: v));
-                ref.invalidate(agentResourcesProvider(widget.agent.id));
-              },
-              itemBuilder: (_) => [
-                for (final opt in reasoningOpts)
-                  PopupMenuItem(
-                    value: opt,
-                    child: Text('Reasoning: $opt'),
-                  ),
-              ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(7),
-                  color: AnticColors.emerald.withValues(alpha: 0.10),
-                  border: Border.all(color: AnticColors.emeraldLine),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.psychology_outlined,
-                      size: 13.5,
-                      color: AnticColors.emerald,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      activeReasoning,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: AnticColors.emerald,
+                            const SizedBox(width: 5),
+                            Text(
+                              'Thinking: ${activeReasoning ?? 'Off'}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: activeReasoning != null &&
+                                        activeReasoning != 'Off'
+                                    ? AnticColors.textPrimary
+                                    : AnticColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Icon(
+                              _showSettingsPopup
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              size: 15,
+                              color: AnticColors.textMuted,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-          if (_children.isNotEmpty) ...[
-            const SizedBox(width: 2),
-            Tooltip(
-              message: 'Delegate prompt to child agent',
-              child: InkWell(
-                onTap: () =>
-                    setState(() => _showDelegateBar = !_showDelegateBar),
-                borderRadius: BorderRadius.circular(7),
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(7),
-                    color: _showDelegateBar
-                        ? AnticColors.heritageGold.withValues(alpha: 0.16)
-                        : Colors.transparent,
-                    border: Border.all(
-                      color: _showDelegateBar
-                          ? AnticColors.heritageGold
-                          : AnticColors.hairline,
-                    ),
                   ),
-                  child: Icon(
-                    Icons.alt_route_rounded,
-                    size: 15,
-                    color: _showDelegateBar
-                        ? AnticColors.heritageGold
-                        : AnticColors.textSecondary,
-                  ),
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(width: 6),
-          Expanded(
-            child: TextField(
-              key: const ValueKey('panel-chat-input'),
-              controller: _draftCtrl,
-              focusNode: _draftFocusNode,
-              minLines: 1,
-              maxLines: 4,
-              style: const TextStyle(fontSize: 12.5),
-              onSubmitted: (_) =>
-                  _showDelegateBar ? _sendDelegation() : _sendMessage(),
-              decoration: InputDecoration(
-                hintText: _showDelegateBar
-                    ? 'Enter task to delegate…'
-                    : 'Message ${widget.agent.name}…',
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 9,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          InkWell(
-            key: const ValueKey('panel-chat-send'),
-            onTap: _showDelegateBar ? _sendDelegation : _sendMessage,
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                color: _showDelegateBar
-                    ? AnticColors.heritageGold
-                    : AnticColors.emerald,
-              ),
-              child: Icon(
-                _showDelegateBar
-                    ? Icons.alt_route_rounded
-                    : Icons.send_rounded,
-                size: 15,
-                color: AnticColors.onPrimary,
-              ),
-            ),
           ),
         ],
-      ),
-      ],
       ),
     );
   }
@@ -2779,6 +2566,7 @@ enum _CfgSection {
   brain('Brain', Icons.psychology_outlined),
   memory('Memory', Icons.layers_outlined),
   models('Models', Icons.memory_rounded),
+  triggers('Triggers', Icons.bolt_rounded),
   skills('Skills', Icons.extension_outlined),
   tools('Tools', Icons.build_outlined),
   mcp('MCP', Icons.dns_outlined),
@@ -2890,6 +2678,7 @@ class _AgentPanelConfigureTabState
             _CfgSection.memory,
             _CfgSection.models,
           ]),
+          ('ACTIVATION', [_CfgSection.triggers]),
           ('CAPABILITIES', [
             _CfgSection.skills,
             _CfgSection.tools,
@@ -3062,14 +2851,24 @@ class _AgentPanelConfigureTabState
           _reload();
         },
       ),
-      _CfgSection.brain => AgentBrainSection(
-        key: ValueKey('brain-${widget.agent.id}'),
-        brain: res.brain,
-        onSave: (b) async {
-          await _repo.saveBrain(b);
-          _reload();
-        },
-      ),
+      _CfgSection.brain => () {
+        final hub = ref.watch(modelHubControllerProvider(widget.workspaceId));
+        return AgentBrainSection(
+          key: ValueKey('brain-${widget.agent.id}'),
+          brain: res.brain,
+          registeredModels: hub.models,
+          providers: hub.providers,
+          canDelegatePermission: res.permissions.canDelegate,
+          onOpenModels: () => setState(() => _section = _CfgSection.models),
+          onSave: (b) async {
+            await _repo.saveBrain(b);
+            await ref
+                .read(studioControllerProvider(widget.workspaceId).notifier)
+                .refreshAgentModelLabel(widget.agent.id);
+            _reload();
+          },
+        );
+      }(),
       _CfgSection.memory => AgentMemorySection(
         key: ValueKey('memory-${widget.agent.id}'),
         agentId: widget.agent.id,
@@ -3111,6 +2910,9 @@ class _AgentPanelConfigureTabState
           providers: hub.providers,
           onSaveBrain: (next) async {
             await _repo.saveBrain(next);
+            await ref
+                .read(studioControllerProvider(widget.workspaceId).notifier)
+                .refreshAgentModelLabel(widget.agent.id);
             _reload();
           },
           onTestModel: (model) async {
@@ -3194,6 +2996,12 @@ class _AgentPanelConfigureTabState
           ],
         );
       }(),
+      _CfgSection.triggers => AgentTriggersSection(
+        key: ValueKey('triggers-${widget.agent.id}'),
+        workspaceId: widget.workspaceId,
+        agent: widget.agent,
+        permissions: res.permissions,
+      ),
       _CfgSection.skills => AgentSkillsSection(
         key: ValueKey('skills-${widget.agent.id}'),
         agentId: widget.agent.id,
@@ -3511,10 +3319,12 @@ class _AgentPanelConfigureTabState
           ],
         ),
         const SizedBox(height: Gap.sm),
-        TextField(
+        AnticRichTextEditor(
           controller: _descCtrl,
-          maxLines: 2,
-          decoration: const InputDecoration(labelText: 'Description'),
+          label: 'Description',
+          hintText: 'What this agent is responsible for…',
+          minLines: 4,
+          maxLines: 10,
         ),
         const SizedBox(height: Gap.sm),
         DropdownButtonFormField<String?>(

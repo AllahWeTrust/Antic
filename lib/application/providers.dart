@@ -27,6 +27,7 @@ import '../infrastructure/playground/conversation_retrieval_service.dart';
 import '../infrastructure/runtime/managed_runtime_manager.dart';
 import '../infrastructure/speech/audio_io_services.dart';
 import '../infrastructure/speech/speech_gateway.dart';
+import 'agent/agent_trigger_engine.dart';
 import 'app_prefs_provider.dart';
 import 'workspace/workspace_service.dart';
 
@@ -305,6 +306,10 @@ class _InMemorySpeechRepository implements SpeechRepository {
   Future<void> saveSettings(WorkspaceSpeechSettings settings) async =>
       _settings[settings.workspaceId] = settings;
 }
+
+final agentTriggerStoreProvider = Provider<AgentTriggerStore>(
+  (ref) => AgentTriggerStore(ref.watch(agentRepositoryProvider)),
+);
 
 final workspaceServiceProvider = Provider<WorkspaceService>(
   (ref) => WorkspaceService(

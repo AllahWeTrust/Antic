@@ -323,6 +323,20 @@ class _VoiceSpeechSettingsViewState
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                   title: const Text(
+                    'Enable voice output (TTS)',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    'Turn off to completely disable speech playback across all chats and agents.',
+                    style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
+                  ),
+                  value: speech.isVoiceEnabled,
+                  onChanged: (v) => ctrl.setVoiceEnabled(v),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text(
                     'Automatically speak assistant responses',
                     style: TextStyle(fontSize: 12.5),
                   ),
@@ -330,10 +344,13 @@ class _VoiceSpeechSettingsViewState
                     'Interrupts automatically when you start speaking or click Stop.',
                     style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
                   ),
-                  value: speech.settings.autoSpeakResponses,
-                  onChanged: (v) => ctrl.updateSettings(
-                    (s) => s.copyWith(autoSpeakResponses: v),
-                  ),
+                  value: speech.isVoiceEnabled &&
+                      speech.settings.autoSpeakResponses,
+                  onChanged: speech.isVoiceEnabled
+                      ? (v) => ctrl.updateSettings(
+                            (s) => s.copyWith(autoSpeakResponses: v),
+                          )
+                      : null,
                 ),
                 const SizedBox(height: Gap.sm),
                 Row(

@@ -6,21 +6,65 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/widgets/antic_button.dart';
+
+/// Event emitted when the user clicks a native interactive action button inside
+/// an `antic-action` chat card (e.g. "Share Draft", "Execute Trade", "Approve").
+class AnticChatActionEvent {
+  const AnticChatActionEvent({
+    required this.cardTitle,
+    required this.actionId,
+    required this.label,
+    this.payload = const {},
+    this.editedBody = '',
+    this.values = const {},
+  });
+
+  final String cardTitle;
+  final String actionId;
+  final String label;
+  final Map<String, dynamic> payload;
+  final String editedBody;
+  final Map<String, dynamic> values;
+
+  /// Human-readable follow-up message sent back to the agent/model when the
+  /// user clicks the interactive card button.
+  String toFollowUpMessage() {
+    final buf = StringBuffer('[Action Confirmed: "$label"');
+    if (cardTitle.isNotEmpty) buf.write(' on "$cardTitle"');
+    if (actionId.isNotEmpty) buf.write(' (id=$actionId)');
+    buf.write(']');
+    if (editedBody.trim().isNotEmpty) {
+      buf.write('\nContent:\n${editedBody.trim()}');
+    }
+    if (values.isNotEmpty) {
+      buf.write('\nSelected Options: ${jsonEncode(values)}');
+    }
+    if (payload.isNotEmpty) {
+      buf.write('\nPayload: ${jsonEncode(payload)}');
+    }
+    return buf.toString();
+  }
+}
+
+typedef AnticChatActionCallback = void Function(AnticChatActionEvent event);
 
 /// Shared Rich Message Renderer used in BOTH Model Playground and Agent Chat.
 /// Renders Markdown (headings, lists, inline bold/italic/code, blockquotes &
 /// callouts, tables), syntax-styled fenced code blocks with 1-click copy, and
-/// native ANTIC UI blocks (`antic-card`, `antic-chart`) with zero hardcoded
-/// colors and full compatibility with parent `SelectionArea`.
+/// native ANTIC UI blocks (`antic-card`, `antic-chart`, `antic-action`) with
+/// zero hardcoded colors and full compatibility with parent `SelectionArea`.
 class RichMessageRenderer extends StatelessWidget {
   const RichMessageRenderer({
     super.key,
     required this.content,
     this.baseFontSize = 13.0,
+    this.onAction,
   });
 
   final String content;
   final double baseFontSize;
+  final AnticChatActionCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -57,6 +101,10 @@ class RichMessageRenderer extends StatelessWidget {
         if (b.lang == 'antic-chart') {
           final chart = _tryBuildAnticChart(b.body);
           if (chart != null) return chart;
+        }
+        if (b.lang == 'antic-action') {
+          final actionCard = _tryBuildAnticActionCard(b.body);
+          if (actionCard != null) return actionCard;
         }
         return _CodeBlockView(language: b.lang, code: b.body);
 
@@ -195,6 +243,64 @@ class RichMessageRenderer extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget? _tryBuildAnticActionCard(String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return null;
+      final title = decoded['title']?.toString() ?? '';
+      final subtitle = decoded['subtitle']?.toString() ?? '';
+      final badge = decoded['badge']?.toString() ?? '';
+      final body = decoded['body']?.toString() ?? '';
+      final editable = decoded['editable'] == true;
+      final fields = (decoded['fields'] as List<dynamic>? ??
+              decoded['items'] as List<dynamic>? ??
+              const [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      final checkboxes = (decoded['checkboxes'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      final toggles = (decoded['toggles'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      final selects = (decoded['selects'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      final inputs = (decoded['inputs'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      final rawActions = (decoded['actions'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      if (title.isEmpty &&
+          body.isEmpty &&
+          rawActions.isEmpty &&
+          checkboxes.isEmpty &&
+          toggles.isEmpty &&
+          selects.isEmpty &&
+          inputs.isEmpty) {
+        return null;
+      }
+      return _AnticInteractiveActionCard(
+        title: title,
+        subtitle: subtitle,
+        badge: badge,
+        body: body,
+        editable: editable,
+        fields: fields,
+        checkboxes: checkboxes,
+        toggles: toggles,
+        selects: selects,
+        inputs: inputs,
+        actions: rawActions,
+        baseFontSize: baseFontSize,
+        onAction: onAction,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Widget? _tryBuildAnticCard(String rawJson) {
@@ -936,6 +1042,518 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Native interactive Flutter action card rendered inside any chat message from
+/// an ```` ```antic-action ```` JSON block (e.g. social media draft boxes with
+/// Share/Edit buttons, trading order tickets with Execute/Cancel buttons, or
+/// workflow approvals). Shared across Model Chat and Agent Chat.
+class _AnticInteractiveActionCard extends StatefulWidget {
+  const _AnticInteractiveActionCard({
+    required this.title,
+    required this.subtitle,
+    required this.badge,
+    required this.body,
+    required this.editable,
+    required this.fields,
+    required this.checkboxes,
+    required this.toggles,
+    required this.selects,
+    required this.inputs,
+    required this.actions,
+    required this.baseFontSize,
+    this.onAction,
+  });
+
+  final String title;
+  final String subtitle;
+  final String badge;
+  final String body;
+  final bool editable;
+  final List<Map<String, dynamic>> fields;
+  final List<Map<String, dynamic>> checkboxes;
+  final List<Map<String, dynamic>> toggles;
+  final List<Map<String, dynamic>> selects;
+  final List<Map<String, dynamic>> inputs;
+  final List<Map<String, dynamic>> actions;
+  final double baseFontSize;
+  final AnticChatActionCallback? onAction;
+
+  @override
+  State<_AnticInteractiveActionCard> createState() =>
+      _AnticInteractiveActionCardState();
+}
+
+class _AnticInteractiveActionCardState
+    extends State<_AnticInteractiveActionCard> {
+  late final TextEditingController _bodyCtrl;
+  final Map<String, bool> _checkboxValues = {};
+  final Map<String, bool> _toggleValues = {};
+  final Map<String, String> _selectValues = {};
+  final Map<String, TextEditingController> _inputCtrls = {};
+  String? _triggeredLabel;
+
+  @override
+  void initState() {
+    super.initState();
+    _bodyCtrl = TextEditingController(text: widget.body);
+    for (var i = 0; i < widget.checkboxes.length; i++) {
+      final cb = widget.checkboxes[i];
+      final id = cb['id']?.toString() ?? cb['label']?.toString() ?? 'cb_$i';
+      _checkboxValues[id] = cb['checked'] == true || cb['value'] == true;
+    }
+    for (var i = 0; i < widget.toggles.length; i++) {
+      final tg = widget.toggles[i];
+      final id = tg['id']?.toString() ?? tg['label']?.toString() ?? 'tg_$i';
+      _toggleValues[id] = tg['value'] == true || tg['checked'] == true;
+    }
+    for (var i = 0; i < widget.selects.length; i++) {
+      final sel = widget.selects[i];
+      final id = sel['id']?.toString() ?? sel['label']?.toString() ?? 'sel_$i';
+      final opts = (sel['options'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      final initial = sel['value']?.toString();
+      if (initial != null && opts.contains(initial)) {
+        _selectValues[id] = initial;
+      } else if (opts.isNotEmpty) {
+        _selectValues[id] = opts.first;
+      }
+    }
+    for (var i = 0; i < widget.inputs.length; i++) {
+      final inp = widget.inputs[i];
+      final id = inp['id']?.toString() ?? inp['label']?.toString() ?? 'in_$i';
+      _inputCtrls[id] = TextEditingController(
+        text: inp['value']?.toString() ?? '',
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _bodyCtrl.dispose();
+    for (final c in _inputCtrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Map<String, dynamic> _collectInteractiveValues() {
+    return <String, dynamic>{
+      ..._checkboxValues,
+      ..._toggleValues,
+      ..._selectValues,
+      for (final e in _inputCtrls.entries) e.key: e.value.text,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return Container(
+      key: const ValueKey('antic-interactive-action-card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AnticColors.emeraldLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              if (widget.title.isNotEmpty)
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    style: TextStyle(
+                      fontSize: widget.baseFontSize + 1,
+                      fontWeight: FontWeight.w600,
+                      color: AnticColors.textPrimary,
+                    ),
+                  ),
+                ),
+              if (widget.badge.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AnticColors.emerald.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(AnticRadii.pill),
+                    border: Border.all(
+                      color: AnticColors.emerald.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Text(
+                    widget.badge,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: AnticColors.emerald,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (widget.subtitle.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              widget.subtitle,
+              style: TextStyle(
+                fontSize: widget.baseFontSize - 1,
+                color: AnticColors.textMuted,
+              ),
+            ),
+          ],
+          if (widget.fields.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final f in widget.fields)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AnticColors.surfaceInput,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AnticColors.hairline),
+                    ),
+                    child: RichText(
+                      text: TextSpan(
+                        children: [
+                          TextSpan(
+                            text: '${f['label'] ?? ''}: ',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                          TextSpan(
+                            text: '${f['value'] ?? ''}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (widget.body.isNotEmpty || widget.editable) ...[
+            const SizedBox(height: 10),
+            if (widget.editable)
+              TextField(
+                controller: _bodyCtrl,
+                minLines: 2,
+                maxLines: 6,
+                style: TextStyle(
+                  fontSize: widget.baseFontSize - 0.5,
+                  color: AnticColors.textPrimary,
+                  height: 1.45,
+                ),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: AnticColors.surfaceInput,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.all(10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: AnticColors.hairline),
+                  ),
+                ),
+              )
+            else
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AnticColors.hairline),
+                ),
+                child: Text(
+                  widget.body,
+                  style: TextStyle(
+                    fontSize: widget.baseFontSize - 0.5,
+                    color: AnticColors.textPrimary,
+                    height: 1.45,
+                  ),
+                ),
+              ),
+          ],
+          if (widget.checkboxes.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (var i = 0; i < widget.checkboxes.length; i++)
+              Builder(
+                builder: (context) {
+                  final cb = widget.checkboxes[i];
+                  final id =
+                      cb['id']?.toString() ?? cb['label']?.toString() ?? 'cb_$i';
+                  final label = cb['label']?.toString() ?? id;
+                  final checked = _checkboxValues[id] ?? false;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => setState(() => _checkboxValues[id] = !checked),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: Checkbox(
+                              value: checked,
+                              activeColor: AnticColors.emerald,
+                              onChanged: (v) => setState(
+                                () => _checkboxValues[id] = v ?? false,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: widget.baseFontSize - 0.5,
+                                color: AnticColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+          if (widget.toggles.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (var i = 0; i < widget.toggles.length; i++)
+              Builder(
+                builder: (context) {
+                  final tg = widget.toggles[i];
+                  final id =
+                      tg['id']?.toString() ?? tg['label']?.toString() ?? 'tg_$i';
+                  final label = tg['label']?.toString() ?? id;
+                  final val = _toggleValues[id] ?? false;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: widget.baseFontSize - 0.5,
+                              color: AnticColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          height: 26,
+                          child: Switch(
+                            value: val,
+                            activeThumbColor: AnticColors.emerald,
+                            onChanged: (v) =>
+                                setState(() => _toggleValues[id] = v),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ],
+          if (widget.selects.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                for (var i = 0; i < widget.selects.length; i++)
+                  Builder(
+                    builder: (context) {
+                      final sel = widget.selects[i];
+                      final id = sel['id']?.toString() ??
+                          sel['label']?.toString() ??
+                          'sel_$i';
+                      final label = sel['label']?.toString() ?? id;
+                      final opts = (sel['options'] as List<dynamic>? ?? const [])
+                          .map((e) => e.toString())
+                          .toList(growable: false);
+                      if (opts.isEmpty) return const SizedBox.shrink();
+                      final current = _selectValues[id] ?? opts.first;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AnticColors.surfaceInput,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AnticColors.hairline),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '$label: ',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AnticColors.textMuted,
+                              ),
+                            ),
+                            DropdownButton<String>(
+                              value: current,
+                              isDense: true,
+                              underline: const SizedBox.shrink(),
+                              dropdownColor: AnticColors.obsidian,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AnticColors.textPrimary,
+                              ),
+                              items: [
+                                for (final o in opts)
+                                  DropdownMenuItem(value: o, child: Text(o)),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) {
+                                  setState(() => _selectValues[id] = v);
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ],
+          if (widget.inputs.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (var i = 0; i < widget.inputs.length; i++)
+              Builder(
+                builder: (context) {
+                  final inp = widget.inputs[i];
+                  final id = inp['id']?.toString() ??
+                      inp['label']?.toString() ??
+                      'in_$i';
+                  final label = inp['label']?.toString() ?? id;
+                  final placeholder = inp['placeholder']?.toString() ?? '';
+                  final ctrl = _inputCtrls[id]!;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: TextField(
+                      controller: ctrl,
+                      style: TextStyle(
+                        fontSize: widget.baseFontSize - 0.5,
+                        color: AnticColors.textPrimary,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: label,
+                        hintText: placeholder.isNotEmpty ? placeholder : null,
+                        filled: true,
+                        fillColor: AnticColors.surfaceInput,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide(color: AnticColors.hairline),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+          if (widget.actions.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final act in widget.actions)
+                  Builder(
+                    builder: (context) {
+                      final id = act['id']?.toString() ?? '';
+                      final label = act['label']?.toString() ?? 'Confirm';
+                      final style = (act['style']?.toString() ?? 'primary')
+                          .toLowerCase();
+                      final payload = act['payload'] is Map
+                          ? Map<String, dynamic>.from(act['payload'] as Map)
+                          : const <String, dynamic>{};
+                      final variant = switch (style) {
+                        'primary' => AnticButtonVariant.primary,
+                        'ghost' => AnticButtonVariant.ghost,
+                        _ => AnticButtonVariant.outline,
+                      };
+                      return AnticButton(
+                        label: label,
+                        variant: variant,
+                        onPressed: widget.onAction == null
+                            ? null
+                            : () {
+                                setState(() => _triggeredLabel = label);
+                                widget.onAction!(
+                                  AnticChatActionEvent(
+                                    cardTitle: widget.title,
+                                    actionId: id,
+                                    label: label,
+                                    payload: payload,
+                                    editedBody: widget.editable
+                                        ? _bodyCtrl.text
+                                        : widget.body,
+                                    values: _collectInteractiveValues(),
+                                  ),
+                                );
+                              },
+                      );
+                    },
+                  ),
+                if (_triggeredLabel != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.check_circle_outline_rounded,
+                        size: 14,
+                        color: AnticColors.emerald,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Sent: $_triggeredLabel',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );

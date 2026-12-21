@@ -982,7 +982,8 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
           },
     ];
 
-    final explicitThinkOff = req.reasoning.effort.toLowerCase() == 'off';
+    final explicitThinkOff =
+        !req.reasoning.enabled || req.reasoning.effort.toLowerCase() == 'off';
     return PreparedHttpRequest(
       method: 'POST',
       url: '$base/api/chat',

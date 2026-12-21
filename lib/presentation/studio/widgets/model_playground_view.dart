@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../application/app_prefs_provider.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
 import '../../../application/speech/workspace_speech_controller.dart';
@@ -15,7 +16,6 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
-import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../core/widgets/provider_logo.dart';
 import '../../../domain/media/media_generation.dart';
@@ -23,7 +23,6 @@ import '../../../domain/model/model_capabilities.dart';
 import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_specification.dart';
 import '../../../domain/model/model_types.dart';
-import '../../../domain/platform/tts_service.dart';
 import '../../../domain/playground/playground_tools.dart';
 import '../../../domain/runtime/model_compatibility_registry.dart';
 import '../../../domain/workspace/deployment.dart';
@@ -140,36 +139,11 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         : (spec.defaultWidth >= 1024 ? '1:1 (1024×1024)' : '1:1 (512×512)');
   }
 
-  // TTS state (decoupled from LLM generation settings)
-  StreamSubscription<TtsPlaybackState>? _ttsSub;
-  TtsPlaybackState _ttsState = const TtsPlaybackState();
-  List<TtsVoice> _voices = const [];
-  String? _selectedVoiceId;
-  double _ttsRate = 1.0;
-
   @override
   void initState() {
     super.initState();
     _selectedModelId = widget.initialModelId;
     _syncFromActiveConversation();
-
-    final tts = ref.read(ttsServiceProvider);
-    _ttsState = tts.state;
-    _ttsSub = tts.stateStream.listen((s) {
-      if (mounted) setState(() => _ttsState = s);
-    });
-    unawaited(_loadVoices());
-  }
-
-  Future<void> _loadVoices() async {
-    final voices = await ref.read(ttsServiceProvider).listVoices();
-    if (!mounted) return;
-    setState(() {
-      _voices = voices;
-      if (_selectedVoiceId == null && voices.isNotEmpty) {
-        _selectedVoiceId = voices.first.id;
-      }
-    });
   }
 
   @override
@@ -212,7 +186,6 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
 
   @override
   void dispose() {
-    _ttsSub?.cancel();
     _draftFocusNode.dispose();
     _draftCtrl.dispose();
     _sysPromptCtrl.dispose();
@@ -369,19 +342,23 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     }
   }
 
-  Future<void> _send() async {
+  Future<void> _send({String? overridePrompt}) async {
     final model = _activeModel;
-    final text = _draftCtrl.text.trim();
+    final text = (overridePrompt ?? _draftCtrl.text).trim();
     if (model == null || (text.isEmpty && _stagedAttachments.isEmpty)) return;
 
-    final toSend = List<PlaygroundAttachment>.from(_stagedAttachments);
+    final toSend = overridePrompt != null
+        ? const <PlaygroundAttachment>[]
+        : List<PlaygroundAttachment>.from(_stagedAttachments);
 
-    _draftCtrl.clear();
-    setState(() {
-      _stagedAttachments.clear();
-      _attachmentError = null;
-      _showSettingsPopup = false;
-    });
+    if (overridePrompt == null) {
+      _draftCtrl.clear();
+      setState(() {
+        _stagedAttachments.clear();
+        _attachmentError = null;
+        _showSettingsPopup = false;
+      });
+    }
     final wsRoot = widget.workspace.deployment == DeploymentType.local &&
             widget.workspace.location.trim().isNotEmpty
         ? widget.workspace.location.trim()
@@ -444,6 +421,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       attachments: toSend,
       mode: _mode,
       workspaceRootPath: wsRoot,
+      userName: ref.read(appPrefsProvider).displayName,
+      workspaceName: widget.workspace.name,
       imageParams: imgParams,
     );
     if (!mounted) return;
@@ -773,18 +752,20 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                           ),
                         ),
                       )
-                    : ListView.builder(
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(160),
-                        itemCount: convs.length,
-                        itemBuilder: (context, i) {
-                          final c = convs[i];
-                          final active =
-                              c.id == widget.hub.activePlaygroundConvId;
-                          final isThinking = widget.hub.sendingPlaygroundConvIds
-                              .contains(c.id);
-                          final hasNewReply = widget.hub.unreadPlaygroundConvIds
-                              .contains(c.id);
-                          return ListTile(
+                    : Material(
+                        type: MaterialType.transparency,
+                        child: ListView.builder(
+                          scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                          itemCount: convs.length,
+                          itemBuilder: (context, i) {
+                            final c = convs[i];
+                            final active =
+                                c.id == widget.hub.activePlaygroundConvId;
+                            final isThinking = widget.hub.sendingPlaygroundConvIds
+                                .contains(c.id);
+                            final hasNewReply = widget.hub.unreadPlaygroundConvIds
+                                .contains(c.id);
+                            return ListTile(
                             dense: true,
                             selected: active,
                             title: Row(
@@ -874,6 +855,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                           );
                         },
                       ),
+                    ),
               ),
             ],
           ),
@@ -951,71 +933,97 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                       ),
                     ),
 
-                  // Message History
+                  // Message History (Single unified DRY AnticChatConversationView)
                   Expanded(
-                    child: LayoutBuilder(
-                      builder: (context, paneBox) {
-                        final contentMaxW = paneBox.maxWidth >= 900
-                            ? (paneBox.maxWidth * 0.80).clamp(680.0, 960.0)
-                            : paneBox.maxWidth;
-                        final maxHumanW =
-                            (contentMaxW - Gap.lg * 2) * 0.77;
+                    child: Builder(
+                      builder: (context) {
                         final msgs = widget.hub.activePlaygroundMessages;
                         final isStreaming = widget.hub.isSendingPlayground;
                         final streamingText =
                             widget.hub.streamingPlaygroundText;
-                        if (msgs.isEmpty && !isStreaming) {
-                          return Center(
-                            child: Text(
-                              'Direct human-to-model Playground. Switch models anytime — history stays preserved.',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AnticColors.textMuted,
-                              ),
+                        final speech = ref.watch(
+                          workspaceSpeechControllerProvider(
+                            widget.workspace.id,
+                          ),
+                        );
+                        final speechCtrl = ref.read(
+                          workspaceSpeechControllerProvider(
+                            widget.workspace.id,
+                          ).notifier,
+                        );
+                        final items = <AnticChatMessageItem>[
+                          for (final m in msgs)
+                            AnticChatMessageItem(
+                              id: m.id,
+                              role: m.role,
+                              content: m.content,
+                              modelLabel: m.modelRef,
+                              explicitThinking: m.reasoningText,
+                              isSpeaking:
+                                  speech.activeSpeakingMessageId == m.id &&
+                                      speech.isSpeaking,
+                              ttsTooltip:
+                                  'Read aloud (${speech.defaultTtsConnection?.name ?? 'TTS'})',
+                              onSpeak: speech.isVoiceEnabled
+                                  ? () => speechCtrl.speakMessage(
+                                        messageId: m.id,
+                                        text: m.content,
+                                      )
+                                  : null,
+                              onStopSpeaking: speechCtrl.stopSpeaking,
+                              userFooter: m.attachments.isNotEmpty
+                                  ? Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final a in m.attachments)
+                                          Chip(
+                                            avatar: const Icon(
+                                              Icons.attach_file_rounded,
+                                              size: 13,
+                                            ),
+                                            label: Text(
+                                              a.name,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    )
+                                  : null,
+                              assistantTopWidget: m.toolEvents.isNotEmpty
+                                  ? _ToolActivityTimeline(
+                                      records: m.toolEvents,
+                                    )
+                                  : null,
+                              assistantBottomWidget: m.attachments.any(
+                                    (a) =>
+                                        a.kind ==
+                                        PlaygroundAttachmentKind.image,
+                                  )
+                                  ? _buildGeneratedImagesWrap(m)
+                                  : null,
                             ),
-                          );
-                        }
-                        return AnticKeyboardScrollScope(
-                          controller: _chatScrollCtrl,
-                          builder: (context, scrollCtrl) => SelectionArea(
-                            child: ListView.builder(
-                              controller: scrollCtrl,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: Gap.lg,
-                                vertical: Gap.lg,
-                              ),
-                              scrollCacheExtent:
-                                  const ScrollCacheExtent.pixels(220),
-                              itemCount: msgs.length + (isStreaming ? 1 : 0),
-                            itemBuilder: (context, i) {
-                              final Widget item;
-                              if (i == msgs.length && isStreaming) {
-                                item = _buildStreamingBubble(
+                        ];
+                        return AnticChatConversationView(
+                          scrollController: _chatScrollCtrl,
+                          messages: items,
+                          emptyText:
+                              'Direct human-to-model Playground. Switch models anytime — history stays preserved.',
+                          isStreaming: isStreaming,
+                          streamingModelLabel: model?.name ?? '',
+                          streamingText: streamingText,
+                          customStreamingBody: (isImageModel || isVideoOnlyModel)
+                              ? _buildStreamingBubble(
                                   streamingText,
                                   model?.name ?? '',
                                   isImageModel: isImageModel,
                                   isVideoModel: isVideoOnlyModel,
-                                );
-                              } else {
-                                final m = msgs[i];
-                                if (m.role == 'user') {
-                                  item = _buildHumanBubble(m, maxHumanW);
-                                } else if (m.role == 'error') {
-                                  item = _buildErrorBubble(m);
-                                } else {
-                                  item = _buildAssistantBubble(m);
-                                }
-                              }
-                              return Center(
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: contentMaxW,
-                                  ),
-                                  child: item,
-                                ),
-                              );
-                            },
-                          ),
+                                )
+                              : null,
+                          onAction: (ev) => _send(
+                            overridePrompt: ev.toFollowUpMessage(),
                           ),
                         );
                       },
@@ -1117,107 +1125,42 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       ),
                                       const SizedBox(height: 6),
                                     ],
-                                    Container(
-                          padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
-                          decoration: BoxDecoration(
-                            color: AnticColors.surfaceRaised,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: AnticColors.hairline),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_attachmentError != null) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: InlineMessage.error(_attachmentError!),
-                                ),
-                              ],
-                              if (_stagedAttachments.isNotEmpty) ...[
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    2,
-                                    4,
-                                    2,
-                                    6,
-                                  ),
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: [
-                                      for (final att in _stagedAttachments)
-                                        _AttachmentChip(
-                                          attachment: att,
-                                          roleBadgeLabel:
-                                              att.kind ==
-                                                      PlaygroundAttachmentKind
-                                                          .image
-                                                  ? switch (imageInputRole) {
-                                                      ModelImageInputRole
-                                                          .imageToImage =>
-                                                        'Image-to-Image Input',
-                                                      ModelImageInputRole
-                                                          .imageUnderstanding =>
-                                                        'Image Understanding',
-                                                      ModelImageInputRole
-                                                          .unsupported =>
-                                                        'Unsupported by ${model?.name ?? 'model'}',
-                                                    }
-                                                  : null,
-                                          isRoleUnsupported:
-                                              att.kind ==
-                                                  PlaygroundAttachmentKind
-                                                      .image &&
+                                    AnticChatComposer(
+                                      inputKey: const ValueKey(
+                                        'playground-input',
+                                      ),
+                                      attachKey: const ValueKey(
+                                        'playground-attach',
+                                      ),
+                                      micKey: const ValueKey('playground-mic'),
+                                      stopKey: const ValueKey(
+                                        'playground-stop',
+                                      ),
+                                      sendKey: const ValueKey(
+                                        'playground-send',
+                                      ),
+                                      queueKey: const ValueKey(
+                                        'playground-queue',
+                                      ),
+                                      controller: _draftCtrl,
+                                      focusNode: _draftFocusNode,
+                                      enabled: model != null &&
+                                          !widget.hub.isSendingPlayground,
+                                      isSending: widget.hub.isSendingPlayground,
+                                      isTranscribing: sp.isTranscribing,
+                                      isRecording: sp.isRecording,
+                                      hintText: model == null
+                                          ? 'Register a model in Model Hub first…'
+                                          : isImageModel
+                                              ? 'Describe the image to generate with ${model.name}…'
+                                              : 'Ask ${model.name} anything…',
+                                      showAttach: model != null &&
+                                          !isVideoOnlyModel &&
+                                          (!isImageModel ||
                                               imageInputRole ==
                                                   ModelImageInputRole
-                                                      .unsupported,
-                                          onRemove: () => setState(
-                                            () => _stagedAttachments.removeWhere(
-                                              (a) => a.id == att.id,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                              TextField(
-                                key: const ValueKey('playground-input'),
-                                controller: _draftCtrl,
-                                focusNode: _draftFocusNode,
-                                enabled: model != null &&
-                                    !widget.hub.isSendingPlayground,
-                                onSubmitted: (_) => _send(),
-                                minLines: 1,
-                                maxLines: 4,
-                                decoration: InputDecoration(
-                                  border: InputBorder.none,
-                                  enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  filled: false,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 8,
-                                  ),
-                                  hintText: model == null
-                                      ? 'Register a model in Model Hub first…'
-                                      : isImageModel
-                                          ? 'Describe the image to generate with ${model.name}…'
-                                          : 'Ask ${model.name} anything…',
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Row(
-                                children: [
-                                  if (model != null &&
-                                      !isVideoOnlyModel &&
-                                      (!isImageModel ||
-                                          imageInputRole ==
-                                              ModelImageInputRole.imageToImage))
-                                    IconButton(
-                                      key: const ValueKey('playground-attach'),
-                                      tooltip: isImageModel
+                                                      .imageToImage),
+                                      attachTooltip: isImageModel
                                           ? 'Attach reference image for image-to-image'
                                           : caps.supportsVision
                                               ? (caps.supportsAudio
@@ -1226,231 +1169,218 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                               : (caps.supportsAudio
                                                   ? 'Attach documents or audio'
                                                   : 'Attach text documents'),
-                                      constraints: const BoxConstraints(),
-                                      padding: const EdgeInsets.all(6),
-                                      icon: Icon(
-                                        Icons.add_rounded,
-                                        size: 19,
-                                        color: AnticColors.textSecondary,
-                                      ),
-                                      onPressed: widget.hub.isSendingPlayground
+                                      onAttach: widget.hub.isSendingPlayground
                                           ? null
                                           : _pickAttachments,
-                                    ),
-                                  const SizedBox(width: 4),
-                                  if (model != null)
-                                    Tooltip(
-                                      message: widget.hub.isSendingPlayground
-                                          ? 'Wait for the current response to finish before switching models.'
-                                          : 'Switch model, thinking effort & temperature',
-                                      child: Opacity(
-                                        opacity: widget.hub.isSendingPlayground
-                                            ? 0.45
-                                            : 1.0,
-                                        child: InkWell(
-                                          key: const ValueKey(
-                                            'playground-settings-trigger',
-                                          ),
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          onTap: widget.hub.isSendingPlayground
-                                              ? null
-                                              : () => setState(
-                                                    () => _showSettingsPopup =
-                                                        !_showSettingsPopup,
-                                                  ),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 5,
-                                            ),
-                                            child: Row(
+                                      onMicPressed: model == null ||
+                                              widget.hub.isSendingPlayground ||
+                                              sp.isTranscribing
+                                          ? null
+                                          : spCtrl.startRecording,
+                                      onStopPressed: widget
+                                          .controller
+                                          .cancelPlaygroundStream,
+                                      onSend: model == null ? null : _send,
+                                      topSlot: (_attachmentError != null ||
+                                              _stagedAttachments.isNotEmpty)
+                                          ? Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
-                                                ProviderLogo(
-                                                  kind: conn?.kind ??
-                                                      (model.format ==
-                                                              ModelFormat
-                                                                  .ollamaBlob
-                                                          ? ProviderKind.ollama
-                                                          : ProviderKind
-                                                              .openaiCompatible),
-                                                  size: 14,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                ConstrainedBox(
-                                                  constraints:
-                                                      const BoxConstraints(
-                                                    maxWidth: 160,
-                                                  ),
-                                                  child: Text(
-                                                    model.name,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 12,
-                                                      fontWeight:
-                                                          FontWeight.w500,
-                                                      color: AnticColors
-                                                          .textPrimary,
-                                                    ),
-                                                  ),
-                                                ),
-                                                if (isImageModel) ...[
-                                                  const SizedBox(width: 6),
-                                                  Text(
-                                                    '$_imgAspect · ${_imgSteps}st',
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      color:
-                                                          AnticColors.textMuted,
-                                                    ),
-                                                  ),
-                                                ] else if (caps
-                                                        .supportsReasoning &&
-                                                    _reasoningEffort
-                                                        .isNotEmpty &&
-                                                    _reasoningEffort !=
-                                                        'Off') ...[
-                                                  const SizedBox(width: 5),
-                                                  Text(
-                                                    _reasoningEffort,
-                                                    style: TextStyle(
-                                                      fontSize: 11.5,
-                                                      color:
-                                                          AnticColors.textMuted,
+                                                if (_attachmentError !=
+                                                    null) ...[
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                          bottom: 6,
+                                                        ),
+                                                    child: InlineMessage.error(
+                                                      _attachmentError!,
                                                     ),
                                                   ),
                                                 ],
-                                                const SizedBox(width: 3),
-                                                Icon(
-                                                  _showSettingsPopup
-                                                      ? Icons
-                                                          .keyboard_arrow_up_rounded
-                                                      : Icons
-                                                          .keyboard_arrow_down_rounded,
-                                                  size: 15,
-                                                  color: AnticColors.textMuted,
-                                                ),
+                                                if (_stagedAttachments
+                                                    .isNotEmpty) ...[
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.fromLTRB(
+                                                          2,
+                                                          4,
+                                                          2,
+                                                          6,
+                                                        ),
+                                                    child: Wrap(
+                                                      spacing: 8,
+                                                      runSpacing: 8,
+                                                      children: [
+                                                        for (final att
+                                                            in _stagedAttachments)
+                                                          _AttachmentChip(
+                                                            attachment: att,
+                                                            roleBadgeLabel:
+                                                                att.kind ==
+                                                                        PlaygroundAttachmentKind
+                                                                            .image
+                                                                    ? switch (imageInputRole) {
+                                                                        ModelImageInputRole
+                                                                            .imageToImage =>
+                                                                          'Image-to-Image Input',
+                                                                        ModelImageInputRole
+                                                                            .imageUnderstanding =>
+                                                                          'Image Understanding',
+                                                                        ModelImageInputRole
+                                                                            .unsupported =>
+                                                                          'Unsupported by ${model?.name ?? 'model'}',
+                                                                      }
+                                                                    : null,
+                                                            isRoleUnsupported:
+                                                                att.kind ==
+                                                                    PlaygroundAttachmentKind
+                                                                        .image &&
+                                                                imageInputRole ==
+                                                                    ModelImageInputRole
+                                                                        .unsupported,
+                                                            onRemove: () =>
+                                                                setState(
+                                                                  () => _stagedAttachments
+                                                                      .removeWhere(
+                                                                        (a) =>
+                                                                            a.id ==
+                                                                            att.id,
+                                                                      ),
+                                                                ),
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ],
                                               ],
+                                            )
+                                          : null,
+                                      leadingTrigger: model == null
+                                          ? null
+                                          : Tooltip(
+                                              message: widget
+                                                      .hub
+                                                      .isSendingPlayground
+                                                  ? 'Wait for the current response to finish before switching models.'
+                                                  : 'Switch model, thinking effort & temperature',
+                                              child: Opacity(
+                                                opacity: widget
+                                                        .hub
+                                                        .isSendingPlayground
+                                                    ? 0.45
+                                                    : 1.0,
+                                                child: InkWell(
+                                                  key: const ValueKey(
+                                                    'playground-settings-trigger',
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  onTap: widget
+                                                          .hub
+                                                          .isSendingPlayground
+                                                      ? null
+                                                      : () => setState(
+                                                            () => _showSettingsPopup =
+                                                                !_showSettingsPopup,
+                                                          ),
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 5,
+                                                        ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        ProviderLogo(
+                                                          kind: conn?.kind ??
+                                                              (model.format ==
+                                                                      ModelFormat
+                                                                          .ollamaBlob
+                                                                  ? ProviderKind
+                                                                      .ollama
+                                                                  : ProviderKind
+                                                                      .openaiCompatible),
+                                                          size: 14,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 6,
+                                                        ),
+                                                        ConstrainedBox(
+                                                          constraints:
+                                                              const BoxConstraints(
+                                                                maxWidth: 160,
+                                                              ),
+                                                          child: Text(
+                                                            model.name,
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 12,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w500,
+                                                              color: AnticColors
+                                                                  .textPrimary,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        if (isImageModel) ...[
+                                                          const SizedBox(
+                                                            width: 6,
+                                                          ),
+                                                          Text(
+                                                            '$_imgAspect · ${_imgSteps}st',
+                                                            style: TextStyle(
+                                                              fontSize: 11,
+                                                              color: AnticColors
+                                                                  .textMuted,
+                                                            ),
+                                                          ),
+                                                        ] else if (caps
+                                                                .supportsReasoning &&
+                                                            _reasoningEffort
+                                                                .isNotEmpty &&
+                                                            _reasoningEffort !=
+                                                                'Off') ...[
+                                                          const SizedBox(
+                                                            width: 5,
+                                                          ),
+                                                          Text(
+                                                            _reasoningEffort,
+                                                            style: TextStyle(
+                                                              fontSize: 11.5,
+                                                              color: AnticColors
+                                                                  .textMuted,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                        const SizedBox(
+                                                          width: 3,
+                                                        ),
+                                                        Icon(
+                                                          _showSettingsPopup
+                                                              ? Icons
+                                                                  .keyboard_arrow_up_rounded
+                                                              : Icons
+                                                                  .keyboard_arrow_down_rounded,
+                                                          size: 15,
+                                                          color: AnticColors
+                                                              .textMuted,
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
                                             ),
-                                          ),
-                                        ),
-                                      ),
                                     ),
-                                  const Spacer(),
-                                  IconButton(
-                                    key: const ValueKey('playground-mic'),
-                                    tooltip: sp.isTranscribing
-                                        ? 'Transcribing speech…'
-                                        : 'Voice input',
-                                    constraints: const BoxConstraints(),
-                                    padding: const EdgeInsets.all(6),
-                                    icon: sp.isTranscribing
-                                        ? SizedBox(
-                                            width: 15,
-                                            height: 15,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              color: AnticColors.emerald,
-                                            ),
-                                          )
-                                        : Icon(
-                                            Icons.mic_none_rounded,
-                                            size: 18,
-                                            color: AnticColors.textSecondary,
-                                          ),
-                                    onPressed: model == null ||
-                                            widget.hub.isSendingPlayground ||
-                                            sp.isTranscribing
-                                        ? null
-                                        : spCtrl.startRecording,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  if (widget.hub.isSendingPlayground) ...[
-                                    InkWell(
-                                      key: const ValueKey('playground-stop'),
-                                      onTap: widget
-                                          .controller
-                                          .cancelPlaygroundStream,
-                                      borderRadius: BorderRadius.circular(
-                                        AnticRadii.pill,
-                                      ),
-                                      child: Container(
-                                        width: 32,
-                                        height: 32,
-                                        decoration: BoxDecoration(
-                                          color: AnticColors.surfaceInput,
-                                          shape: BoxShape.circle,
-                                          border: Border.all(
-                                            color: AnticColors.emeraldLine,
-                                          ),
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: Icon(
-                                          Icons.stop_rounded,
-                                          size: 16,
-                                          color: AnticColors.textPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Tooltip(
-                                      message: 'Queue message (Enter)',
-                                      child: InkWell(
-                                        key: const ValueKey('playground-queue'),
-                                        onTap: model == null ? null : _send,
-                                        borderRadius: BorderRadius.circular(
-                                          AnticRadii.pill,
-                                        ),
-                                        child: Container(
-                                          width: 32,
-                                          height: 32,
-                                          decoration: BoxDecoration(
-                                            color: AnticColors.emerald,
-                                            shape: BoxShape.circle,
-                                          ),
-                                          alignment: Alignment.center,
-                                          child: Icon(
-                                            Icons.arrow_forward_rounded,
-                                            size: 17,
-                                            color: AnticColors.onPrimary,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ] else
-                                    InkWell(
-                                      key: const ValueKey('playground-send'),
-                                      onTap: model == null ? null : _send,
-                                      borderRadius: BorderRadius.circular(
-                                        AnticRadii.pill,
-                                      ),
-                                      child: Container(
-                                        width: 32,
-                                        height: 32,
-                                        decoration: BoxDecoration(
-                                          color: model == null
-                                              ? AnticColors.surfaceInput
-                                              : AnticColors.emerald,
-                                          shape: BoxShape.circle,
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: Icon(
-                                          Icons.arrow_forward_rounded,
-                                          size: 17,
-                                          color: model == null
-                                              ? AnticColors.textMuted
-                                              : AnticColors.onPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
                                   ],
                                 ),
                       ),
@@ -1584,273 +1514,9 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     );
   }
 
-  Widget _buildHumanBubble(ModelPlaygroundMessage m, double maxHumanW) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxHumanW),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
-              border: Border.all(color: AnticColors.emeraldLine),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (m.attachments.isNotEmpty) ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final att in m.attachments)
-                        _AttachmentChip(attachment: att),
-                    ],
-                  ),
-                  if (m.content.isNotEmpty) const SizedBox(height: 6),
-                ],
-                if (m.content.isNotEmpty) Text(m.content),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildErrorBubble(ModelPlaygroundMessage m) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
-          color: AnticColors.danger.withValues(alpha: 0.10),
-          border: Border.all(color: AnticColors.danger.withValues(alpha: 0.50)),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Icon(
-                Icons.error_outline_rounded,
-                size: 15,
-                color: AnticColors.danger,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                m.content,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: AnticColors.danger,
-                  height: 1.45,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAssistantBubble(ModelPlaygroundMessage m) {
-    final speech = ref.watch(
-      workspaceSpeechControllerProvider(widget.workspace.id),
-    );
-    final speechCtrl = ref.read(
-      workspaceSpeechControllerProvider(widget.workspace.id).notifier,
-    );
-    final tts = ref.read(ttsServiceProvider);
-    final isThisMsg = speech.activeSpeakingMessageId == m.id;
-    final isPlaying = isThisMsg && speech.isSpeaking && !speech.isPaused;
-    final isPaused = isThisMsg && speech.isPaused;
-    final hasTts = speech.defaultTtsConnection != null || tts.isSupported;
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Responding model label + Copy & Workspace TTS controls
-            Row(
-                children: [
-                  if (m.modelRef.isNotEmpty) ...[
-                    Icon(
-                      Icons.auto_awesome_rounded,
-                      size: 12,
-                      color: AnticColors.emerald,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      m.modelRef,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: AnticColors.emerald,
-                      ),
-                    ),
-                  ],
-                  const Spacer(),
-                  IconButton(
-                    tooltip: 'Copy message',
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.all(4),
-                    icon: Icon(
-                      Icons.copy_rounded,
-                      size: 14,
-                      color: AnticColors.textSecondary,
-                    ),
-                    onPressed: () =>
-                        Clipboard.setData(ClipboardData(text: m.content)),
-                  ),
-                  const SizedBox(width: 2),
-                if (isPlaying)
-                  IconButton(
-                    tooltip: 'Pause speech',
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.all(4),
-                    icon: Icon(
-                      Icons.pause_rounded,
-                      size: 16,
-                      color: AnticColors.emerald,
-                    ),
-                    onPressed: speechCtrl.pauseSpeaking,
-                  )
-                else if (isPaused)
-                  IconButton(
-                    tooltip: 'Resume speech',
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.all(4),
-                    icon: Icon(
-                      Icons.play_arrow_rounded,
-                      size: 16,
-                      color: AnticColors.emerald,
-                    ),
-                    onPressed: speechCtrl.resumeSpeaking,
-                  )
-                else
-                  IconButton(
-                    key: ValueKey('tts-play-${m.id}'),
-                    tooltip: hasTts
-                        ? 'Read aloud (${speech.defaultTtsConnection?.name ?? 'TTS'})'
-                        : 'Configure TTS in Workspace → Voice & Speech',
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.all(4),
-                    icon: Icon(
-                      Icons.volume_up_outlined,
-                      size: 16,
-                      color: hasTts
-                          ? AnticColors.textSecondary
-                          : AnticColors.textMuted,
-                    ),
-                    onPressed: hasTts
-                        ? () => speechCtrl.speakMessage(
-                            messageId: m.id,
-                            text: m.content,
-                            overrideVoiceId: _selectedVoiceId,
-                            overrideSpeed: _ttsRate,
-                          )
-                        : null,
-                  ),
-                if (isPlaying || isPaused) ...[
-                  const SizedBox(width: 2),
-                  IconButton(
-                    tooltip: 'Stop speech',
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.all(4),
-                    icon: Icon(
-                      Icons.stop_rounded,
-                      size: 16,
-                      color: AnticColors.danger,
-                    ),
-                    onPressed: speechCtrl.stopSpeaking,
-                  ),
-                ],
-                if (tts.isSupported)
-                  PopupMenuButton<String>(
-                    tooltip: 'TTS voice & speed',
-                    icon: Icon(
-                      Icons.record_voice_over_outlined,
-                      size: 14,
-                      color: AnticColors.textMuted,
-                    ),
-                    color: AnticColors.obsidian,
-                    onSelected: (val) {
-                      if (val.startsWith('rate:')) {
-                        setState(
-                          () => _ttsRate = double.parse(val.substring(5)),
-                        );
-                      } else if (val.startsWith('voice:')) {
-                        setState(() => _selectedVoiceId = val.substring(6));
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem<String>(
-                        enabled: false,
-                        child: Text(
-                          'Playback Speed',
-                          style: TextStyle(fontSize: 11),
-                        ),
-                      ),
-                      for (final r in const [0.75, 1.0, 1.25, 1.5, 2.0])
-                        PopupMenuItem<String>(
-                          value: 'rate:$r',
-                          child: Text(
-                            '${r}x${(_ttsRate - r).abs() < 0.01 ? ' ✓' : ''}',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                      if (_voices.isNotEmpty) ...[
-                        const PopupMenuDivider(),
-                        const PopupMenuItem<String>(
-                          enabled: false,
-                          child: Text('Voice', style: TextStyle(fontSize: 11)),
-                        ),
-                        for (final v in _voices.take(10))
-                          PopupMenuItem<String>(
-                            value: 'voice:${v.id}',
-                            child: Text(
-                              '${v.name}${v.id == _selectedVoiceId ? ' ✓' : ''}',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ),
-                      ],
-                    ],
-                  ),
-              ],
-            ),
-            if (isThisMsg && _ttsState.errorMessage != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                _ttsState.errorMessage!,
-                style: TextStyle(fontSize: 11, color: AnticColors.danger),
-              ),
-            ],
-            if (m.reasoningText.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              AnticThinkingAccordion(thinkingText: m.reasoningText),
-            ],
-            if (m.toolEvents.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              _ToolActivityTimeline(records: m.toolEvents),
-            ],
-            const SizedBox(height: 6),
-            RichMessageRenderer(content: m.content),
-            if (m.attachments
-                .any((a) => a.kind == PlaygroundAttachmentKind.image)) ...[
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 10,
+  Widget _buildGeneratedImagesWrap(ModelPlaygroundMessage m) {
+    return Wrap(
+      spacing: 10,
                 runSpacing: 10,
                 children: [
                   for (final att in m.attachments.where(
@@ -1992,12 +1658,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                       },
                     ),
                 ],
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
+              );
   }
 
   Future<void> _editQueuedMessageDialog(QueuedPlaygroundMessage item) async {
@@ -2269,10 +1930,35 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   SwitchListTile(
                     dense: true,
                     title: const Text('Filesystem Read & Search'),
-                    subtitle: const Text('Workspace-scoped only'),
+                    subtitle: const Text('Read and search files'),
                     value: policy.allowFilesystemRead,
                     onChanged: (v) => setModal(
                       () => policy = policy.copyWith(allowFilesystemRead: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Allow Outside-Workspace Access'),
+                    subtitle: const Text(
+                      'Access Desktop, Documents, or other paths (with approval)',
+                    ),
+                    value: policy.allowOutsideWorkspaceAccess,
+                    onChanged: (v) => setModal(
+                      () => policy =
+                          policy.copyWith(allowOutsideWorkspaceAccess: v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text('Require Approval Outside Workspace'),
+                    subtitle: const Text(
+                      'Prompt before reading or writing files outside workspace',
+                    ),
+                    value: policy.requireApprovalForOutsideWorkspace,
+                    onChanged: (v) => setModal(
+                      () => policy = policy.copyWith(
+                        requireApprovalForOutsideWorkspace: v,
+                      ),
                     ),
                   ),
                   SwitchListTile(

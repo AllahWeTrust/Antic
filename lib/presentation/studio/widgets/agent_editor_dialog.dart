@@ -5,6 +5,7 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/agent_icons.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_types.dart';
 import 'icon_picker_dialog.dart';
@@ -68,7 +69,7 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
   late final TextEditingController _description;
   late String _iconKey;
   String? _parentId;
-  late WorkspaceModelEntry _selectedModel;
+  WorkspaceModelEntry? _selectedModel;
   bool _readKnowledge = true;
   bool _executeTools = true;
   bool _canDelegate = false;
@@ -87,9 +88,7 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
     _parentId = e != null
         ? e.parentId
         : (widget.initialParentId ?? widget.allAgents.firstOrNull?.id);
-    _selectedModel = widget.workspaceModels.isNotEmpty
-        ? widget.workspaceModels.first
-        : kDefaultWorkspaceModels.first;
+    _selectedModel = widget.workspaceModels.firstOrNull;
     _canDelegate = _parentId == null;
   }
 
@@ -117,8 +116,9 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
           description: _description.text,
           iconKey: _iconKey,
           parentId: _parentId,
-          modelProvider: _selectedModel.source,
-          modelName: _selectedModel.name,
+          primaryModelId: _selectedModel?.id,
+          modelProvider: _selectedModel?.source ?? '',
+          modelName: _selectedModel?.name ?? '',
           readKnowledge: _readKnowledge,
           executeTools: _executeTools,
           canDelegate: _canDelegate,
@@ -171,6 +171,7 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                 const SizedBox(height: Gap.md),
                 Expanded(
                   child: SingleChildScrollView(
+                    padding: const EdgeInsets.only(top: 8),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -228,13 +229,14 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                           ],
                         ),
                         const SizedBox(height: Gap.md),
-                        TextFormField(
+                        AnticRichTextEditor(
                           key: const ValueKey('agent-editor-desc'),
                           controller: _description,
-                          maxLines: 2,
-                          decoration: const InputDecoration(
-                            labelText: 'Description (optional)',
-                          ),
+                          label: 'Description (optional)',
+                          hintText:
+                              'What this agent is responsible for and when it should be used…',
+                          minLines: 4,
+                          maxLines: 10,
                         ),
                         const SizedBox(height: Gap.md),
                         DropdownButtonFormField<String?>(
@@ -269,32 +271,53 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                         ),
                         if (!_isEditing) ...[
                           const SizedBox(height: Gap.md),
-                          DropdownButtonFormField<String>(
-                            key: const ValueKey('agent-editor-model'),
-                            initialValue: _selectedModel.id,
-                            isExpanded: true,
-                            dropdownColor: AnticColors.obsidian,
-                            decoration: const InputDecoration(
-                              labelText: 'Workspace model',
-                              helperText:
-                                  'Models configured in this workspace (Local built-in or Cloud).',
-                            ),
-                            items: [
-                              for (final m in widget.workspaceModels)
-                                DropdownMenuItem(
-                                  value: m.id,
-                                  child: Text(m.displayLabel),
+                          if (widget.workspaceModels.isNotEmpty)
+                            DropdownButtonFormField<String>(
+                              key: const ValueKey('agent-editor-model'),
+                              initialValue: _selectedModel?.id,
+                              isExpanded: true,
+                              menuMaxHeight: 280,
+                              dropdownColor: AnticColors.obsidian,
+                              decoration: const InputDecoration(
+                                labelText: 'Registered workspace model',
+                                helperText:
+                                    'Only models registered in this workspace.',
+                              ),
+                              items: [
+                                for (final m in widget.workspaceModels)
+                                  DropdownMenuItem(
+                                    value: m.id,
+                                    child: Text(
+                                      m.displayLabel,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (id) {
+                                final match = widget.workspaceModels
+                                    .where((m) => m.id == id)
+                                    .firstOrNull;
+                                if (match != null) {
+                                  setState(() => _selectedModel = match);
+                                }
+                              },
+                            )
+                          else
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AnticColors.surfaceInput,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: AnticColors.hairline),
+                              ),
+                              child: Text(
+                                'No models registered in this workspace yet. You can assign a model later after adding one in Models Hub.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AnticColors.textSecondary,
                                 ),
-                            ],
-                            onChanged: (id) {
-                              final match = widget.workspaceModels
-                                  .where((m) => m.id == id)
-                                  .firstOrNull;
-                              if (match != null) {
-                                setState(() => _selectedModel = match);
-                              }
-                            },
-                          ),
+                              ),
+                            ),
                           const SizedBox(height: Gap.md),
                           Text(
                             'Initial permissions',

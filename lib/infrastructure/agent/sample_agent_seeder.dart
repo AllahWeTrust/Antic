@@ -301,9 +301,10 @@ class SampleAgentSeeder {
         AgentSoul(
           agentId: a.id,
           purpose: a.description ?? '',
-          personality: 'Precise, calm, analytical, concise.',
+          personality: 'Helpful, clear, articulate, and thorough.',
           systemInstructions:
-              'Operate strictly within granted permissions and report verified facts.',
+              'Answer naturally, clearly, and thoroughly—especially when asked to explain further. '
+              'Use your available tools whenever they help fulfill the user\'s request.',
         ),
       );
       await _repo.saveBrain(

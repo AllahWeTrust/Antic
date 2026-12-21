@@ -1,0 +1,83 @@
+{
+  "appName": "antic",
+  "versionSource": "pubspec.yaml",
+  "sdk": {
+    "flutterVersion": "3.50.3",
+    "flutterChannel": "stable",
+    "dartMinVersion": "3.14.3"
+  },
+  "outputRoot": "dist",
+  "releasesRoot": "dist/releases",
+  "targets": {
+    "web": {
+      "flutterCommand": "web",
+      "hostOs": ["linux", "macos", "windows"],
+      "flutterBuildDir": "build/web",
+      "outputDir": "dist/web",
+      "requiredFiles": ["index.html", "flutter_bootstrap.js"],
+      "artifactName": "antic-{version}-web"
+    },
+    "windows": {
+      "flutterCommand": "windows",
+      "hostOs": ["windows"],
+      "flutterBuildDir": "build/windows/x64/runner/{flutterMode}",
+      "outputDir": "dist/windows",
+      "requiredFiles": ["antic.exe"],
+      "artifactName": "antic-{version}-windows-x64"
+    },
+    "macos": {
+      "flutterCommand": "macos",
+      "hostOs": ["macos"],
+      "flutterBuildDir": "build/macos/Build/Products/{flutterModeCap}",
+      "outputDir": "dist/macos",
+      "requiredFiles": ["antic.app"],
+      "artifactName": "antic-{version}-macos"
+    },
+    "linux": {
+      "flutterCommand": "linux",
+      "hostOs": ["linux"],
+      "flutterBuildDir": "build/linux/x64/{flutterMode}/bundle",
+      "outputDir": "dist/linux",
+      "requiredFiles": ["antic"],
+      "artifactName": "antic-{version}-linux-x64"
+    },
+    "android": {
+      "flutterCommand": "apk",
+      "hostOs": ["linux", "macos", "windows"],
+      "flutterBuildDir": "build/app/outputs/flutter-apk",
+      "outputDir": "dist/android",
+      "requiredFiles": ["app-{flutterMode}.apk"],
+      "artifactName": "antic-{version}-android"
+    },
+    "ios": {
+      "flutterCommand": "ios",
+      "hostOs": ["macos"],
+      "flutterBuildDir": "build/ios/iphoneos",
+      "outputDir": "dist/ios",
+      "requiredFiles": ["Runner.app"],
+      "artifactName": "antic-{version}-ios"
+    }
+  },
+  "profiles": {
+    "debug": {
+      "flutterMode": "debug",
+      "env": "development",
+      "extraFlags": []
+    },
+    "release": {
+      "flutterMode": "release",
+      "env": "staging",
+      "extraFlags": []
+    },
+    "production": {
+      "flutterMode": "release",
+      "env": "production",
+      "extraFlags": ["--tree-shake-icons"]
+    }
+  },
+  "publicEnvWhitelist": [
+    "ANTIC_ENV",
+    "ANTIC_API_BASE_URL",
+    "ANTIC_BASE_HREF"
+  ]
+}

@@ -211,10 +211,12 @@ class StudioState {
   const StudioState({
     required this.workspaceId,
     this.agents = const [],
+    this.agentModelLabels = const {},
     this.relationships = const [],
     this.viewMode = HierarchyViewMode.radial,
     this.treeOrientation = TreeOrientation.vertical,
     this.selectedAgentId,
+    this.selectedAgentIds = const {},
     this.connectingFromId,
     this.collapsedIds = const {},
     this.customPositions = const {},
@@ -236,10 +238,12 @@ class StudioState {
 
   final String workspaceId;
   final List<AgentEntity> agents;
+  final Map<String, String> agentModelLabels;
   final List<AgentRelationship> relationships;
   final HierarchyViewMode viewMode;
   final TreeOrientation treeOrientation;
   final String? selectedAgentId;
+  final Set<String> selectedAgentIds;
 
   /// When non-null, clicking another node creates a relationship edge from this node.
   final String? connectingFromId;
@@ -274,10 +278,12 @@ class StudioState {
 
   StudioState copyWith({
     List<AgentEntity>? agents,
+    Map<String, String>? agentModelLabels,
     List<AgentRelationship>? relationships,
     HierarchyViewMode? viewMode,
     TreeOrientation? treeOrientation,
     String? Function()? selectedAgentId,
+    Set<String>? selectedAgentIds,
     String? Function()? connectingFromId,
     Set<String>? collapsedIds,
     Map<HierarchyViewMode, Map<String, (double, double)>>? customPositions,
@@ -298,12 +304,14 @@ class StudioState {
   }) => StudioState(
     workspaceId: workspaceId,
     agents: agents ?? this.agents,
+    agentModelLabels: agentModelLabels ?? this.agentModelLabels,
     relationships: relationships ?? this.relationships,
     viewMode: viewMode ?? this.viewMode,
     treeOrientation: treeOrientation ?? this.treeOrientation,
     selectedAgentId: selectedAgentId != null
         ? selectedAgentId()
         : this.selectedAgentId,
+    selectedAgentIds: selectedAgentIds ?? this.selectedAgentIds,
     connectingFromId: connectingFromId != null
         ? connectingFromId()
         : this.connectingFromId,
@@ -333,6 +341,7 @@ class CreateAgentInput {
     required this.iconKey,
     this.type = AgentType.specialized,
     this.parentId,
+    this.primaryModelId,
     this.modelProvider = 'OpenAI',
     this.modelName = 'gpt-4.1',
     this.readKnowledge = true,
@@ -346,6 +355,7 @@ class CreateAgentInput {
   final String iconKey;
   final AgentType type;
   final String? parentId;
+  final String? primaryModelId;
   final String modelProvider;
   final String modelName;
   final bool readKnowledge;
@@ -471,12 +481,14 @@ class StudioController extends Notifier<StudioState> {
         } catch (_) {}
       }
 
+      final modelLabels = await _loadModelLabels(agents);
       if (!ref.mounted) return;
       final defaultSelected = agents.length > 1
           ? agents[1].id
           : agents.firstOrNull?.id;
       state = state.copyWith(
         agents: agents,
+        agentModelLabels: modelLabels,
         relationships: rels,
         customPositions: loadedPositions,
         agentPanel: AgentPanelState.fromPrefsJson(panelRaw),
@@ -555,7 +567,10 @@ class StudioController extends Notifier<StudioState> {
   void selectAgent(String? agentId, {bool openPanel = false}) {
     if (agentId == null) {
       // Clicking empty canvas clears node selection without destroying the open panel.
-      state = state.copyWith(selectedAgentId: () => null);
+      state = state.copyWith(
+        selectedAgentId: () => null,
+        selectedAgentIds: const {},
+      );
       return;
     }
     final shouldUpdatePanel = openPanel || state.agentPanel.isOpen;
@@ -564,6 +579,7 @@ class StudioController extends Notifier<StudioState> {
         : [...state.agentPanel.openAgentIds, agentId];
     state = state.copyWith(
       selectedAgentId: () => agentId,
+      selectedAgentIds: {agentId},
       agentPanel: shouldUpdatePanel
           ? state.agentPanel.copyWith(
               isOpen: true,
@@ -572,6 +588,30 @@ class StudioController extends Notifier<StudioState> {
               collapsed: false,
             )
           : state.agentPanel,
+    );
+  }
+
+  /// Ctrl+Click / Cmd+Click multi-selection toggle across Radial, Tree, and Graph.
+  void toggleSelectAgent(String agentId) {
+    final next = <String>{
+      ...state.selectedAgentIds,
+      if (state.selectedAgentId != null) state.selectedAgentId!,
+    };
+    if (next.contains(agentId)) {
+      next.remove(agentId);
+    } else {
+      next.add(agentId);
+    }
+    state = state.copyWith(
+      selectedAgentIds: next,
+      selectedAgentId: () => next.isEmpty ? null : next.last,
+    );
+  }
+
+  void clearSelection() {
+    state = state.copyWith(
+      selectedAgentId: () => null,
+      selectedAgentIds: const {},
     );
   }
 
@@ -784,6 +824,7 @@ class StudioController extends Notifier<StudioState> {
     await _repo.saveBrain(
       AgentBrain(
         agentId: id,
+        primaryModelId: input.primaryModelId,
         provider: input.modelProvider,
         modelName: input.modelName,
       ),
@@ -803,11 +844,42 @@ class StudioController extends Notifier<StudioState> {
     if (ref.mounted) {
       state = state.copyWith(
         agents: agents,
+        agentModelLabels: {
+          ...state.agentModelLabels,
+          if (input.modelName.trim().isNotEmpty) id: input.modelName.trim(),
+        },
         selectedAgentId: () => id,
         inspectorOpen: true,
       );
     }
     return agent;
+  }
+
+  Future<Map<String, String>> _loadModelLabels(List<AgentEntity> agents) async {
+    final labels = <String, String>{};
+    for (final a in agents) {
+      try {
+        final res = await _repo.loadResources(a.id);
+        final m = res.brain.modelName.trim();
+        if (m.isNotEmpty) labels[a.id] = m;
+      } catch (_) {}
+    }
+    return labels;
+  }
+
+  Future<void> refreshAgentModelLabel(String agentId) async {
+    try {
+      final res = await _repo.loadResources(agentId);
+      if (!ref.mounted) return;
+      final next = Map<String, String>.from(state.agentModelLabels);
+      final m = res.brain.modelName.trim();
+      if (m.isEmpty) {
+        next.remove(agentId);
+      } else {
+        next[agentId] = m;
+      }
+      state = state.copyWith(agentModelLabels: next);
+    } catch (_) {}
   }
 
   Future<void> updateAgent(AgentEntity updated) async {
@@ -872,6 +944,7 @@ class StudioController extends Notifier<StudioState> {
       agents: agents,
       relationships: rels,
       selectedAgentId: () => nextSelected,
+      selectedAgentIds: nextSelected == null ? const {} : {nextSelected},
       agentPanel: deletedWasPanel
           ? state.agentPanel.copyWith(
               isOpen: agents.isNotEmpty && state.agentPanel.isOpen,
@@ -881,6 +954,135 @@ class StudioController extends Notifier<StudioState> {
       connectingFromId: () =>
           state.connectingFromId == agentId ? null : state.connectingFromId,
     );
+  }
+
+  Future<void> deleteAgents(Set<String> agentIds) async {
+    if (agentIds.isEmpty) return;
+    for (final id in agentIds) {
+      await _repo.deleteAgent(id);
+    }
+    final agents = await _syncHierarchyTypes(
+      await _repo.listByWorkspace(workspaceId),
+    );
+    final rels = await _repo.listRelationships(workspaceId);
+    if (!ref.mounted) return;
+    final remainingTabs = state.agentPanel.openAgentIds
+        .where((id) => !agentIds.contains(id))
+        .toList(growable: false);
+    final panelDeleted =
+        state.agentPanel.agentId != null &&
+        agentIds.contains(state.agentPanel.agentId);
+    state = state.copyWith(
+      agents: agents,
+      relationships: rels,
+      selectedAgentId: () => null,
+      selectedAgentIds: const {},
+      agentPanel: panelDeleted
+          ? state.agentPanel.copyWith(
+              isOpen: remainingTabs.isNotEmpty && state.agentPanel.isOpen,
+              agentId: () => remainingTabs.lastOrNull,
+              openAgentIds: remainingTabs,
+            )
+          : state.agentPanel.copyWith(openAgentIds: remainingTabs),
+      connectingFromId: () =>
+          agentIds.contains(state.connectingFromId)
+              ? null
+              : state.connectingFromId,
+    );
+  }
+
+  Future<void> duplicateAgents(Set<String> agentIds) async {
+    if (agentIds.isEmpty) return;
+    final createdIds = <String>{};
+    for (final id in agentIds) {
+      final src = state.agents.where((a) => a.id == id).firstOrNull;
+      if (src == null) continue;
+      final copy = await duplicateAgent(id);
+      createdIds.add(copy.id);
+    }
+    if (ref.mounted && createdIds.isNotEmpty) {
+      state = state.copyWith(
+        selectedAgentIds: createdIds,
+        selectedAgentId: () => createdIds.last,
+      );
+    }
+  }
+
+  Future<void> setAgentsStatus(Set<String> agentIds, AgentStatus status) async {
+    if (agentIds.isEmpty) return;
+    final now = DateTime.now();
+    for (final a in state.agents) {
+      if (!agentIds.contains(a.id)) continue;
+      await _repo.saveAgent(a.copyWith(status: status, updatedAt: now));
+    }
+    final agents = await _repo.listByWorkspace(workspaceId);
+    if (ref.mounted) {
+      state = state.copyWith(agents: agents);
+    }
+  }
+
+  Future<void> reparentAgents(
+    Set<String> agentIds,
+    String? newParentId,
+  ) async {
+    if (agentIds.isEmpty) return;
+    final now = DateTime.now();
+    for (final a in state.agents) {
+      if (!agentIds.contains(a.id)) continue;
+      if (a.id == newParentId || wouldCreateCycle(a.id, newParentId)) continue;
+      await _repo.saveAgent(
+        a.copyWith(parentId: () => newParentId, updatedAt: now),
+      );
+    }
+    final agents = await _syncHierarchyTypes(
+      await _repo.listByWorkspace(workspaceId),
+    );
+    if (ref.mounted) {
+      state = state.copyWith(agents: agents);
+    }
+  }
+
+  Future<void> updateMultipleNodePositions(
+    HierarchyViewMode mode,
+    Map<String, (double, double)> updates,
+  ) async {
+    if (updates.isEmpty) return;
+    final modeMap = <String, (double, double)>{
+      ...?state.customPositions[mode],
+      ...updates,
+    };
+    final nextCustom = <HierarchyViewMode, Map<String, (double, double)>>{
+      ...state.customPositions,
+      mode: modeMap,
+    };
+    state = state.copyWith(
+      customPositions: nextCustom,
+      agents: mode == HierarchyViewMode.graph
+          ? [
+              for (final a in state.agents)
+                if (updates.containsKey(a.id))
+                  a.copyWith(
+                    posX: () => updates[a.id]!.$1,
+                    posY: () => updates[a.id]!.$2,
+                  )
+                else
+                  a,
+            ]
+          : state.agents,
+    );
+    final encoded = jsonEncode({
+      for (final e in modeMap.entries) e.key: [e.value.$1, e.value.$2],
+    });
+    await _repo.writeStudioPref(
+      workspaceId,
+      'node_positions_${mode.wireName}',
+      encoded,
+    );
+    if (mode == HierarchyViewMode.graph) {
+      for (final e in updates.entries) {
+        await _repo.updatePosition(e.key, e.value.$1, e.value.$2);
+      }
+    }
   }
 
   Future<void> updateNodePosition(

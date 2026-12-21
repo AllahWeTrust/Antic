@@ -7,6 +7,7 @@ import '../../../application/agent/agent_execution_layer.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../core/widgets/provider_logo.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/model/model_entities.dart';
@@ -166,54 +167,49 @@ class _AgentSoulSectionState extends State<AgentSoulSection> {
                 )
               : null,
         ),
-        TextField(
+        AnticRichTextEditor(
           controller: _purpose,
-          maxLines: 2,
+          label: 'Purpose',
+          hintText: 'Why this agent exists and what it is responsible for…',
+          minLines: 3,
+          maxLines: 10,
           onChanged: (_) => _markDirty(),
-          decoration: const InputDecoration(
-            labelText: 'Purpose',
-            hintText: 'Why this agent exists and what it is responsible for…',
-          ),
         ),
         const SizedBox(height: Gap.sm),
-        TextField(
+        AnticRichTextEditor(
           controller: _personality,
-          maxLines: 2,
+          label: 'Personality & Communication Style',
+          hintText: 'Tone, temperament, and interaction style…',
+          minLines: 3,
+          maxLines: 10,
           onChanged: (_) => _markDirty(),
-          decoration: const InputDecoration(
-            labelText: 'Personality & Communication Style',
-            hintText: 'Tone, temperament, and interaction style…',
-          ),
         ),
         const SizedBox(height: Gap.sm),
-        TextField(
+        AnticRichTextEditor(
           controller: _instructions,
-          maxLines: 4,
+          label: 'System Instructions',
+          hintText: 'Persistent instructions prepended to every invocation…',
+          minLines: 7,
+          maxLines: 18,
           onChanged: (_) => _markDirty(),
-          decoration: const InputDecoration(
-            labelText: 'System Instructions',
-            hintText: 'Persistent instructions prepended to every invocation…',
-          ),
         ),
         const SizedBox(height: Gap.sm),
-        TextField(
+        AnticRichTextEditor(
           controller: _principles,
-          maxLines: 3,
+          label: 'Behavioral Principles',
+          hintText: 'Priorities, decision rules, and quality standards…',
+          minLines: 4,
+          maxLines: 12,
           onChanged: (_) => _markDirty(),
-          decoration: const InputDecoration(
-            labelText: 'Behavioral Principles',
-            hintText: 'Priorities, decision rules, and quality standards…',
-          ),
         ),
         const SizedBox(height: Gap.sm),
-        TextField(
+        AnticRichTextEditor(
           controller: _constraints,
-          maxLines: 3,
+          label: 'Constraints & Boundaries',
+          hintText: 'Topics, actions, or outputs this agent must avoid…',
+          minLines: 4,
+          maxLines: 12,
           onChanged: (_) => _markDirty(),
-          decoration: const InputDecoration(
-            labelText: 'Constraints & Boundaries',
-            hintText: 'Topics, actions, or outputs this agent must avoid…',
-          ),
         ),
         const SizedBox(height: Gap.md),
         Row(
@@ -257,31 +253,76 @@ class AgentBrainSection extends StatefulWidget {
     super.key,
     required this.brain,
     required this.onSave,
+    this.registeredModels = const [],
+    this.providers = const [],
+    this.canDelegatePermission = true,
+    this.onOpenModels,
   });
 
   final AgentBrain brain;
   final Future<void> Function(AgentBrain brain) onSave;
+  final List<WorkspaceModel> registeredModels;
+  final List<ProviderConnection> providers;
+  final bool canDelegatePermission;
+  final VoidCallback? onOpenModels;
 
   @override
   State<AgentBrainSection> createState() => _AgentBrainSectionState();
 }
 
 class _AgentBrainSectionState extends State<AgentBrainSection> {
-  static const _planningModes = ['Direct', 'Outline-first', 'Step-by-step'];
-  static const _decompModes = ['Single-step', 'Subtask list', 'Recursive'];
-  static const _contextModes = ['Sliding window', 'Summary + recent', 'Full thread'];
-  static const _decisionModes = ['Deterministic', 'Exploratory', 'Conservative'];
-  static const _responseStyles = ['Concise', 'Structured', 'Detailed'];
-  static const _errorModes = ['Surface error', 'Retry once', 'Fallback model'];
-  static const _delegationModes = ['Manual', 'Ask before delegating', 'Auto-delegate'];
+  static const _autonomyModes = ['Assistive', 'Adaptive', 'Autonomous'];
+  static const _delegationModes = [
+    'Disabled',
+    'Ask before delegating',
+    'Automatic',
+  ];
+  static const _planningModes = [
+    'Adaptive',
+    'Direct',
+    'Outline-first',
+    'Step-by-step',
+  ];
+  static const _decompModes = [
+    'Automatic',
+    'Single-step',
+    'Subtask list',
+    'Recursive',
+  ];
+  static const _contextModes = [
+    'Adaptive',
+    'Summary + recent',
+    'Sliding window',
+    'Full thread',
+  ];
+  static const _decisionModes = [
+    'Adaptive',
+    'Deterministic',
+    'Exploratory',
+    'Conservative',
+  ];
+  static const _responseStyles = [
+    'Match Soul',
+    'Concise',
+    'Structured',
+    'Detailed',
+  ];
+  static const _errorModes = [
+    'Retry + Fallback',
+    'Retry once',
+    'Fallback model',
+    'Surface error',
+  ];
 
+  late String? _selectedModelId;
+  late String _autonomy;
+  late String _delegation;
   late String _planning;
   late String _decomp;
   late String _context;
   late String _decision;
   late String _response;
   late String _errorHandling;
-  late String _delegation;
   bool _showAdvanced = false;
   bool _dirty = false;
   bool _saving = false;
@@ -289,31 +330,75 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
   @override
   void initState() {
     super.initState();
+    _syncFromWidget();
+  }
+
+  @override
+  void didUpdateWidget(covariant AgentBrainSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_dirty && oldWidget.brain != widget.brain) {
+      _syncFromWidget();
+    }
+  }
+
+  void _syncFromWidget() {
+    final matched = (widget.brain.primaryModelId != null
+            ? widget.registeredModels
+                .where((m) => m.id == widget.brain.primaryModelId)
+                .firstOrNull
+            : null) ??
+        widget.registeredModels
+            .where(
+              (m) =>
+                  m.modelIdentifier == widget.brain.modelName ||
+                  m.name == widget.brain.modelName,
+            )
+            .firstOrNull;
+    _selectedModelId = matched?.id;
+    _autonomy = _pick(_autonomyModes, widget.brain.autonomyLevel);
+    _delegation = AgentExecutionLayer.normalizeDelegationMode(
+      widget.brain.delegationStrategy,
+    );
     _planning = _pick(_planningModes, widget.brain.planningBehavior);
     _decomp = _pick(_decompModes, widget.brain.taskDecomposition);
     _context = _pick(_contextModes, widget.brain.contextManagement);
     _decision = _pick(_decisionModes, widget.brain.decisionStrategy);
     _response = _pick(_responseStyles, widget.brain.responseStyle);
     _errorHandling = _pick(_errorModes, widget.brain.errorHandling);
-    _delegation = _pick(_delegationModes, widget.brain.delegationStrategy);
   }
 
   String _pick(List<String> options, String value) =>
       options.contains(value) ? value : options.first;
 
+  ProviderConnection? _providerFor(WorkspaceModel m) =>
+      m.providerConnectionId == null
+          ? null
+          : widget.providers
+              .where((p) => p.id == m.providerConnectionId)
+              .firstOrNull;
+
   Widget _drop(
     String label,
     String value,
     List<String> items,
-    ValueChanged<String> onChanged,
-  ) {
+    ValueChanged<String> onChanged, {
+    String? helperText,
+    Key? fieldKey,
+  }) {
     return DropdownButtonFormField<String>(
+      key: fieldKey,
       isExpanded: true,
       initialValue: value,
       dropdownColor: AnticColors.obsidian,
-      decoration: InputDecoration(labelText: label),
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: helperText,
+        helperMaxLines: 2,
+        helperStyle: TextStyle(fontSize: 11, color: AnticColors.textMuted),
+      ),
       items: [
-        for (final item in items) DropdownMenuItem(value: item, child: Text(item)),
+        for (final item in items)
+          DropdownMenuItem(value: item, child: Text(item)),
       ],
       onChanged: (v) {
         if (v != null) {
@@ -326,18 +411,120 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
     );
   }
 
+  Widget _optionCard({
+    required Key cardKey,
+    required String title,
+    required String description,
+    required bool selected,
+    required VoidCallback onTap,
+    String? badge,
+  }) {
+    return InkWell(
+      key: cardKey,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          color: selected
+              ? AnticColors.emerald.withValues(alpha: 0.12)
+              : AnticColors.surfaceInput,
+          border: Border.all(
+            color: selected ? AnticColors.emerald : AnticColors.hairline,
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(
+                selected
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_off_rounded,
+                size: 16,
+                color: selected ? AnticColors.emerald : AnticColors.textMuted,
+              ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: selected
+                              ? AnticColors.emerald
+                              : AnticColors.textPrimary,
+                        ),
+                      ),
+                      if (badge != null) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(
+                              AnticRadii.pill,
+                            ),
+                            color: AnticColors.emerald.withValues(alpha: 0.16),
+                            border: Border.all(
+                              color: AnticColors.emerald.withValues(
+                                alpha: 0.45,
+                              ),
+                            ),
+                          ),
+                          child: Text(
+                            badge,
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.emerald,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    description,
+                    style: TextStyle(
+                      fontSize: 11.2,
+                      color: AnticColors.textSecondary,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
       await widget.onSave(
         widget.brain.copyWith(
+          autonomyLevel: _autonomy,
+          delegationStrategy: _delegation,
           planningBehavior: _planning,
           taskDecomposition: _decomp,
           contextManagement: _context,
           decisionStrategy: _decision,
           responseStyle: _response,
           errorHandling: _errorHandling,
-          delegationStrategy: _delegation,
         ),
       );
       if (mounted) setState(() => _dirty = false);
@@ -348,23 +535,171 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
 
   @override
   Widget build(BuildContext context) {
+    final activeModel = _selectedModelId == null
+        ? null
+        : widget.registeredModels
+            .where((m) => m.id == _selectedModelId)
+            .firstOrNull;
+    final activeProv = activeModel == null ? null : _providerFor(activeModel);
+    final displayModelName = activeModel?.name ??
+        (widget.brain.modelName.isNotEmpty
+            ? widget.brain.modelName
+            : 'No model assigned');
+    final providerKind = activeProv?.kind ??
+        (activeModel?.format == ModelFormat.ollamaBlob
+            ? ProviderKind.ollama
+            : ProviderKind.openaiCompatible);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const AgentConfigHeader(
           title: 'Brain & Execution Strategy',
           subtitle:
-              'Every policy below directly shapes prompt directives, context windowing, retry/fallback recovery, and delegation.',
+              'Configure autonomy, delegation, and execution policies. Model selection lives in Models.',
         ),
-        _drop('Planning behavior', _planning, _planningModes, (v) => _planning = v),
+
+        // ── 1. Read-only Reasoning Model Indicator (links to Models) ────────
+        Container(
+          key: const ValueKey('brain-reasoning-model'),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: AnticColors.surfaceInput,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AnticColors.hairline),
+          ),
+          child: Row(
+            children: [
+              ProviderLogo(kind: providerKind, size: 16),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Reasoning model',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      activeProv != null
+                          ? '$displayModelName  ·  ${activeProv.name}'
+                          : displayModelName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AnticColors.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.onOpenModels != null)
+                TextButton.icon(
+                  onPressed: widget.onOpenModels,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AnticColors.emerald,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.tune_rounded, size: 14),
+                  label: const Text(
+                    'Change in Models',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Gap.md),
+
+        // ── 2. Primary: Autonomy ─────────────────────────────────────────────
+        Text(
+          'Autonomy',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: AnticColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        _optionCard(
+          cardKey: const ValueKey('brain-autonomy-Assistive'),
+          title: 'Assistive',
+          description:
+              'Answers directly and proposes a plan before multi-step edits or delegations. Best for tight human oversight.',
+          selected: _autonomy == 'Assistive',
+          onTap: () => setState(() {
+            _autonomy = 'Assistive';
+            _dirty = true;
+          }),
+        ),
+        const SizedBox(height: 6),
+        _optionCard(
+          cardKey: const ValueKey('brain-autonomy-Adaptive'),
+          title: 'Adaptive',
+          badge: 'Recommended',
+          description:
+              'Handles simple requests directly and automatically plans, uses tools, and decomposes complex tasks.',
+          selected: _autonomy == 'Adaptive',
+          onTap: () => setState(() {
+            _autonomy = 'Adaptive';
+            _dirty = true;
+          }),
+        ),
+        const SizedBox(height: 6),
+        _optionCard(
+          cardKey: const ValueKey('brain-autonomy-Autonomous'),
+          title: 'Autonomous',
+          description:
+              'Pursues goals end-to-end across authorized tools and sub-agents with minimal interruption.',
+          selected: _autonomy == 'Autonomous',
+          onTap: () => setState(() {
+            _autonomy = 'Autonomous';
+            _dirty = true;
+          }),
+        ),
+        const SizedBox(height: Gap.md),
+
+        // ── 3. Primary: Delegation ───────────────────────────────────────────
+        _drop(
+          'Delegation',
+          _delegation,
+          _delegationModes,
+          (v) => _delegation = v,
+          fieldKey: const ValueKey('brain-delegation-primary'),
+          helperText: switch (_delegation) {
+            'Disabled' =>
+              'This agent cannot delegate tasks to subordinate agents.',
+            'Automatic' =>
+              'Automatically delegates subtasks to specialized child agents when authorized.',
+            _ =>
+              'Asks for your confirmation before delegating a subtask to a child agent.',
+          },
+        ),
+        if (!widget.canDelegatePermission && _delegation != 'Disabled') ...[
+          const SizedBox(height: 6),
+          Text(
+            'Note: Delegation is currently blocked by Permissions → "Delegate to sub-agents".',
+            style: TextStyle(fontSize: 11, color: AnticColors.warning),
+          ),
+        ],
         const SizedBox(height: Gap.sm),
-        _drop('Task decomposition', _decomp, _decompModes, (v) => _decomp = v),
-        const SizedBox(height: Gap.sm),
-        _drop('Delegation strategy', _delegation, _delegationModes, (v) => _delegation = v),
-        const SizedBox(height: Gap.sm),
+
+        // ── 4. Collapsed: Advanced Execution Policies ────────────────────────
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
+            key: const ValueKey('brain-advanced-toggle'),
             onPressed: () => setState(() => _showAdvanced = !_showAdvanced),
             icon: Icon(
               _showAdvanced ? Icons.expand_less_rounded : Icons.tune_rounded,
@@ -373,23 +708,99 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
             label: Text(
               _showAdvanced
                   ? 'Hide Advanced Execution Policies'
-                  : 'Advanced Execution Policies (Context, Decision, Error Recovery, Style)',
+                  : 'Advanced Execution Policies',
               style: const TextStyle(fontSize: 11.5),
             ),
           ),
         ),
         if (_showAdvanced) ...[
           const SizedBox(height: Gap.xs),
-          _drop('Context management', _context, _contextModes, (v) => _context = v),
-          const SizedBox(height: Gap.sm),
-          _drop('Decision strategy', _decision, _decisionModes, (v) => _decision = v),
-          const SizedBox(height: Gap.sm),
-          _drop('Error handling & recovery', _errorHandling, _errorModes, (v) => _errorHandling = v),
-          const SizedBox(height: Gap.sm),
-          _drop('Response & output style', _response, _responseStyles, (v) => _response = v),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AnticColors.surfaceInput,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AnticColors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _drop(
+                  'Planning behavior',
+                  _planning,
+                  _planningModes,
+                  (v) => _planning = v,
+                  fieldKey: const ValueKey('brain-adv-planning'),
+                  helperText:
+                      'Adaptive runs simple questions directly and plans complex tasks.',
+                ),
+                const SizedBox(height: Gap.sm),
+                _drop(
+                  'Task decomposition',
+                  _decomp,
+                  _decompModes,
+                  (v) => _decomp = v,
+                  fieldKey: const ValueKey('brain-adv-decomposition'),
+                  helperText:
+                      'Automatic breaks down multi-part tasks only when subtasks help.',
+                ),
+                const SizedBox(height: Gap.sm),
+                _drop(
+                  'Delegation strategy',
+                  _delegation,
+                  _delegationModes,
+                  (v) => _delegation = v,
+                  fieldKey: const ValueKey('brain-adv-delegation'),
+                  helperText:
+                      'Synced with primary Delegation control above.',
+                ),
+                const SizedBox(height: Gap.sm),
+                _drop(
+                  'Context management',
+                  _context,
+                  _contextModes,
+                  (v) => _context = v,
+                  fieldKey: const ValueKey('brain-adv-context'),
+                  helperText:
+                      'Adaptive preserves your initial goal, summarizes older turns, and respects context limits.',
+                ),
+                const SizedBox(height: Gap.sm),
+                _drop(
+                  'Decision strategy',
+                  _decision,
+                  _decisionModes,
+                  (v) => _decision = v,
+                  fieldKey: const ValueKey('brain-adv-decision'),
+                  helperText:
+                      'Adaptive balances consistency and exploration based on the task.',
+                ),
+                const SizedBox(height: Gap.sm),
+                _drop(
+                  'Error handling & recovery',
+                  _errorHandling,
+                  _errorModes,
+                  (v) => _errorHandling = v,
+                  fieldKey: const ValueKey('brain-adv-error'),
+                  helperText:
+                      'Retries recoverable tool/model failures, switches to fallback model if configured, and reports unresolved errors.',
+                ),
+                const SizedBox(height: Gap.sm),
+                _drop(
+                  'Response & output style',
+                  _response,
+                  _responseStyles,
+                  (v) => _response = v,
+                  fieldKey: const ValueKey('brain-adv-response'),
+                  helperText:
+                      'Match Soul defers tone and verbosity to the agent\'s Soul.',
+                ),
+              ],
+            ),
+          ),
         ],
         const SizedBox(height: Gap.md),
         AnticButton(
+          key: const ValueKey('brain-save-btn'),
           label: _dirty ? 'Save Brain Configuration' : 'Save Brain',
           busy: _saving,
           onPressed: _save,
@@ -603,10 +1014,12 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
                 ],
               ),
               const SizedBox(height: Gap.xs),
-              TextField(
+              AnticRichTextEditor(
                 controller: _contentCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(labelText: 'Content'),
+                label: 'Memory Content',
+                hintText: 'Write facts, preferences, or context to remember…',
+                minLines: 4,
+                maxLines: 12,
               ),
               const SizedBox(height: Gap.xs),
               Row(

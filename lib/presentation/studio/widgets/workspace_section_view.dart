@@ -21,13 +21,11 @@ class WorkspaceSectionView extends ConsumerWidget {
     required this.workspace,
     required this.studio,
     required this.controller,
-    required this.onChooseTemplate,
   });
 
   final Workspace workspace;
   final StudioState studio;
   final StudioController controller;
-  final VoidCallback onChooseTemplate;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

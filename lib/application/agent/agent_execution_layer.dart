@@ -1,12 +1,17 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
+import '../../domain/playground/playground_tools.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
+import '../../infrastructure/playground/playground_tool_executor.dart';
+import '../chat/historical_conversation_engine.dart';
+import '../chat/runtime_prompt_builder.dart';
 
 /// Controlled execution contract for authorized agent tools.
 /// Provider adapters never invoke tools directly — all calls pass through
@@ -127,6 +132,10 @@ class AgentExecutionTurnResult {
 /// Orchestrates real end-to-end agentic model interactions where EVERY
 /// configured section (Soul, Brain, Memory, Skills, Knowledge, Tools,
 /// Permissions, Fallback Model) has a concrete runtime effect.
+/// Lightweight runtime classification of incoming user requests used by
+/// Adaptive planning and Automatic task decomposition.
+enum AgentTaskComplexity { simple, complex }
+
 class AgentExecutionLayer {
   const AgentExecutionLayer({
     required this.gateway,
@@ -243,26 +252,145 @@ class AgentExecutionLayer {
       .where((w) => w.length >= 3)
       .toSet();
 
-  /// Shapes the message history according to `brain.contextManagement`.
+  /// Classifies a prompt as [AgentTaskComplexity.simple] or
+  /// [AgentTaskComplexity.complex] so Adaptive planning & Automatic
+  /// decomposition only activate when a request genuinely benefits from them.
+  static AgentTaskComplexity assessTaskComplexity(String prompt) {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return AgentTaskComplexity.simple;
+    final lower = trimmed.toLowerCase();
+    final words = trimmed.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
+    final hasMultiLineList = RegExp(r'(^|\n)\s*([-*]|\d+[.)])\s+').hasMatch(trimmed);
+    final hasMultiStepCue = RegExp(
+      r'\b(step[\s-]by[\s-]step|plan|architect|design|refactor|migrate|implement|compare|audit|investigate|analyze|debug|orchestrate|delegate|workflow|pipeline|roadmap|multi-step)\b',
+    ).hasMatch(lower);
+    final multiPartCues = RegExp(
+      r'\b(and then|after that|first\b.*\bthen\b|finally|also\b.*\band\b)\b',
+    ).hasMatch(lower);
+    final sentenceCount = trimmed
+        .split(RegExp(r'[.!?]+'))
+        .where((s) => s.trim().isNotEmpty)
+        .length;
+    if (hasMultiLineList ||
+        multiPartCues ||
+        words >= 28 ||
+        (hasMultiStepCue && words >= 6) ||
+        sentenceCount >= 3) {
+      return AgentTaskComplexity.complex;
+    }
+    return AgentTaskComplexity.simple;
+  }
+
+  /// Normalizes both current and legacy delegation strategy labels to one of:
+  /// `'Disabled'`, `'Ask before delegating'`, or `'Automatic'`.
+  static String normalizeDelegationMode(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case 'disabled':
+      case 'manual':
+      case 'off':
+        return 'Disabled';
+      case 'automatic':
+      case 'auto-delegate':
+      case 'auto':
+        return 'Automatic';
+      default:
+        return 'Ask before delegating';
+    }
+  }
+
+  /// Returns whether a tool exception looks transient/recoverable (timeout,
+  /// network hiccup, temporary busy/rate-limit) vs permanent (permission,
+  /// schema, missing file, invalid argument).
+  static bool isRecoverableToolError(Object error) {
+    final msg = error.toString().toLowerCase();
+    if (msg.contains('permission denied') ||
+        msg.contains('schema error') ||
+        msg.contains('missing required') ||
+        msg.contains('unknown child agent') ||
+        msg.contains('delegation is disabled') ||
+        msg.contains('denied by user') ||
+        msg.contains('not found')) {
+      return false;
+    }
+    return msg.contains('timeout') ||
+        msg.contains('timed out') ||
+        msg.contains('temporar') ||
+        msg.contains('transient') ||
+        msg.contains('rate limit') ||
+        msg.contains('429') ||
+        msg.contains('503') ||
+        msg.contains('connection reset') ||
+        msg.contains('busy') ||
+        msg.contains('try again');
+  }
+
+  /// Shapes the message history according to `brain.contextManagement` while
+  /// preserving the initial user goal and respecting a character budget.
   static List<AnticInteractionMessage> applyContextPolicy(
     List<AnticInteractionMessage> messages,
-    String contextPolicy,
-  ) {
-    if (contextPolicy == 'Full thread' || messages.length <= 12) {
+    String contextPolicy, {
+    int maxCharsBudget = 24000,
+    int? maxContextTokens,
+  }) {
+    // Derive char budget (~3.5 chars/token, using ~70% of model context window
+    // so system prompt + tools + reply have headroom) when maxContextTokens is
+    // provided, instead of cutting off prematurely at a small fixed message count.
+    final effectiveBudget = maxContextTokens != null && maxContextTokens > 0
+        ? (maxContextTokens * 2.4).round().clamp(16000, 400000)
+        : maxCharsBudget;
+    final totalChars = messages.fold<int>(
+      0,
+      (sum, m) => sum + m.plainText.length,
+    );
+    if (contextPolicy == 'Full thread' && totalChars <= effectiveBudget * 2) {
       return messages;
     }
-    if (contextPolicy == 'Summary + recent') {
-      final recent = messages.sublist(messages.length - 8);
-      final earlierCount = messages.length - 8;
+    if (totalChars <= effectiveBudget &&
+        (maxContextTokens != null || messages.length <= 12)) {
+      return messages;
+    }
+
+    if (contextPolicy == 'Summary + recent' || contextPolicy == 'Adaptive') {
+      final keepRecent = messages.length > 8 ? 8 : messages.length;
+      final splitAt = messages.length - keepRecent;
+      final earlier = messages.sublist(0, splitAt);
+      final recent = messages.sublist(splitAt);
+      if (earlier.isEmpty) return recent;
+
+      // Preserve key highlights from earlier messages so important facts/goals
+      // are never silently dropped.
+      final firstUser = earlier
+          .where((m) => m.role == AnticMessageRole.human)
+          .firstOrNull;
+      final highlights = <String>[];
+      if (firstUser != null && firstUser.plainText.trim().isNotEmpty) {
+        final goal = firstUser.plainText.trim();
+        highlights.add(
+          'Initial goal: ${goal.length > 220 ? '${goal.substring(0, 220)}…' : goal}',
+        );
+      }
+      for (final m in earlier.skip(firstUser != null ? 1 : 0).take(6)) {
+        final t = m.plainText.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (t.isEmpty) continue;
+        final roleLabel = m.role == AnticMessageRole.human ? 'User' : 'Agent';
+        highlights.add(
+          '- $roleLabel: ${t.length > 120 ? '${t.substring(0, 120)}…' : t}',
+        );
+      }
+      final summaryText =
+          '[Earlier conversation summary (${earlier.length} messages condensed by $contextPolicy policy):\n'
+          '${highlights.join('\n')}]';
       return [
-        AnticInteractionMessage.human(
-          '[Earlier context: $earlierCount prior messages condensed by Summary + recent policy]',
-        ),
+        AnticInteractionMessage.human(summaryText),
         ...recent,
       ];
     }
-    // Sliding window (last 12 messages)
-    return messages.sublist(messages.length - 12);
+
+    // Sliding window: preserve first user message + most recent 11 messages.
+    if (messages.length <= 12) return messages;
+    final first = messages.first;
+    final tail = messages.sublist(messages.length - 11);
+    return [first, ...tail];
   }
 
   static String? _validateToolArguments(
@@ -295,6 +423,23 @@ class AgentExecutionLayer {
     ProviderRequestTemplateKind? templateOverride,
     bool stream = false,
     void Function(AnticStreamEvent event)? onStreamEvent,
+    CancelToken? cancelToken,
+    PlaygroundToolExecutor? computerExecutor,
+    PlaygroundToolPermissionPolicy? computerPolicy,
+    ToolApprovalCallback? onComputerApprovalRequired,
+    String? workspaceRootPath,
+    String? userName,
+    String? workspaceName,
+    List<AgentEntity> childAgents = const [],
+    List<AgentEntity> workspaceAgents = const [],
+    Future<String> Function({
+      required String toAgentId,
+      required String prompt,
+    })? onDelegateToChild,
+    Future<bool> Function({
+      required AgentEntity targetAgent,
+      required String task,
+    })? onDelegationApprovalRequired,
   }) async {
     final events = <String>[];
     final executedTools = <String>[];
@@ -309,22 +454,112 @@ class AgentExecutionLayer {
         ? initialMessages.last.plainText
         : '';
 
-    // 1. Soul + Brain execution directives (every Brain setting affects execution)
+    // 1. Soul + Brain adaptive execution directives
     final soul = resources.soul;
     final brain = resources.brain;
+    final autonomy = const {'Assistive', 'Adaptive', 'Autonomous'}
+            .contains(brain.autonomyLevel)
+        ? brain.autonomyLevel
+        : 'Adaptive';
+    final delegationMode = normalizeDelegationMode(brain.delegationStrategy);
+    final taskComplexity = assessTaskComplexity(latestPrompt);
+    final usePlanning = brain.planningBehavior == 'Outline-first' ||
+        brain.planningBehavior == 'Step-by-step' ||
+        (brain.planningBehavior == 'Adaptive' &&
+            taskComplexity == AgentTaskComplexity.complex);
+    final useDecomposition = brain.taskDecomposition == 'Subtask list' ||
+        brain.taskDecomposition == 'Recursive' ||
+        (brain.taskDecomposition == 'Automatic' &&
+            taskComplexity == AgentTaskComplexity.complex);
+    final effectiveMaxIterations = autonomy == 'Assistive'
+        ? (maxIterations > 3 ? 3 : maxIterations)
+        : maxIterations;
+
+    events.add(
+      'Brain policy: autonomy=$autonomy, delegation=$delegationMode, '
+      'complexity=${taskComplexity.name}, planning=${usePlanning ? brain.planningBehavior : 'direct'}, '
+      'decomposition=${useDecomposition ? brain.taskDecomposition : 'none'}',
+    );
+
+    final computerPrompt = computerExecutor != null
+        ? AnticRuntimePromptBuilder.agenticComputerPrompt(
+            workspaceRootPath: workspaceRootPath ?? '',
+            isModelPlayground: false,
+          )
+        : '';
+    const richAndInteractivePrompt =
+        AnticRuntimePromptBuilder.richAndInteractivePrompt;
+
+    final brainDirectives = <String>[
+      switch (autonomy) {
+        'Assistive' =>
+          'Autonomy: Assistive — answer questions directly, propose a plan before making state-changing edits or delegating, and wait for user confirmation on multi-step side effects.',
+        'Autonomous' =>
+          'Autonomy: Autonomous — pursue the user\'s goal end-to-end using authorized tools and sub-agents without unnecessary back-and-forth.',
+        _ =>
+          'Autonomy: Adaptive — handle straightforward requests directly, use tools autonomously for read/analysis tasks, and confirm high-impact changes when appropriate.',
+      },
+      if (usePlanning)
+        'Planning (${brain.planningBehavior}): This task benefits from structured planning—briefly outline your approach before executing.',
+      if (useDecomposition)
+        'Task Decomposition (${brain.taskDecomposition}): Break this complex task into clear, manageable subtasks and work through them systematically.',
+      if (brain.decisionStrategy != 'Adaptive' &&
+          brain.decisionStrategy.isNotEmpty)
+        'Decision Strategy: ${brain.decisionStrategy}.',
+      if (brain.responseStyle != 'Match Soul' &&
+          brain.responseStyle.isNotEmpty)
+        'Response Style: ${brain.responseStyle}.',
+    ];
+
+    final canDelegateByPolicy = resources.permissions.canDelegate &&
+        delegationMode != 'Disabled' &&
+        childAgents.isNotEmpty &&
+        onDelegateToChild != null;
+
+    final userWsHeader = AnticRuntimePromptBuilder.userWorkspaceContext(
+      userName: userName,
+      workspaceName: workspaceName,
+    );
+    final platformContext = AnticRuntimePromptBuilder.anticPlatformContext(
+      workspaceName: workspaceName,
+      workspaceRootPath: workspaceRootPath,
+      isAgentStudio: true,
+    );
+    final p = resources.permissions;
+    final liveConfigSummary =
+        'Your Live ANTIC Configuration Snapshot:\n'
+        '- Assigned Model: ${model.name} (${model.modelIdentifier}) via ${provider.name}'
+        '${fallbackModel != null ? ' | Fallback: ${fallbackModel.name}' : ''}\n'
+        '- Brain: autonomy=$autonomy, delegation=$delegationMode, planning=${brain.planningBehavior}, '
+        'decomposition=${brain.taskDecomposition}, context=${brain.contextManagement}, errorHandling=${brain.errorHandling}\n'
+        '- Memory: retrieval=${brain.memoryRetrievalMode}, retention=${brain.memoryRetentionPolicy}, stored=${resources.memories.length}\n'
+        '- Capabilities: skills=${resources.skills.where((s) => s.enabled).length}, '
+        'knowledge=${resources.knowledgeFiles.length}, '
+        'customTools=${resources.tools.where((t) => t.enabled).length}, '
+        'mcpServers=${resources.mcpServers.length}, '
+        'childAgents=${childAgents.length}\n'
+        '- Effective Permissions: readKnowledge=${p.readKnowledge}, accessMemory=${p.accessMemory}, '
+        'executeTools=${p.executeTools}, allowToolWrite=${p.allowToolWrite}, allowToolDelete=${p.allowToolDelete}, '
+        'writeWorkspaceFiles=${p.writeWorkspaceFiles}, canDelegate=${p.canDelegate}, '
+        'allowExternalNetwork=${p.allowExternalNetwork}, allowScheduled=${p.allowScheduledExecution}, allowEvent=${p.allowEventExecution}';
+
     final systemParts = <String>[
+      'You are "${agent.name}" (${agent.type.label}), an AI agent inside ANTIC.',
+      if (userWsHeader.isNotEmpty) userWsHeader,
+      platformContext,
+      liveConfigSummary,
       if (soul.purpose.isNotEmpty) 'Purpose: ${soul.purpose}',
       if (soul.personality.isNotEmpty) 'Personality: ${soul.personality}',
       if (soul.systemInstructions.isNotEmpty) soul.systemInstructions,
       if (soul.behavioralPrinciples.isNotEmpty)
         'Behavioral Principles: ${soul.behavioralPrinciples}',
       if (soul.constraints.isNotEmpty) 'Constraints: ${soul.constraints}',
-      'Execution Policies: '
-          'Planning=${brain.planningBehavior}; '
-          'Decomposition=${brain.taskDecomposition}; '
-          'Delegation=${brain.delegationStrategy}; '
-          'Decision=${brain.decisionStrategy}; '
-          'ResponseStyle=${brain.responseStyle}.',
+      brainDirectives.join('\n'),
+      if (computerPrompt.isNotEmpty) computerPrompt,
+      if (canDelegateByPolicy)
+        'Subordinate Agents Available for Delegation (mode: $delegationMode — use `delegate_to_agent` when a specialist child agent is the best fit):\n'
+            '${childAgents.map((c) => '- id="${c.id}" | name="${c.name}" | role="${c.type.label}"${(c.description ?? '').trim().isNotEmpty ? ' | purpose="${c.description!.trim()}"' : ''}').join('\n')}',
+      richAndInteractivePrompt,
     ];
 
     // 2. Enabled Skills loaded into execution context
@@ -383,37 +618,211 @@ class AgentExecutionLayer {
     ];
 
     // 5. Enabled Tools with real parsed JSON input schemas
-    final enabledTools =
-        (resources.permissions.executeTools && brain.toolCallingEnabled)
+    // Merge agent-specific tools + built-in computer tools (Agentic by default).
+    // IMPORTANT: Strictly isolate Agent Studio from Model Playground chats by
+    // disabling PlaygroundToolExecutor's conversation recall (`allowConversationRecall: false`).
+    // Agent Studio provides its own agent-scoped `search_conversations` /
+    // `get_conversation_messages` backed exclusively by this agent's chats.
+    final baseComputerPolicy = computerPolicy ??
+        PlaygroundToolPermissionPolicy(
+          allowFilesystemRead: true,
+          allowFilesystemWrite: resources.permissions.allowToolWrite,
+          allowFilesystemDelete: resources.permissions.allowToolDelete,
+          allowOutsideWorkspaceAccess: true,
+          requireApprovalForOutsideWorkspace: true,
+          allowTerminal: true,
+          allowDevTools: true,
+          allowConversationRecall: false,
+          allowWebSearch: false,
+        );
+    final effectiveComputerPolicy = baseComputerPolicy.copyWith(
+      allowConversationRecall: false,
+    );
+    final agentToolDefs = (resources.permissions.executeTools &&
+            brain.toolCallingEnabled)
         ? resources.tools
-              .where((t) => t.enabled)
-              .map((t) {
-                Map<String, dynamic> schema = const {
-                  'type': 'object',
-                  'properties': {},
-                };
-                try {
-                  final decoded = jsonDecode(t.inputSchemaJson);
-                  if (decoded is Map<String, dynamic>) schema = decoded;
-                } catch (_) {}
-                return AnticToolDefinition(
-                  name: t.name,
-                  description: t.description.isEmpty
-                      ? 'Agent tool ${t.name}'
-                      : t.description,
-                  parametersSchema: schema,
-                  requiresWrite:
-                      t.permissionLevel.toLowerCase() == 'write' ||
-                      t.permissionLevel.toLowerCase() == 'elevated' ||
-                      t.name.startsWith('save_') ||
-                      t.name.startsWith('write_'),
-                  requiresDelete:
-                      t.permissionLevel.toLowerCase() == 'delete' ||
-                      t.name.startsWith('delete_'),
-                );
-              })
-              .toList(growable: false)
+            .where((t) => t.enabled)
+            .map((t) {
+              Map<String, dynamic> schema = const {
+                'type': 'object',
+                'properties': {},
+              };
+              try {
+                final decoded = jsonDecode(t.inputSchemaJson);
+                if (decoded is Map<String, dynamic>) schema = decoded;
+              } catch (_) {}
+              return AnticToolDefinition(
+                name: t.name,
+                description: t.description.isEmpty
+                    ? 'Agent tool ${t.name}'
+                    : t.description,
+                parametersSchema: schema,
+                requiresWrite:
+                    t.permissionLevel.toLowerCase() == 'write' ||
+                    t.permissionLevel.toLowerCase() == 'elevated' ||
+                    t.name.startsWith('save_') ||
+                    t.name.startsWith('write_'),
+                requiresDelete:
+                    t.permissionLevel.toLowerCase() == 'delete' ||
+                    t.name.startsWith('delete_'),
+              );
+            })
+            .toList(growable: false)
         : const <AnticToolDefinition>[];
+
+    final computerToolDefs = (computerExecutor != null &&
+            resources.permissions.executeTools &&
+            brain.toolCallingEnabled)
+        ? computerExecutor.availableTools(effectiveComputerPolicy)
+        : const <AnticToolDefinition>[];
+    final agentToolNames = {for (final t in agentToolDefs) t.name};
+    final computerToolNames = <String>{};
+    final enabledTools = <AnticToolDefinition>[...agentToolDefs];
+    for (final ct in computerToolDefs) {
+      if (!agentToolNames.contains(ct.name)) {
+        enabledTools.add(ct);
+        computerToolNames.add(ct.name);
+      }
+    }
+    if (repo != null &&
+        resources.permissions.accessMemory &&
+        !agentToolNames.contains('search_conversations')) {
+      enabledTools.add(
+        const AnticToolDefinition(
+          name: 'search_conversations',
+          description:
+              'Chronologically list or search THIS agent\'s own past conversations (paginated, supports oldest_first and date range, returns coverage metadata).',
+          parametersSchema: {
+            'type': 'object',
+            'properties': {
+              'query': {
+                'type': 'string',
+                'description': 'Optional keyword filter (empty lists all conversations).',
+              },
+              'oldest_first': {
+                'type': 'boolean',
+                'description': 'If true, returns conversations starting from the very first conversation chronologically.',
+              },
+              'offset': {'type': 'integer', 'description': 'Pagination offset (default 0).'},
+              'limit': {'type': 'integer', 'description': 'Page size (default 20, max 100).'},
+              'date_from': {'type': 'string', 'description': 'Optional ISO-8601 start date.'},
+              'date_to': {'type': 'string', 'description': 'Optional ISO-8601 end date.'},
+            },
+          },
+        ),
+      );
+    }
+    if (repo != null &&
+        resources.permissions.accessMemory &&
+        !agentToolNames.contains('search_messages')) {
+      enabledTools.add(
+        const AnticToolDefinition(
+          name: 'search_messages',
+          description:
+              'Full-text and semantic search across ALL historical messages of THIS agent (paginated, supports chronological order and date filters).',
+          parametersSchema: {
+            'type': 'object',
+            'properties': {
+              'query': {'type': 'string', 'description': 'Search query or topic.'},
+              'chronological': {'type': 'boolean', 'description': 'Sort hits oldest-to-newest.'},
+              'offset': {'type': 'integer', 'description': 'Pagination offset (default 0).'},
+              'limit': {'type': 'integer', 'description': 'Page size (default 20, max 100).'},
+              'date_from': {'type': 'string', 'description': 'Optional ISO-8601 start date.'},
+              'date_to': {'type': 'string', 'description': 'Optional ISO-8601 end date.'},
+            },
+            'required': ['query'],
+          },
+        ),
+      );
+    }
+    if (repo != null &&
+        resources.permissions.accessMemory &&
+        !agentToolNames.contains('get_conversation_messages')) {
+      enabledTools.add(
+        const AnticToolDefinition(
+          name: 'get_conversation_messages',
+          description:
+              'Paginated retrieval of original messages from one of THIS agent\'s conversations by conversation_id.',
+          parametersSchema: {
+            'type': 'object',
+            'properties': {
+              'conversation_id': {
+                'type': 'string',
+                'description': 'ID of a conversation returned by search_conversations.',
+              },
+              'offset': {'type': 'integer', 'description': 'Message offset (default 0).'},
+              'limit': {'type': 'integer', 'description': 'Max messages per page (default 50, max 200).'},
+            },
+            'required': ['conversation_id'],
+          },
+        ),
+      );
+    }
+    if (repo != null &&
+        resources.permissions.accessMemory &&
+        !agentToolNames.contains('analyze_conversation_history')) {
+      enabledTools.add(
+        const AnticToolDefinition(
+          name: 'analyze_conversation_history',
+          description:
+              'Dedicated Historical Analysis Mode: processes 100% of THIS agent\'s available conversations chronologically in batches and returns exact coverage stats, date range, recurring themes, projects, confirmed decisions with conversation/message IDs, unresolved problems, priority evolution, and missing historical gaps.',
+          parametersSchema: {
+            'type': 'object',
+            'properties': {
+              'include_archived': {'type': 'boolean', 'description': 'Include archived chats (default true).'},
+            },
+          },
+        ),
+      );
+    }
+    if (!agentToolNames.contains('inspect_self_config')) {
+      enabledTools.add(
+        const AnticToolDefinition(
+          name: 'inspect_self_config',
+          description:
+              'Read-only inspection of this agent\'s live ANTIC configuration (Soul, Brain, Models, Memory, Skills, Tools, MCP, Knowledge, Permissions).',
+          parametersSchema: {'type': 'object', 'properties': {}},
+        ),
+      );
+    }
+    if (!agentToolNames.contains('list_workspace_agents')) {
+      enabledTools.add(
+        const AnticToolDefinition(
+          name: 'list_workspace_agents',
+          description:
+              'Read-only listing of all agents in the current ANTIC workspace (id, name, role, parentId, status, description).',
+          parametersSchema: {'type': 'object', 'properties': {}},
+        ),
+      );
+    }
+    if (canDelegateByPolicy && !agentToolNames.contains('delegate_to_agent')) {
+      final rosterSummary = childAgents
+          .map((c) => '${c.name} (id=${c.id})')
+          .join(', ');
+      enabledTools.add(
+        AnticToolDefinition(
+          name: 'delegate_to_agent',
+          description:
+              'Autonomously delegate a subtask to a specialized child agent and receive its response. '
+              'Available child agents: $rosterSummary.',
+          parametersSchema: {
+            'type': 'object',
+            'properties': {
+              'to_agent_id': {
+                'type': 'string',
+                'description':
+                    'Exact id (or name) of the target child agent from the available child agents list.',
+              },
+              'task': {
+                'type': 'string',
+                'description': 'Clear instructions or question for the child agent.',
+              },
+            },
+            'required': ['to_agent_id', 'task'],
+          },
+        ),
+      );
+    }
 
     final toolIndex = {for (final t in enabledTools) t.name: t};
     final toolEntities = {for (final t in resources.tools) t.name: t};
@@ -426,7 +835,7 @@ class AgentExecutionLayer {
     var iteration = 0;
     AnticInteractionResponse? lastResponse;
 
-    while (iteration < maxIterations) {
+    while (iteration < effectiveMaxIterations) {
       iteration++;
       events.add(
         'Step $iteration: Invoking ${model.modelIdentifier} via ${provider.name}',
@@ -451,20 +860,54 @@ class AgentExecutionLayer {
           request: req,
           provider: provider,
           templateOverride: templateOverride,
+          cancelToken: cancelToken,
           onStreamEvent: onStreamEvent,
         );
       } catch (e) {
-        if (brain.errorHandling == 'Retry once') {
-          events.add('Primary call failed; retrying once per Brain policy…');
-          res = await gateway.executeInteraction(
-            request: req,
-            provider: provider,
-            templateOverride: templateOverride,
-            onStreamEvent: onStreamEvent,
-          );
-        } else if (brain.errorHandling == 'Fallback model' &&
+        if (cancelToken?.isCancelled == true) rethrow;
+        final allowRetry = brain.errorHandling == 'Retry once' ||
+            brain.errorHandling == 'Retry + Fallback';
+        final allowFallback = (brain.errorHandling == 'Fallback model' ||
+                brain.errorHandling == 'Retry + Fallback') &&
             fallbackModel != null &&
-            fallbackProvider != null) {
+            fallbackProvider != null;
+        if (allowRetry) {
+          events.add('Primary call failed; retrying once per Brain policy…');
+          try {
+            res = await gateway.executeInteraction(
+              request: req,
+              provider: provider,
+              templateOverride: templateOverride,
+              cancelToken: cancelToken,
+              onStreamEvent: onStreamEvent,
+            );
+          } catch (retryErr) {
+            if (allowFallback) {
+              events.add(
+                'Retry failed; switching to fallback model ${fallbackModel.modelIdentifier}…',
+              );
+              res = await gateway.executeInteraction(
+                request: AnticInteractionRequest(
+                  modelIdentifier: fallbackModel.modelIdentifier,
+                  systemInstructions: req.systemInstructions,
+                  memoryContext: req.memoryContext,
+                  messages: req.messages,
+                  tools: req.tools,
+                  reasoning: req.reasoning,
+                  temperature: req.temperature,
+                  topP: req.topP,
+                  maxTokens: req.maxTokens,
+                  stream: req.stream,
+                ),
+                provider: fallbackProvider,
+                cancelToken: cancelToken,
+                onStreamEvent: onStreamEvent,
+              );
+            } else {
+              rethrow;
+            }
+          }
+        } else if (allowFallback) {
           events.add(
             'Primary call failed; switching to fallback model ${fallbackModel.modelIdentifier}…',
           );
@@ -482,6 +925,7 @@ class AgentExecutionLayer {
               stream: req.stream,
             ),
             provider: fallbackProvider,
+            cancelToken: cancelToken,
             onStreamEvent: onStreamEvent,
           );
         } else {
@@ -587,12 +1031,240 @@ class AgentExecutionLayer {
 
         try {
           events.add('Executing authorized tool: ${call.name}');
-          final out = await toolExecutor.execute(
-            agentId: agent.id,
-            workspaceId: agent.workspaceId,
-            call: call,
-            resources: resources,
-          );
+          Future<String> invokeToolOnce() async {
+            if ((call.name == 'search_conversations' ||
+                    call.name == 'search_messages' ||
+                    call.name == 'get_conversation_messages' ||
+                    call.name == 'analyze_conversation_history') &&
+                repo != null) {
+              // Build agent-isolated historical index on demand from Drift.
+              final records = <HistoricalConversationRecord>[];
+              for (final c in resources.conversations) {
+                final msgs = await repo!.listMessages(c.id);
+                records.add(
+                  HistoricalConversationRecord(
+                    id: c.id,
+                    title: c.title,
+                    createdAt: msgs.isNotEmpty
+                        ? msgs.first.createdAt
+                        : c.updatedAt,
+                    updatedAt: c.updatedAt,
+                    channel: c.channel.name,
+                    messages: [
+                      for (final m in msgs)
+                        HistoricalMessageRecord(
+                          id: m.id,
+                          conversationId: m.conversationId,
+                          role: m.role,
+                          content: m.content,
+                          createdAt: m.createdAt,
+                        ),
+                    ],
+                  ),
+                );
+              }
+              final histEngine = HistoricalConversationEngine()..sync(records);
+              DateTime? parseDate(Object? v) =>
+                  v == null ? null : DateTime.tryParse(v.toString());
+
+              if (call.name == 'search_conversations') {
+                return jsonEncode(
+                  histEngine.listConversations(
+                    query: call.arguments['query']?.toString() ?? '',
+                    oldestFirst: call.arguments['oldest_first'] == true,
+                    offset: (call.arguments['offset'] as num?)?.toInt() ?? 0,
+                    limit: (call.arguments['limit'] as num?)?.toInt() ?? 20,
+                    dateFrom: parseDate(call.arguments['date_from']),
+                    dateTo: parseDate(call.arguments['date_to']),
+                  ),
+                );
+              } else if (call.name == 'search_messages') {
+                return jsonEncode(
+                  histEngine.searchMessages(
+                    query: call.arguments['query']?.toString() ?? '',
+                    chronological: call.arguments['chronological'] == true,
+                    offset: (call.arguments['offset'] as num?)?.toInt() ?? 0,
+                    limit: (call.arguments['limit'] as num?)?.toInt() ?? 20,
+                    dateFrom: parseDate(call.arguments['date_from']),
+                    dateTo: parseDate(call.arguments['date_to']),
+                  ),
+                );
+              } else if (call.name == 'get_conversation_messages') {
+                final cid =
+                    call.arguments['conversation_id']?.toString().trim() ?? '';
+                if (!resources.conversations.any((c) => c.id == cid)) {
+                  throw Exception(
+                    'Conversation "$cid" does not belong to ${agent.name}.',
+                  );
+                }
+                return jsonEncode(
+                  histEngine.getConversationMessages(
+                    conversationId: cid,
+                    offset: (call.arguments['offset'] as num?)?.toInt() ?? 0,
+                    limit: (call.arguments['limit'] as num?)?.toInt() ?? 50,
+                  ),
+                );
+              } else {
+                final analysis = histEngine.analyzeFullHistory(
+                  includeArchived: call.arguments['include_archived'] != false,
+                );
+                return jsonEncode(analysis.toJson());
+              }
+            } else if (call.name == 'inspect_self_config') {
+              return jsonEncode({
+                'agent': {
+                  'id': agent.id,
+                  'name': agent.name,
+                  'role': agent.type.label,
+                  'parentId': agent.parentId,
+                  'description': agent.description,
+                },
+                'model': {
+                  'primary': model.name,
+                  'identifier': model.modelIdentifier,
+                  'provider': provider.name,
+                  'fallback': fallbackModel?.name,
+                  'temperature': brain.temperature,
+                  'topP': brain.topP,
+                  'maxTokens': brain.maxTokens,
+                  'reasoningMode': brain.reasoningMode,
+                },
+                'brain': {
+                  'autonomy': autonomy,
+                  'delegation': delegationMode,
+                  'planning': brain.planningBehavior,
+                  'decomposition': brain.taskDecomposition,
+                  'contextManagement': brain.contextManagement,
+                  'decisionStrategy': brain.decisionStrategy,
+                  'errorHandling': brain.errorHandling,
+                  'responseStyle': brain.responseStyle,
+                },
+                'permissions': {
+                  'readKnowledge': p.readKnowledge,
+                  'accessMemory': p.accessMemory,
+                  'executeTools': p.executeTools,
+                  'allowToolWrite': p.allowToolWrite,
+                  'allowToolDelete': p.allowToolDelete,
+                  'writeWorkspaceFiles': p.writeWorkspaceFiles,
+                  'canDelegate': p.canDelegate,
+                  'canCommunicate': p.canCommunicate,
+                  'allowExternalNetwork': p.allowExternalNetwork,
+                  'allowManualExecution': p.allowManualExecution,
+                  'allowScheduledExecution': p.allowScheduledExecution,
+                  'allowEventExecution': p.allowEventExecution,
+                },
+                'counts': {
+                  'memories': resources.memories.length,
+                  'skills': activeSkills.length,
+                  'knowledgeFiles': resources.knowledgeFiles.length,
+                  'customTools': resources.tools.length,
+                  'mcpServers': resources.mcpServers.length,
+                  'childAgents': childAgents.length,
+                },
+              });
+            } else if (call.name == 'list_workspace_agents') {
+              final all = workspaceAgents.isNotEmpty
+                  ? workspaceAgents
+                  : [agent, ...childAgents];
+              return jsonEncode([
+                for (final a in all)
+                  {
+                    'id': a.id,
+                    'name': a.name,
+                    'role': a.type.label,
+                    'parentId': a.parentId,
+                    'status': a.status.name,
+                    'description': a.description ?? '',
+                    'isSelf': a.id == agent.id,
+                  },
+              ]);
+            } else if (call.name == 'delegate_to_agent') {
+              if (!canDelegateByPolicy) {
+                throw Exception(
+                  'Delegation is disabled by Brain/Permissions policy.',
+                );
+              }
+              final rawTarget =
+                  call.arguments['to_agent_id']?.toString().trim() ?? '';
+              final task = call.arguments['task']?.toString().trim() ?? '';
+              final target = childAgents
+                  .where(
+                    (c) =>
+                        c.id == rawTarget ||
+                        c.name.toLowerCase() == rawTarget.toLowerCase(),
+                  )
+                  .firstOrNull;
+              if (target == null) {
+                throw Exception(
+                  'Unknown child agent "$rawTarget". Available: ${childAgents.map((c) => '${c.name} (${c.id})').join(', ')}',
+                );
+              }
+              final needsApproval = delegationMode == 'Ask before delegating' ||
+                  autonomy == 'Assistive';
+              if (needsApproval) {
+                bool approved = false;
+                if (onDelegationApprovalRequired != null) {
+                  approved = await onDelegationApprovalRequired(
+                    targetAgent: target,
+                    task: task,
+                  );
+                } else if (onComputerApprovalRequired != null) {
+                  approved = await onComputerApprovalRequired(
+                    ToolApprovalRequest(
+                      id: call.id,
+                      toolName: 'delegate_to_agent',
+                      summary: 'Delegate task to ${target.name}?',
+                      detail: task,
+                      riskLevel: ToolRiskLevel.low,
+                    ),
+                  );
+                }
+                if (!approved) {
+                  throw Exception(
+                    'Delegation to "${target.name}" was denied by user approval policy.',
+                  );
+                }
+              }
+              events.add('Delegating to ${target.name} ($delegationMode)');
+              return onDelegateToChild(toAgentId: target.id, prompt: task);
+            } else if (computerExecutor != null &&
+                computerToolNames.contains(call.name)) {
+              final record = await computerExecutor.executeCall(
+                call: call,
+                policy: effectiveComputerPolicy,
+                onApprovalRequired: onComputerApprovalRequired,
+                cancelToken: cancelToken,
+              );
+              if (record.status == ToolExecutionStatus.failed ||
+                  record.status == ToolExecutionStatus.denied) {
+                throw Exception(record.output);
+              }
+              return record.output;
+            } else {
+              return toolExecutor.execute(
+                agentId: agent.id,
+                workspaceId: agent.workspaceId,
+                call: call,
+                resources: resources,
+              );
+            }
+          }
+
+          String out;
+          try {
+            out = await invokeToolOnce();
+          } catch (firstErr) {
+            final allowToolRetry = brain.errorHandling == 'Retry + Fallback' ||
+                brain.errorHandling == 'Retry once';
+            if (allowToolRetry && isRecoverableToolError(firstErr)) {
+              events.add(
+                'Recoverable tool failure on "${call.name}"; retrying once…',
+              );
+              out = await invokeToolOnce();
+            } else {
+              rethrow;
+            }
+          }
           executedTools.add(call.name);
           final ent = toolEntities[call.name];
           if (repo != null && ent != null) {
@@ -628,9 +1300,52 @@ class AgentExecutionLayer {
       }
     }
 
+    // If the tool loop hit effectiveMaxIterations while still emitting tool
+    // calls (leaving lastResponse.text empty with only reasoning), run one
+    // final synthesis turn with tools disabled so the user ALWAYS receives a
+    // complete final answer instead of a truncated thought-only bubble.
+    if (lastResponse != null &&
+        (lastResponse.text.trim().isEmpty || lastResponse.hasToolCalls) &&
+        cancelToken?.isCancelled != true) {
+      events.add(
+        'Reached maxIterations ($effectiveMaxIterations); running final synthesis turn without tools…',
+      );
+      thread.add(
+        AnticInteractionMessage.human(
+          'You have gathered enough tool results. Stop calling tools and now write your complete final answer for the user.',
+        ),
+      );
+      try {
+        final finalSynth = await gateway.executeInteraction(
+          request: AnticInteractionRequest(
+            modelIdentifier: model.modelIdentifier,
+            systemInstructions: systemParts.join('\n\n'),
+            memoryContext: memoryLines,
+            messages: List.unmodifiable(thread),
+            tools: const [],
+            reasoning: reasoning ?? const AnticReasoningConfig(),
+            temperature: brain.temperature,
+            topP: brain.topP,
+            maxTokens: brain.maxTokens,
+            stream: stream,
+          ),
+          provider: provider,
+          templateOverride: templateOverride,
+          cancelToken: cancelToken,
+          onStreamEvent: onStreamEvent,
+        );
+        if (finalSynth.text.trim().isNotEmpty) {
+          lastResponse = finalSynth;
+          iteration++;
+        }
+      } catch (e) {
+        events.add('Final synthesis turn failed: $e');
+      }
+    }
+
     return AgentExecutionTurnResult(
       finalResponse: lastResponse ?? const AnticInteractionResponse(),
-      timelineEvents: [...events, 'Stopped after maxIterations ($maxIterations)'],
+      timelineEvents: [...events, 'Completed after $iteration step(s)'],
       executedToolNames: executedTools,
       retrievedMemories: retrievedMemories,
       loadedSkillNames: activeSkills.map((s) => s.name).toList(),

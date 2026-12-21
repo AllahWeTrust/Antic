@@ -802,17 +802,20 @@ class _MemorySectionState extends State<_MemorySection> {
             )
           else
             for (final m in filtered)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(m.title),
-                subtitle: Text(
-                  m.content,
-                  style: TextStyle(color: AnticColors.textSecondary),
-                ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  color: AnticColors.danger,
-                  onPressed: () => widget.onDelete(m.id),
+              Material(
+                type: MaterialType.transparency,
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(m.title),
+                  subtitle: Text(
+                    m.content,
+                    style: TextStyle(color: AnticColors.textSecondary),
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    color: AnticColors.danger,
+                    onPressed: () => widget.onDelete(m.id),
+                  ),
                 ),
               ),
         ],
@@ -1014,17 +1017,20 @@ class _McpSectionState extends State<_McpSection> {
             )
           else
             for (final s in widget.servers)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('${s.name}  ·  ${s.status}'),
-                subtitle: Text(
-                  s.endpoint,
-                  style: TextStyle(color: AnticColors.textSecondary),
-                ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  color: AnticColors.danger,
-                  onPressed: () => widget.onDelete(s.id),
+              Material(
+                type: MaterialType.transparency,
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${s.name}  ·  ${s.status}'),
+                  subtitle: Text(
+                    s.endpoint,
+                    style: TextStyle(color: AnticColors.textSecondary),
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    color: AnticColors.danger,
+                    onPressed: () => widget.onDelete(s.id),
+                  ),
                 ),
               ),
         ],
@@ -1103,18 +1109,21 @@ class _KnowledgeSectionState extends State<_KnowledgeSection> {
             )
           else
             for (final f in widget.files)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.description_outlined,
-                  color: AnticColors.gold,
-                ),
-                title: Text(f.name),
-                subtitle: Text('${f.sourceType} · ${f.sizeLabel}'),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  color: AnticColors.danger,
-                  onPressed: () => widget.onDelete(f.id),
+              Material(
+                type: MaterialType.transparency,
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.description_outlined,
+                    color: AnticColors.gold,
+                  ),
+                  title: Text(f.name),
+                  subtitle: Text('${f.sourceType} · ${f.sizeLabel}'),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    color: AnticColors.danger,
+                    onPressed: () => widget.onDelete(f.id),
+                  ),
                 ),
               ),
         ],

@@ -20,11 +20,13 @@ import '../../../domain/model/model_specification.dart';
 import '../../../domain/model/model_types.dart';
 import '../../../domain/model/ollama_catalog.dart';
 import '../../../domain/runtime/hardware_profile.dart';
+import '../../../domain/runtime/model_workflow_resolver.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/model/model_acquisition_service.dart';
 import '../../../infrastructure/model/ollama_web_catalog_adapter.dart';
 import 'inference_engine_config_panel.dart';
+import 'model_edit_dialog.dart';
 import 'model_info_panel.dart';
 import 'model_playground_view.dart';
 import 'universal_connector_view.dart';
@@ -89,7 +91,7 @@ class _ModelsHubViewState extends ConsumerState<ModelsHubView> {
 // 1. UNIFIED MODELS HUB (Card 1: Local | Cloud Switch; Card 2: All Models)
 // ─────────────────────────────────────────────────────────────────────────────
 
-enum _AcquireMode { huggingFace, ollama, github, directUrl, localImport }
+enum _AcquireMode { huggingFace, ollama, directUrl, localImport }
 
 class _ModelHubTab extends ConsumerStatefulWidget {
   const _ModelHubTab({
@@ -155,12 +157,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
   OllamaModelInspection? _ollamaInspection;
   bool _ollamaLoading = false;
   String? _ollamaError;
-
-  // GitHub
-  final _ghRepoCtrl = TextEditingController();
-  List<RemoteModelArtifact> _ghAssets = const [];
-  bool _ghLoading = false;
-  String? _ghError;
 
   // Direct URL
   final _directUrlCtrl = TextEditingController();
@@ -314,7 +310,282 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
         'This repository is a ${role.label}, not a standalone executable model.',
       );
     }
+    if (meta.gated && _hfTokenCtrl.text.trim().isEmpty) {
+      issues.add(
+        'Gated Hugging Face repository — authorize access on Hugging Face and enter a valid HF token above before downloading.',
+      );
+    }
     return issues;
+  }
+
+  Widget _buildHfWorkflowPlanCard() {
+    final meta = _hfMeta;
+    if (meta == null || _hfFiles.isEmpty) return const SizedBox.shrink();
+
+    final hasComfyUiConnected = widget.hub.providers.any(
+      (p) => p.kind == ProviderKind.comfyUi && p.isConnected,
+    );
+    final plan = ModelWorkflowResolver.resolve(
+      repoId: meta.repoId,
+      files: [
+        for (final f in _hfFiles)
+          WorkflowFileEntry(
+            path: f.path,
+            sizeBytes: f.sizeBytes,
+            quantization: f.quantization,
+          ),
+      ],
+      pipelineTag: meta.pipelineTag,
+      pipelineClassName: meta.pipelineClassName,
+      architecture: meta.architecture,
+      tags: meta.tags,
+      modelCardExcerpt: meta.modelCardExcerpt,
+      isGated: meta.gated,
+      hasAuthToken: _hfTokenCtrl.text.trim().isNotEmpty,
+      hasComfyUiConnected: hasComfyUiConnected,
+    );
+
+    if (plan.dependencies.isEmpty) return const SizedBox.shrink();
+
+    final rt = ref.watch(managedRuntimeStateProvider).asData?.value ??
+        ref.read(managedRuntimeManagerProvider).state;
+    final availDisk = rt.hardwareProfile?.availableDiskBytes ?? 0;
+    final diskCheck = availDisk > 0 && plan.mandatoryInstallBytes > 0
+        ? plan.checkDiskSpace(availDisk)
+        : null;
+    final mandatoryGb =
+        (plan.mandatoryInstallBytes / (1024 * 1024 * 1024)).toStringAsFixed(2);
+    final runtimeColor = plan.runtimeExecutableNow
+        ? AnticColors.emerald
+        : AnticColors.heritageGold;
+
+    Widget rolePill(String label, int count, Color color) {
+      if (count <= 0) return const SizedBox.shrink();
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(AnticRadii.pill),
+          border: Border.all(color: color.withValues(alpha: 0.4)),
+        ),
+        child: Text(
+          '$label ($count)',
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            color: color,
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const ValueKey('hf-workflow-plan-card'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceInput,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Workflow Plan · ${plan.canonicalModelName}',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AnticColors.textPrimary,
+                ),
+              ),
+              rolePill(plan.recommendedFramework, 1, AnticColors.emerald),
+              if (plan.selectedPrecision.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AnticColors.surfaceRaised,
+                    borderRadius: BorderRadius.circular(AnticRadii.pill),
+                    border: Border.all(color: AnticColors.hairline),
+                  ),
+                  child: Text(
+                    'Default: ${plan.selectedPrecision}',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: AnticColors.textSecondary,
+                    ),
+                  ),
+                ),
+              if (plan.mandatoryInstallBytes > 0)
+                Text(
+                  'Mandatory install: $mandatoryGb GB',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AnticColors.textSecondary,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          // Runtime compatibility status (separated from model recognition)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                plan.runtimeExecutableNow
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.info_outline_rounded,
+                size: 14,
+                color: runtimeColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  plan.runtimeCompatibilityReason,
+                  style: TextStyle(
+                    fontSize: 11.2,
+                    color: runtimeColor,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (plan.requiredComfyUiNodes.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Required ComfyUI nodes: ${plan.requiredComfyUiNodes.join(", ")}',
+              style: TextStyle(
+                fontSize: 10.8,
+                color: AnticColors.textMuted,
+              ),
+            ),
+          ],
+          if (plan.requiresAuthentication &&
+              _hfTokenCtrl.text.trim().isEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.lock_outline_rounded,
+                  size: 14,
+                  color: AnticColors.heritageGold,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    plan.authenticationReason.isNotEmpty
+                        ? plan.authenticationReason
+                        : 'Gated repository — accept the license on Hugging Face and provide a valid HF access token.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AnticColors.heritageGold,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (diskCheck != null && !diskCheck.sufficient) ...[
+            const SizedBox(height: 6),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.disc_full_outlined,
+                  size: 14,
+                  color: AnticColors.danger,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    diskCheck.message,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AnticColors.danger,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              rolePill(
+                'Mandatory',
+                plan.mandatoryDependencies.length,
+                AnticColors.emerald,
+              ),
+              rolePill(
+                'Optional Variants',
+                plan.optionalDependencies.length,
+                AnticColors.textSecondary,
+              ),
+              rolePill(
+                'LoRAs',
+                plan.loraDependencies.length,
+                AnticColors.heritageGold,
+              ),
+              rolePill(
+                'Auxiliary / Upscalers',
+                plan.auxiliaryDependencies.length,
+                AnticColors.textMuted,
+              ),
+            ],
+          ),
+          if (plan.mandatoryDependencies.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            for (final dep in plan.mandatoryDependencies)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.check_rounded,
+                      size: 12,
+                      color: AnticColors.emerald,
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        '${dep.path.split('/').last}  ·  ${dep.role.label}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AnticColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                    if (dep.sizeBytes > 0)
+                      Text(
+                        '${(dep.sizeBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: AnticColors.textMuted,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
   }
 
   @override
@@ -369,7 +640,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     _ollamaVariantsCancel?.cancel('Disposed');
     _ollamaEndpointCtrl.dispose();
     _ollamaModelCtrl.dispose();
-    _ghRepoCtrl.dispose();
     _directUrlCtrl.dispose();
     _directNameCtrl.dispose();
     _directShaCtrl.dispose();
@@ -645,31 +915,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     ),
   );
 
-  Future<void> _inspectGitHub() async {
-    final repo = _ghRepoCtrl.text.trim();
-    if (repo.isEmpty) return;
-    setState(() {
-      _ghLoading = true;
-      _ghError = null;
-    });
-    try {
-      final assets = await ref
-          .read(modelAcquisitionServiceProvider)
-          .listGitHubReleaseAssets(repo);
-      if (!mounted) return;
-      setState(() {
-        _ghAssets = assets;
-        _ghLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _ghError = '$e';
-        _ghLoading = false;
-      });
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final isLocalWs = widget.workspace.deployment == DeploymentType.local;
@@ -762,7 +1007,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                           for (final (m, label, icon) in const [
                             (_AcquireMode.ollama, 'Ollama', Icons.terminal_rounded),
                             (_AcquireMode.huggingFace, 'Hugging Face', Icons.hub_outlined),
-                            (_AcquireMode.github, 'GitHub', Icons.code_rounded),
                             (_AcquireMode.directUrl, 'Direct URL', Icons.link_rounded),
                             (_AcquireMode.localImport, 'Local Import', Icons.upload_file_rounded),
                           ])
@@ -927,6 +1171,11 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                           workspaceId: widget.workspace.id,
                                           modelId: m.id,
                                         ),
+                                    onEdit: () => showEditModelDialog(
+                                      context: context,
+                                      workspaceId: widget.workspace.id,
+                                      model: m,
+                                    ),
                                     onInspect: () =>
                                         _showModelDetailsDialog(m),
                                     onDelete: () async {
@@ -1039,6 +1288,11 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                                     widget.workspace.id,
                                                 modelId: m.id,
                                               ),
+                                          onEdit: () => showEditModelDialog(
+                                            context: context,
+                                            workspaceId: widget.workspace.id,
+                                            model: m,
+                                          ),
                                           onInspect: () =>
                                               _showModelDetailsDialog(m),
                                           onDelete: () async {
@@ -1222,11 +1476,13 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: AnticColors.hairline),
                 ),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(160),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  itemCount: _hfRepos.length,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    itemCount: _hfRepos.length,
                   itemBuilder: (context, i) {
                     final r = _hfRepos[i];
                     return ListTile(
@@ -1258,6 +1514,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                       ),
                     );
                   },
+                ),
                 ),
               ),
             ],
@@ -1363,6 +1620,8 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   ),
                 ],
                 const SizedBox(height: 6),
+                _buildHfWorkflowPlanCard(),
+                const SizedBox(height: 6),
               ],
               Wrap(
                 spacing: 8,
@@ -1377,8 +1636,11 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     ),
                   ),
                   if (_hfMeta?.hasModelIndex == true ||
-                      _hfMeta?.capabilityProfile?.outputs.contains(
-                            ModelOutputModality.image,
+                      _hfMeta?.capabilityProfile?.outputs.any(
+                            (o) =>
+                                o == ModelOutputModality.image ||
+                                o == ModelOutputModality.video ||
+                                o == ModelOutputModality.audio,
                           ) ==
                           true)
                     Builder(
@@ -1386,6 +1648,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         final essential =
                             ModelAcquisitionService.selectEssentialDiffusersFiles(
                               _hfFiles,
+                              repoId: _hfMeta?.repoId ?? '',
                             );
                         final essentialBytes = essential.fold<int>(
                           0,
@@ -1541,11 +1804,13 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: AnticColors.hairline),
                 ),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(160),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  itemCount: _hfFiles.length,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    itemCount: _hfFiles.length,
                   itemBuilder: (context, i) {
                     final f = _hfFiles[i];
                     return ListTile(
@@ -1612,6 +1877,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                       ),
                     );
                   },
+                ),
                 ),
               ),
             ],
@@ -2033,97 +2299,42 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
               ),
               const SizedBox(height: Gap.sm),
               for (final v in _ollamaInspection!.variants)
-                ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    v.fullTag,
-                    style: const TextStyle(fontSize: 12.5),
-                  ),
-                  subtitle: Text(
-                    '${v.formattedSize}'
-                    '${v.quantization.isEmpty ? '' : ' · ${v.quantization}'}'
-                    '${v.alreadyInstalled ? ' · Already in Ollama' : ''}'
-                    '${v.digest.isNotEmpty ? ' · ${v.digest.substring(0, v.digest.length.clamp(0, 19))}' : ''}',
-                  ),
-                  trailing: AnticButton(
-                    label: v.alreadyInstalled ? 'Sync & Register' : 'Pull',
-                    icon: Icons.download_rounded,
-                    variant: AnticButtonVariant.outline,
-                    onPressed: () => _guardHardwareFitBeforeDownload(
-                      modelLabel: v.fullTag,
-                      modelBytes: v.alreadyInstalled ? 0 : v.sizeBytes,
-                      onProceed: () => widget.controller.startOllamaPull(
-                        workspace: widget.workspace,
-                        endpointUrl: _ollamaInspection!.endpointUrl,
-                        modelIdentifier: v.fullTag,
-                        architecture: _ollamaInspection!.architecture,
-                        parameterCount: _ollamaInspection!.parameterCount,
-                        quantization: v.quantization,
-                        expectedBytes: v.sizeBytes,
+                Material(
+                  type: MaterialType.transparency,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      v.fullTag,
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    subtitle: Text(
+                      '${v.formattedSize}'
+                      '${v.quantization.isEmpty ? '' : ' · ${v.quantization}'}'
+                      '${v.alreadyInstalled ? ' · Already in Ollama' : ''}'
+                      '${v.digest.isNotEmpty ? ' · ${v.digest.substring(0, v.digest.length.clamp(0, 19))}' : ''}',
+                    ),
+                    trailing: AnticButton(
+                      label: v.alreadyInstalled ? 'Sync & Register' : 'Pull',
+                      icon: Icons.download_rounded,
+                      variant: AnticButtonVariant.outline,
+                      onPressed: () => _guardHardwareFitBeforeDownload(
+                        modelLabel: v.fullTag,
+                        modelBytes: v.alreadyInstalled ? 0 : v.sizeBytes,
+                        onProceed: () => widget.controller.startOllamaPull(
+                          workspace: widget.workspace,
+                          endpointUrl: _ollamaInspection!.endpointUrl,
+                          modelIdentifier: v.fullTag,
+                          architecture: _ollamaInspection!.architecture,
+                          parameterCount: _ollamaInspection!.parameterCount,
+                          quantization: v.quantization,
+                          expectedBytes: v.sizeBytes,
+                        ),
                       ),
                     ),
                   ),
                 ),
             ],
-          ],
-        );
-
-      case _AcquireMode.github:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _ghRepoCtrl,
-                    onSubmitted: (_) => _inspectGitHub(),
-                    decoration: const InputDecoration(
-                      labelText: 'GitHub owner/repo (Release assets only)',
-                      hintText: 'ggerganov/llama.cpp',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: Gap.sm),
-                AnticButton(
-                  label: 'List Releases',
-                  busy: _ghLoading,
-                  onPressed: _inspectGitHub,
-                ),
-              ],
-            ),
-            if (_ghError != null) ...[
-              const SizedBox(height: Gap.sm),
-              InlineMessage.error(_ghError!),
-            ],
-            for (final a in _ghAssets.take(10))
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text(a.name),
-                subtitle: Text('${a.format.label} · ${a.formattedSize}'),
-                trailing: AnticButton(
-                  label: 'Download',
-                  icon: Icons.download_rounded,
-                  onPressed: () => _guardHardwareFitBeforeDownload(
-                    modelLabel: a.name,
-                    modelBytes: a.sizeBytes,
-                    onProceed: () => widget.controller.startArtifactDownload(
-                      workspace: widget.workspace,
-                      source: ModelAcquisitionSource.github,
-                      repoId: _ghRepoCtrl.text.trim(),
-                      modelName: a.name,
-                      variant: a.name,
-                      format: a.format,
-                      quantization: a.quantization,
-                      downloadUrl: a.downloadUrl,
-                      targetDirectory: _storageDirCtrl.text.trim(),
-                      totalBytes: a.sizeBytes,
-                    ),
-                  ),
-                ),
-              ),
           ],
         );
 
@@ -2848,6 +3059,7 @@ class _RegisteredModelTile extends StatelessWidget {
     this.canonicalLabel,
     required this.onPrompt,
     required this.onConfigureEngine,
+    required this.onEdit,
     required this.onInspect,
     required this.onDelete,
   });
@@ -2856,6 +3068,7 @@ class _RegisteredModelTile extends StatelessWidget {
   final String? canonicalLabel;
   final VoidCallback onPrompt;
   final VoidCallback onConfigureEngine;
+  final VoidCallback onEdit;
   final VoidCallback onInspect;
   final VoidCallback onDelete;
 
@@ -2967,6 +3180,16 @@ class _RegisteredModelTile extends StatelessWidget {
                     : AnticColors.heritageGold,
               ),
               onPressed: onConfigureEngine,
+            ),
+            IconButton(
+              key: ValueKey('edit-model-${model.id}'),
+              tooltip: 'Edit model settings & relocate files',
+              icon: Icon(
+                Icons.edit_outlined,
+                size: 16,
+                color: AnticColors.textSecondary,
+              ),
+              onPressed: onEdit,
             ),
             IconButton(
               key: ValueKey('registry-model-info-${model.id}'),

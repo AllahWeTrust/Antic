@@ -1346,6 +1346,8 @@ class ManagedRuntimeManager {
           'pip',
           'install',
           '--upgrade',
+          '--upgrade-strategy',
+          'only-if-needed',
           '--no-warn-script-location',
           '--cache-dir',
           cacheDir,
@@ -1612,7 +1614,7 @@ class ManagedRuntimeManager {
         data: {'model_path': modelPath, 'cpu_offload': cpuOffload},
         options: Options(
           headers: remoteAuthHeaders(),
-          receiveTimeout: const Duration(minutes: 5),
+          receiveTimeout: const Duration(minutes: 20),
           validateStatus: (s) => s != null && s < 600,
         ),
       );
@@ -1662,7 +1664,7 @@ class ManagedRuntimeManager {
       data: {'model_path': modelPath, 'cpu_offload': cpuOffload},
       options: Options(
         headers: remoteAuthHeaders(),
-        receiveTimeout: const Duration(minutes: 5),
+        receiveTimeout: const Duration(minutes: 20),
         validateStatus: (s) => s != null && s < 600,
       ),
     );

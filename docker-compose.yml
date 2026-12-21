@@ -1,0 +1,51 @@
+services:
+  antic:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: antic-server
+    restart: unless-stopped
+    ports:
+      - "${ANTIC_PORT:-8420}:8420"
+    environment:
+      - ANTIC_HOST=0.0.0.0
+      - ANTIC_PORT=8420
+      - ANTIC_DATA_DIR=/data
+      - ANTIC_WEB_DIR=/app/web
+      # Hybrid Auth: optionally pre-seed the admin account via env vars.
+      # If left empty, the first visit to the Web Panel opens the First-Run Setup screen.
+      - ANTIC_ADMIN_NAME=${ANTIC_ADMIN_NAME:-}
+      - ANTIC_ADMIN_EMAIL=${ANTIC_ADMIN_EMAIL:-}
+      - ANTIC_ADMIN_PASSWORD=${ANTIC_ADMIN_PASSWORD:-}
+      # Optional static API token for ANTIC Desktop / automation
+      - ANTIC_ACCESS_TOKEN=${ANTIC_ACCESS_TOKEN:-}
+      # Optional: point to an Ollama or ComfyUI instance on the same network
+      - OLLAMA_HOST=${OLLAMA_HOST:-}
+      - COMFYUI_HOST=${COMFYUI_HOST:-}
+    volumes:
+      - antic-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8420/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ── Optional: Uncomment to run Ollama alongside ANTIC on the same server ───
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   container_name: antic-ollama
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ollama-models:/root/.ollama
+  #   # Uncomment below for NVIDIA GPU passthrough:
+  #   # deploy:
+  #   #   resources:
+  #   #     reservations:
+  #   #       devices:
+  #   #         - driver: nvidia
+  #   #           count: all
+  #   #           capabilities: [gpu]
+
+volumes:
+  antic-data:
+  # ollama-models:

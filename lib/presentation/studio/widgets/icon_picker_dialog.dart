@@ -64,49 +64,37 @@ class _AgentIconPickerDialogState extends State<_AgentIconPickerDialog> {
                 ],
               ),
               const SizedBox(height: Gap.sm),
-              SizedBox(
-                height: 34,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: AgentIconCatalog.categories.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 6),
-                  itemBuilder: (context, i) {
-                    final cat = AgentIconCatalog.categories[i];
-                    final active = cat == _category;
-                    return InkWell(
+              DropdownButtonFormField<String>(
+                key: const ValueKey('icon-category-dropdown'),
+                initialValue: _category,
+                isExpanded: true,
+                menuMaxHeight: 280,
+                dropdownColor: AnticColors.obsidian,
+                decoration: const InputDecoration(
+                  labelText: 'Category',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                items: [
+                  for (final cat in AgentIconCatalog.categories)
+                    DropdownMenuItem<String>(
                       key: ValueKey('icon-cat-$cat'),
-                      onTap: () => setState(() => _category = cat),
-                      borderRadius: BorderRadius.circular(AnticRadii.pill),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(AnticRadii.pill),
-                          color: active
-                              ? AnticColors.gold.withValues(alpha: 0.18)
-                              : AnticColors.canvasBlack.withValues(alpha: 0.5),
-                          border: Border.all(
-                            color: active
-                                ? AnticColors.goldLine
-                                : AnticColors.hairline,
-                          ),
-                        ),
-                        child: Text(
-                          cat,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: active
-                                ? AnticColors.gold
-                                : AnticColors.textSecondary,
-                            fontWeight: active
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                          ),
+                      value: cat,
+                      child: Text(
+                        cat,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AnticColors.textPrimary,
                         ),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _category = v);
+                },
               ),
               const SizedBox(height: Gap.md),
               Expanded(

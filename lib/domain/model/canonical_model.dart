@@ -174,6 +174,39 @@ class ModelCapabilityProfile {
 class ModelCapabilityClassifier {
   const ModelCapabilityClassifier._();
 
+  static bool _isWeightFile(String lowerPath) =>
+      lowerPath.endsWith('.safetensors') ||
+      lowerPath.endsWith('.gguf') ||
+      lowerPath.endsWith('.onnx') ||
+      lowerPath.endsWith('.bin') ||
+      lowerPath.endsWith('.pt') ||
+      lowerPath.endsWith('.pth') ||
+      lowerPath.endsWith('.ckpt');
+
+  static bool _isAdapterOrLoraFile(String lowerPath) {
+    final norm = lowerPath.replaceAll('\\', '/');
+    return norm.endsWith('adapter_config.json') ||
+        norm.contains('/loras/') ||
+        norm.startsWith('loras/') ||
+        norm.contains('lora') ||
+        norm.contains('lycoris');
+  }
+
+  static bool _isSupportingComponentOnlyFile(String lowerPath) {
+    final norm = lowerPath.replaceAll('\\', '/');
+    final base = norm.contains('/') ? norm.split('/').last : norm;
+    return _isAdapterOrLoraFile(norm) ||
+        norm.contains('/vae/') ||
+        norm.startsWith('vae/') ||
+        base.contains('_vae') ||
+        base.startsWith('vae') ||
+        norm.contains('/text_encoders/') ||
+        norm.startsWith('text_encoders/') ||
+        norm.contains('/clip/') ||
+        norm.contains('controlnet') ||
+        norm.contains('upscaler');
+  }
+
   static ModelArtifactRole detectArtifactRole({
     required String repoId,
     required List<String> filePaths,
@@ -181,19 +214,12 @@ class ModelCapabilityClassifier {
     String pipelineClassName = '',
   }) {
     final lowerRepo = repoId.toLowerCase();
-    final lowerFiles = filePaths.map((f) => f.toLowerCase()).toList();
+    final lowerFiles = filePaths
+        .map((f) => f.replaceAll('\\', '/').toLowerCase())
+        .toList();
     final lowerTags = tags.map((t) => t.toLowerCase()).toSet();
 
-    final hasAdapterConfig = lowerFiles.any(
-      (f) => f.endsWith('adapter_config.json') || f.contains('lora'),
-    );
-    if (hasAdapterConfig ||
-        lowerTags.contains('lora') ||
-        lowerTags.contains('peft') ||
-        lowerRepo.contains('lora')) {
-      return ModelArtifactRole.loraAdapter;
-    }
-
+    final weightFiles = lowerFiles.where(_isWeightFile).toList();
     final hasFullPipeline =
         pipelineClassName.isNotEmpty ||
         lowerFiles.any(
@@ -201,10 +227,32 @@ class ModelCapabilityClassifier {
               f == 'model_index.json' ||
               f.endsWith('/model_index.json') ||
               f.startsWith('unet/') ||
-              f.startsWith('transformer/'),
+              f.startsWith('transformer/') ||
+              f.contains('/diffusion_models/') ||
+              f.startsWith('diffusion_models/') ||
+              f.contains('/checkpoints/') ||
+              f.startsWith('checkpoints/'),
         );
 
+    // Standalone base weights: weight files that are NOT LoRAs/adapters/VAEs/
+    // upscalers/text-encoders-only. Presence of optional LoRA files alongside
+    // standalone model weights MUST NOT mark the repository as LoRA-only.
+    final hasStandaloneBaseWeights =
+        hasFullPipeline ||
+        weightFiles.any((f) => !_isSupportingComponentOnlyFile(f));
+
+    final hasAdapterConfig = lowerFiles.any(_isAdapterOrLoraFile);
+    final repoExplicitlyLora =
+        lowerRepo.contains('lora') ||
+        lowerTags.contains('lora') ||
+        lowerTags.contains('peft');
+    if (!hasStandaloneBaseWeights &&
+        (hasAdapterConfig || repoExplicitlyLora)) {
+      return ModelArtifactRole.loraAdapter;
+    }
+
     if (!hasFullPipeline &&
+        !hasStandaloneBaseWeights &&
         (lowerRepo.contains('-vae') ||
             lowerRepo.endsWith('vae') ||
             (lowerFiles.every(
@@ -217,25 +265,18 @@ class ModelCapabilityClassifier {
       return ModelArtifactRole.vaeComponent;
     }
 
-    if (lowerRepo.contains('controlnet') || lowerTags.contains('controlnet')) {
+    if (!hasStandaloneBaseWeights &&
+        (lowerRepo.contains('controlnet') ||
+            lowerTags.contains('controlnet'))) {
       return ModelArtifactRole.controlNet;
     }
 
-    final hasWeights = lowerFiles.any(
-      (f) =>
-          f.endsWith('.safetensors') ||
-          f.endsWith('.gguf') ||
-          f.endsWith('.onnx') ||
-          f.endsWith('.bin') ||
-          f.endsWith('.pt') ||
-          f.endsWith('.pth') ||
-          f.endsWith('.ckpt'),
-    );
+    final hasWeights = weightFiles.isNotEmpty;
     if (filePaths.isNotEmpty && !hasWeights) {
       return ModelArtifactRole.tokenizerOnly;
     }
 
-    if (hasWeights || pipelineClassName.isNotEmpty) {
+    if (hasStandaloneBaseWeights || hasWeights || pipelineClassName.isNotEmpty) {
       return ModelArtifactRole.standaloneModel;
     }
     return ModelArtifactRole.unknown;
@@ -248,6 +289,7 @@ class ModelCapabilityClassifier {
     String architecture = '',
     List<String> tags = const [],
     List<String> filePaths = const [],
+    String modelCardExcerpt = '',
   }) {
     final role = detectArtifactRole(
       repoId: repoOrIdentifier,
@@ -263,32 +305,92 @@ class ModelCapabilityClassifier {
         : arch;
     final lowerId = repoOrIdentifier.trim().toLowerCase();
     final lowerTags = tags.map((t) => t.toLowerCase()).toSet();
+    final lowerFiles = filePaths
+        .map((f) => f.replaceAll('\\', '/').toLowerCase())
+        .toList();
+    final lowerCard = modelCardExcerpt.toLowerCase();
 
-    // 1. Verified Diffusers Video Generation pipelines (NEVER video-understanding)
-    if (tag == 'text-to-video' ||
+    // 1. LTX-2 / LTX-2.5 (Synchronized Video + Audio generation, T2V + I2V)
+    final isLtx2Family =
+        lowerId.contains('ltx-2') ||
+        lowerId.contains('ltx2') ||
+        cls.contains('ltx2') ||
+        lowerFiles.any((f) => f.contains('ltx-2') || f.contains('ltx2'));
+    if (isLtx2Family) {
+      return ModelCapabilityProfile(
+        inputs: const {ModelInputModality.text, ModelInputModality.image},
+        outputs: const {ModelOutputModality.video, ModelOutputModality.audio},
+        artifactRole: role,
+        verifiedFromMetadata: true,
+        classificationReason:
+            'LTX-2.x multimodal video + audio generation model (Text/Image → Video + Audio).',
+      );
+    }
+
+    // 2. Verified Diffusers / ComfyUI Video Generation pipelines (NEVER video-understanding)
+    final hasAudioComponent =
+        lowerCard.contains('video with audio') ||
+        lowerCard.contains('audio-video') ||
+        lowerCard.contains('synchronized audio') ||
+        lowerTags.contains('audio-video') ||
+        lowerFiles.any(
+          (f) =>
+              f.contains('/audio/') ||
+              f.startsWith('audio/') ||
+              f.contains('audio_vae') ||
+              f.contains('vocoder'),
+        );
+    final isGenericVideoGen =
+        tag == 'text-to-video' ||
         tag == 'image-to-video' ||
+        lowerTags.contains('text-to-video') ||
+        lowerTags.contains('image-to-video') ||
+        lowerTags.contains('video-generation') ||
+        lowerCard.contains('text-to-video') ||
+        lowerCard.contains('image-to-video') ||
+        (lowerFiles.any(
+              (f) =>
+                  f.contains('diffusion_models/') ||
+                  f.contains('split_files/') ||
+                  f.endsWith('video_vae.safetensors'),
+            ) &&
+            (lowerId.contains('video') ||
+                lowerId.contains('t2v') ||
+                lowerId.contains('i2v') ||
+                lowerFiles.any((f) => f.contains('video'))));
+    if (isGenericVideoGen ||
         cls.contains('wanpipeline') ||
         cls.contains('ltxpipeline') ||
         cls.contains('cogvideopipeline') ||
         cls.contains('hunyuanvideopipeline') ||
-        cls.contains('stablevideodiffusion')) {
+        cls.contains('stablevideodiffusion') ||
+        lowerId.contains('ltx-video') ||
+        lowerId.contains('wan2.') ||
+        lowerId.contains('hunyuanvideo')) {
       final inputs = <ModelInputModality>{ModelInputModality.text};
       if (tag == 'image-to-video' ||
+          lowerTags.contains('image-to-video') ||
+          lowerCard.contains('image-to-video') ||
           cls.contains('imagetovideo') ||
-          lowerId.contains('i2v')) {
+          lowerId.contains('i2v') ||
+          lowerId.contains('ltx')) {
         inputs.add(ModelInputModality.image);
+      }
+      final outputs = <ModelOutputModality>{ModelOutputModality.video};
+      if (hasAudioComponent) {
+        outputs.add(ModelOutputModality.audio);
       }
       return ModelCapabilityProfile(
         inputs: inputs,
-        outputs: const {ModelOutputModality.video},
+        outputs: outputs,
         artifactRole: role,
-        verifiedFromMetadata: cls.isNotEmpty || tag.isNotEmpty,
+        verifiedFromMetadata: cls.isNotEmpty || tag.isNotEmpty || isGenericVideoGen,
         classificationReason:
-            'Video generation pipeline (${pipelineClassName.isNotEmpty ? pipelineClassName : tag}).',
+            'Video generation pipeline (${pipelineClassName.isNotEmpty ? pipelineClassName : (tag.isNotEmpty ? tag : repoOrIdentifier)}).',
       );
     }
 
-    // 2. Video Understanding (Input: Video + Text -> Output: Text ONLY!)
+    // 3. Video Understanding (Input: Video + Text -> Output: Text ONLY!)
     if (tag == 'video-text-to-text' ||
         tag == 'video-classification' ||
         (lowerId.contains('video') &&
@@ -305,30 +407,73 @@ class ModelCapabilityClassifier {
       );
     }
 
-    // 3. Verified Image Generation / Image Editing pipelines
-    if (tag == 'text-to-image' ||
+    // 4. Qwen-Image & ComfyUI Image Generation / Editing repositories
+    final isQwenImage =
+        lowerId.contains('qwen-image') ||
+        lowerId.contains('qwen_image') ||
+        cls.contains('qwenimage') ||
+        lowerFiles.any((f) => f.contains('qwen_image'));
+    if (isQwenImage) {
+      return ModelCapabilityProfile(
+        inputs: const {ModelInputModality.text, ModelInputModality.image},
+        outputs: const {ModelOutputModality.image},
+        artifactRole: role,
+        verifiedFromMetadata: true,
+        classificationReason:
+            'Qwen-Image generation & editing model (Text / Image → Image; ComfyUI compatible).',
+      );
+    }
+
+    // 5. Verified Image Generation / Image Editing pipelines (generic + ComfyUI)
+    final hasComfyImageLayout =
+        (lowerFiles.any(
+              (f) =>
+                  f.contains('diffusion_models/') ||
+                  f.contains('split_files/'),
+            ) ||
+            lowerId.contains('comfyui')) &&
+        !lowerId.contains('video') &&
+        !lowerId.contains('wan') &&
+        !lowerId.contains('audio') &&
+        !lowerId.contains('tts');
+    final isGenericImageGen =
+        tag == 'text-to-image' ||
         tag == 'image-to-image' ||
+        lowerTags.contains('text-to-image') ||
+        lowerTags.contains('image-to-image') ||
+        lowerTags.contains('image-generation') ||
+        lowerCard.contains('text-to-image') ||
+        lowerCard.contains('image editing') ||
+        hasComfyImageLayout;
+    if (isGenericImageGen ||
         cls.contains('stablediffusion') ||
         cls.contains('flux') ||
         cls.contains('zimage') ||
         cls.contains('kandinsky') ||
-        cls.contains('pixart')) {
+        cls.contains('pixart') ||
+        lowerId.contains('flux') ||
+        lowerId.contains('z-image')) {
       final inputs = <ModelInputModality>{ModelInputModality.text};
       if (tag == 'image-to-image' ||
+          lowerTags.contains('image-to-image') ||
+          lowerCard.contains('image editing') ||
+          lowerCard.contains('image-to-image') ||
           cls.contains('img2img') ||
           cls.contains('inpaint') ||
           cls.contains('edit') ||
           lowerId.contains('klein') ||
-          lowerId.contains('edit')) {
+          lowerId.contains('edit') ||
+          lowerId.contains('kontext')) {
         inputs.add(ModelInputModality.image);
       }
       return ModelCapabilityProfile(
         inputs: inputs,
         outputs: const {ModelOutputModality.image},
         artifactRole: role,
-        verifiedFromMetadata: cls.isNotEmpty || tag.isNotEmpty,
+        verifiedFromMetadata:
+            cls.isNotEmpty || tag.isNotEmpty || isGenericImageGen,
         classificationReason:
-            'Image generation pipeline (${pipelineClassName.isNotEmpty ? pipelineClassName : tag}).',
+            'Image generation pipeline (${pipelineClassName.isNotEmpty ? pipelineClassName : (tag.isNotEmpty ? tag : 'ComfyUI / Diffusion')}).',
       );
     }
 
@@ -484,23 +629,19 @@ class CanonicalModelResolver {
     if (core.contains('/')) {
       core = core.split('/').last;
     }
-    // Strip file extensions and quantization/format suffixes
+    // Strip file extensions and quantization/format/packaging suffixes
+    const suffixPattern =
+        r'[-_](gguf|fp16|bf16|fp8|fp32|e4m3fn|e5m2|scaled|int4|int8|awq|gptq|mlx|diffusers|comfyui|repackaged|instruct|chat|base|it|q[0-9][a-z0-9_]*)$';
     core = core
-        .replaceAll(RegExp(r'\.(gguf|safetensors|onnx|bin|pt)$', caseSensitive: false), '')
         .replaceAll(
-          RegExp(
-            r'[-_](gguf|fp16|bf16|fp8|fp32|int4|int8|awq|gptq|mlx|diffusers|instruct|chat|base|it|q[0-9][a-z0-9_]*)$',
-            caseSensitive: false,
-          ),
+          RegExp(r'\.(gguf|safetensors|onnx|bin|pt|pth|ckpt)$', caseSensitive: false),
           '',
-        );
-    // Repeatedly strip stacked suffixes like "-Instruct-GGUF"
-    for (var i = 0; i < 3; i++) {
+        )
+        .replaceAll(RegExp(suffixPattern, caseSensitive: false), '');
+    // Repeatedly strip stacked suffixes like "-fp8_e4m3fn" or "-Instruct-GGUF"
+    for (var i = 0; i < 4; i++) {
       final next = core.replaceAll(
-        RegExp(
-          r'[-_](gguf|fp16|bf16|fp8|fp32|int4|int8|awq|gptq|mlx|diffusers|instruct|chat|base|it|q[0-9][a-z0-9_]*)$',
-          caseSensitive: false,
-        ),
+        RegExp(suffixPattern, caseSensitive: false),
         '',
       );
       if (next == core) break;

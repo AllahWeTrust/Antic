@@ -129,6 +129,56 @@ def _select_device_and_dtype(model_size_bytes: int = 0):
     return "cpu", torch.float32
 
 
+def _build_auto_quant_config(model_path: str, model_bytes: int, device: str, dtype):
+    """Automatically enables 4-bit NF4 quantization (via bitsandbytes) on CUDA
+    when a model's weights exceed comfortable host VRAM/RAM limits (e.g.
+    Z-Image-Turbo 30 GB on a 16 GB RAM / 4 GB VRAM laptop). Leaves smaller
+    models untouched at native BF16/FP16."""
+    if device != "cuda" or model_bytes < 10_000_000_000:
+        return None
+    try:
+        total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+        model_gb = model_bytes / (1024 ** 3)
+        # Skip quantization if GPU VRAM can comfortably hold the model natively.
+        if total_vram_gb >= model_gb * 1.15:
+            return None
+        import bitsandbytes  # noqa: F401
+        from diffusers import PipelineQuantizationConfig
+    except Exception:
+        return None
+
+    # Inspect model_index.json dynamically to quantize only heavy neural
+    # components (transformer / unet / text_encoder*), never VAE or tokenizers.
+    components = []
+    if os.path.isdir(model_path):
+        idx_path = os.path.join(model_path, "model_index.json")
+        if os.path.isfile(idx_path):
+            try:
+                with open(idx_path, "r", encoding="utf-8") as f:
+                    idx = json.load(f)
+                for key in idx.keys():
+                    if key in ("transformer", "unet", "text_encoder", "text_encoder_2", "text_encoder_3"):
+                        components.append(key)
+            except Exception:
+                pass
+    if not components:
+        components = ["transformer", "text_encoder"]
+
+    try:
+        return PipelineQuantizationConfig(
+            quant_backend="bitsandbytes_4bit",
+            quant_kwargs={
+                "load_in_4bit": True,
+                "bnb_4bit_quant_type": "nf4",
+                "bnb_4bit_use_double_quant": True,
+                "bnb_4bit_compute_dtype": dtype,
+            },
+            components_to_quantize=components,
+        )
+    except Exception:
+        return None
+
+
 def _load_pipeline(model_path: str, task: str = "text_to_image", cpu_offload: bool = False):
     global LOADED_PIPELINE, LOADED_MODEL_PATH, LOADED_TASK, LOADED_DEVICE, LOADED_DTYPE
     with STATE_LOCK:
@@ -146,14 +196,18 @@ def _load_pipeline(model_path: str, task: str = "text_to_image", cpu_offload: bo
         device, dtype = _select_device_and_dtype(model_bytes)
         cls = AutoPipelineForImage2Image if task in ("image_to_image", "image_editing") else AutoPipelineForText2Image
         local_only = os.path.isdir(model_path)
+        quant_cfg = _build_auto_quant_config(model_path, model_bytes, device, dtype)
         load_kwargs = {
             "torch_dtype": dtype,
             "local_files_only": local_only,
             "low_cpu_mem_usage": True,
         }
-        try:
+        if quant_cfg is not None:
+            load_kwargs["quantization_config"] = quant_cfg
+
+        def _try_from_pretrained(kw):
             try:
-                pipe = cls.from_pretrained(model_path, trust_remote_code=False, **load_kwargs)
+                return cls.from_pretrained(model_path, trust_remote_code=False, **kw)
             except Exception as auto_err:
                 # Newer Diffusers architectures (e.g. Flux2KleinPipeline,
                 # ZImagePipeline, WanPipeline) may not be registered in
@@ -161,7 +215,26 @@ def _load_pipeline(model_path: str, task: str = "text_to_image", cpu_offload: bo
                 # instantiates the exact `_class_name` from model_index.json.
                 err_lower = str(auto_err).lower()
                 if "autopipeline" in err_lower or "can't find a pipeline" in err_lower or "not supported" in err_lower:
-                    pipe = DiffusionPipeline.from_pretrained(model_path, trust_remote_code=False, **load_kwargs)
+                    return DiffusionPipeline.from_pretrained(model_path, trust_remote_code=False, **kw)
+                raise
+
+        try:
+            try:
+                pipe = _try_from_pretrained(load_kwargs)
+            except Exception as quant_err:
+                # If a pipeline does not accept quantization_config or bitsandbytes
+                # fails due to missing Linux-only 'triton' on Windows, retry without
+                # quantization so sequential CPU offload can still run.
+                q_msg = str(quant_err).lower()
+                if "quantization_config" in load_kwargs and (
+                    isinstance(quant_err, (TypeError, ImportError, ModuleNotFoundError))
+                    or "quantization_config" in q_msg
+                    or "triton" in q_msg
+                    or "bitsandbytes" in q_msg
+                ):
+                    fallback_kw = {k: v for k, v in load_kwargs.items() if k != "quantization_config"}
+                    pipe = _try_from_pretrained(fallback_kw)
+                    quant_cfg = None
                 else:
                     raise
         except Exception as load_err:
@@ -182,7 +255,13 @@ def _load_pipeline(model_path: str, task: str = "text_to_image", cpu_offload: bo
                 total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
             except Exception:
                 pass
-            if total_vram_gb > 0 and total_vram_gb <= 6.5 and hasattr(pipe, "enable_sequential_cpu_offload"):
+            if quant_cfg is not None:
+                # 4-bit bitsandbytes components are already placed via accelerate
+                # and do not support `.to(device)` or sequential offload; use
+                # model-level CPU offload when available.
+                if hasattr(pipe, "enable_model_cpu_offload"):
+                    pipe.enable_model_cpu_offload()
+            elif total_vram_gb > 0 and total_vram_gb <= 6.5 and hasattr(pipe, "enable_sequential_cpu_offload"):
                 pipe.enable_sequential_cpu_offload()
             elif (cpu_offload or (total_vram_gb > 0 and total_vram_gb <= 10.5)) and hasattr(pipe, "enable_model_cpu_offload"):
                 pipe.enable_model_cpu_offload()

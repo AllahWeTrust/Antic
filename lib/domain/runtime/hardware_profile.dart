@@ -487,6 +487,8 @@ class RuntimeDependencyPlan {
       'pillow',
       'sentencepiece',
       'protobuf',
+      if (backend.isCuda) 'bitsandbytes',
+      if (backend.isCuda) 'triton-windows; platform_system == "Windows"',
       ...extraPackages,
     ];
   }
