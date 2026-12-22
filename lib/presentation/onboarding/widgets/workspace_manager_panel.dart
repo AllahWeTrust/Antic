@@ -616,3 +616,330 @@ class _ActionTabState extends State<_ActionTab> {
     );
   }
 }
+
+/// Server/Container Folder Browser dialog for Web deployments (Vercel / Server
+/// Panel): lets users connect to any running `antic-server` (Docker container,
+/// VPS, or exposed local PC), browse its real filesystem directories via
+/// `GET /api/v1/fs/dirs`, and open any folder as a synced workspace.
+class _ServerFolderBrowserDialog extends ConsumerStatefulWidget {
+  const _ServerFolderBrowserDialog();
+
+  @override
+  ConsumerState<_ServerFolderBrowserDialog> createState() =>
+      _ServerFolderBrowserDialogState();
+}
+
+class _ServerFolderBrowserDialogState
+    extends ConsumerState<_ServerFolderBrowserDialog> {
+  final _serverCtrl = TextEditingController();
+  final _tokenCtrl = TextEditingController();
+  bool _obscureToken = true;
+  bool _loading = false;
+  bool _opening = false;
+  String? _error;
+  String _currentPath = '';
+  String? _parentPath;
+  List<({String name, String path})> _dirs = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (kIsWeb && !Uri.base.host.endsWith('.vercel.app')) {
+      _serverCtrl.text = Uri.base.origin;
+      Future.microtask(() => _browse());
+    }
+  }
+
+  @override
+  void dispose() {
+    _serverCtrl.dispose();
+    _tokenCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _browse({String path = ''}) async {
+    final raw = _serverCtrl.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _error = 'Enter your ANTIC server or tunnel URL.');
+      return;
+    }
+    Uri originUri;
+    try {
+      originUri = parseServerAddress(raw);
+    } catch (e) {
+      setState(() => _error = e.toString());
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final token = _tokenCtrl.text.trim();
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 10),
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final res = await dio.get<dynamic>(
+        '${originUri.origin}/api/v1/fs/dirs',
+        queryParameters: {if (path.isNotEmpty) 'path': path},
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+          },
+        ),
+      );
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        setState(() {
+          _error = 'Authentication failed (${res.statusCode}). Check your Access Token.';
+          _loading = false;
+        });
+        return;
+      }
+      if (res.statusCode != 200 || res.data is! Map) {
+        final msg = (res.data is Map)
+            ? (res.data['error']?.toString() ?? 'Failed to list directories.')
+            : 'Server returned HTTP ${res.statusCode}.';
+        setState(() {
+          _error = msg;
+          _loading = false;
+        });
+        return;
+      }
+      final data = res.data as Map;
+      final rawDirs = data['directories'] is List ? data['directories'] as List : const [];
+      setState(() {
+        _currentPath = data['currentPath']?.toString() ?? path;
+        _parentPath = data['parentPath']?.toString();
+        _dirs = [
+          for (final d in rawDirs.whereType<Map>())
+            (
+              name: d['name']?.toString() ?? '',
+              path: d['path']?.toString() ?? '',
+            ),
+        ];
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = 'Could not reach server (${originUri.origin}).';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openCurrentFolder() async {
+    if (_opening || _currentPath.isEmpty) return;
+    final originUri = parseServerAddress(_serverCtrl.text.trim());
+    final token = _tokenCtrl.text.trim();
+    setState(() {
+      _opening = true;
+      _error = null;
+    });
+    try {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 10),
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final res = await dio.post<dynamic>(
+        '${originUri.origin}/api/v1/workspaces/from-folder',
+        data: {'path': _currentPath},
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+          },
+        ),
+      );
+      if ((res.statusCode == 200 || res.statusCode == 201) &&
+          res.data is Map &&
+          (res.data as Map)['workspace'] is Map) {
+        final w = (res.data as Map)['workspace'] as Map;
+        final info = RemoteWorkspaceInfo(
+          id: w['id']?.toString() ?? '',
+          name: w['name']?.toString() ?? 'Workspace',
+          description: w['description']?.toString(),
+          endpoint: originUri,
+          apiVersion: 1,
+        );
+        final ws = await ref
+            .read(workspaceServiceProvider)
+            .connectSelectedWorkspace(info);
+        if (token.isNotEmpty) {
+          final prefs = ref.read(appPrefsStoreProvider);
+          await prefs.write('remote_token_ws_${ws.id}', token);
+          await prefs.write('remote_token_${originUri.origin}', token);
+        }
+        if (mounted) Navigator.of(context).pop(ws);
+      } else {
+        final msg = (res.data is Map)
+            ? (res.data['error']?.toString() ?? 'Could not open folder.')
+            : 'Server returned HTTP ${res.statusCode}.';
+        setState(() {
+          _error = msg;
+          _opening = false;
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _error = 'Failed to open server folder: $e';
+        _opening = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AnticColors.surface,
+      title: const Text('Open Workspace from Server / Container Folder'),
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Browse folders inside your ANTIC server, Docker container, or exposed local PC.',
+              style: TextStyle(fontSize: 12, color: AnticColors.textSecondary),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _serverCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Server / Tunnel URL',
+                hintText: 'https://your-server-or-tunnel.trycloudflare.com',
+              ),
+              onSubmitted: (_) => _browse(),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _tokenCtrl,
+                    obscureText: _obscureToken,
+                    decoration: InputDecoration(
+                      labelText: 'Access Token',
+                      hintText: 'Bearer token from Desktop / Server',
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureToken
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscureToken = !_obscureToken),
+                      ),
+                    ),
+                    onSubmitted: (_) => _browse(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                AnticButton(
+                  label: 'Browse',
+                  icon: Icons.folder_open_rounded,
+                  busy: _loading,
+                  onPressed: () => _browse(),
+                ),
+              ],
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: TextStyle(fontSize: 12, color: AnticColors.danger),
+              ),
+            ],
+            if (_currentPath.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  if (_parentPath != null)
+                    IconButton(
+                      tooltip: 'Up one folder',
+                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                      onPressed: _loading
+                          ? null
+                          : () => _browse(path: _parentPath!),
+                    ),
+                  Expanded(
+                    child: Text(
+                      _currentPath,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                        color: AnticColors.emerald,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 200),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AnticColors.hairline),
+                ),
+                child: _dirs.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Text(
+                          'No subdirectories here. You can open this folder directly.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AnticColors.textMuted,
+                          ),
+                        ),
+                      )
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: _dirs.length,
+                        itemBuilder: (ctx, i) {
+                          final d = _dirs[i];
+                          return ListTile(
+                            dense: true,
+                            leading: Icon(
+                              Icons.folder_outlined,
+                              size: 18,
+                              color: AnticColors.emerald,
+                            ),
+                            title: Text(
+                              d.name,
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                            onTap: () => _browse(path: d.path),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        AnticButton(
+          label: 'Open This Folder',
+          icon: Icons.check_rounded,
+          busy: _opening,
+          onPressed: _currentPath.isEmpty ? null : _openCurrentFolder,
+        ),
+      ],
+    );
+  }
+}
