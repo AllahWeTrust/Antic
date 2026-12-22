@@ -2571,8 +2571,7 @@ enum _CfgSection {
   tools('Tools', Icons.build_outlined),
   mcp('MCP', Icons.dns_outlined),
   knowledge('Knowledge', Icons.folder_outlined),
-  permissions('Permissions', Icons.shield_outlined),
-  activity('Activity', Icons.timeline_rounded);
+  permissions('Permissions', Icons.shield_outlined);
 
   const _CfgSection(this.label, this.icon);
 
@@ -2666,8 +2665,6 @@ class _AgentPanelConfigureTabState
             res.mcpServers.isEmpty ? null : '${res.mcpServers.length}',
           _CfgSection.knowledge =>
             res.knowledgeFiles.isEmpty ? null : '${res.knowledgeFiles.length}',
-          _CfgSection.activity =>
-            res.executionLogs.isEmpty ? null : '${res.executionLogs.length}',
           _ => null,
         };
 
@@ -2685,7 +2682,7 @@ class _AgentPanelConfigureTabState
             _CfgSection.mcp,
             _CfgSection.knowledge,
           ]),
-          ('GOVERNANCE', [_CfgSection.permissions, _CfgSection.activity]),
+          ('GOVERNANCE', [_CfgSection.permissions]),
         ];
 
         return LayoutBuilder(
@@ -3086,10 +3083,6 @@ class _AgentPanelConfigureTabState
           _reload();
         },
       ),
-      _CfgSection.activity => AgentActivitySection(
-        logs: res.executionLogs,
-        allAgents: widget.allAgents,
-      ),
     };
   }
 
@@ -3358,7 +3351,6 @@ class _AgentPanelConfigureTabState
             _MiniStat('Skills', '${res.skills.length}'),
             _MiniStat('Tools', '${res.tools.length}'),
             _MiniStat('MCP', '${res.mcpServers.length}'),
-            _MiniStat('Activity', '${res.executionLogs.length}'),
           ],
         ),
         Builder(

@@ -155,7 +155,8 @@ void main() {
       expect(find.byKey(const ValueKey('cfg-tab-brain')), findsOneWidget);
       expect(find.byKey(const ValueKey('cfg-tab-memory')), findsOneWidget);
       expect(find.byKey(const ValueKey('cfg-tab-models')), findsOneWidget);
-      expect(find.byKey(const ValueKey('cfg-tab-activity')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cfg-tab-permissions')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cfg-tab-activity')), findsNothing);
 
       // Switch to Chat tab inside the same Unified Agent Panel
       await tester.tap(find.byKey(const ValueKey('panel-tab-chat')));
