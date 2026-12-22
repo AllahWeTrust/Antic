@@ -7,7 +7,9 @@ import '../../app/routes.dart';
 import '../../application/agent/studio_controller.dart';
 import '../../application/app_prefs_provider.dart';
 import '../../application/model/model_hub_controller.dart';
+import '../../application/providers.dart';
 import '../../application/workspace/opened_workspace.dart';
+import '../../application/workspace/workspace_service.dart';
 import '../../core/layout/edge_dock_layout.dart';
 import '../../core/layout/responsive_scale.dart';
 import '../../core/theme/antic_colors.dart';
@@ -21,6 +23,7 @@ import '../../core/widgets/deployment_style.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_types.dart';
 import '../../domain/model/model_types.dart';
+import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
 import 'widgets/agent_editor_dialog.dart';
 import 'widgets/contextual_action_menu.dart';
@@ -110,28 +113,37 @@ class AgentStudioScreen extends ConsumerWidget {
                     ),
                     const Divider(height: 1),
                     Expanded(
-                      child: _StudioBody(
-                        workspace: ws,
-                        studio: studio,
-                        controller: controller,
-                        rs: rs,
-                        onCreateAgent: (parentId) => _openCreateAgent(
-                          context,
-                          ref,
-                          studio,
-                          controller,
-                          initialParentId: parentId,
-                        ),
-                        onEditAgent: (agent) => _openEditAgent(
-                          context,
-                          ref,
-                          studio,
-                          controller,
-                          agent,
-                        ),
-                        onOpenAgent: (agent) =>
-                            controller.openAgentPanel(agent.id),
-                      ),
+                      child: (studio.remoteSyncError != null &&
+                              studio.remoteSyncError!.isNotEmpty)
+                          ? _RemoteSyncBlockedView(
+                              workspace: ws,
+                              errorMessage: studio.remoteSyncError!,
+                              onRetry: controller.retryRemoteSync,
+                              onSwitchWorkspace: () =>
+                                  context.go(AppRoutes.onboarding),
+                            )
+                          : _StudioBody(
+                              workspace: ws,
+                              studio: studio,
+                              controller: controller,
+                              rs: rs,
+                              onCreateAgent: (parentId) => _openCreateAgent(
+                                context,
+                                ref,
+                                studio,
+                                controller,
+                                initialParentId: parentId,
+                              ),
+                              onEditAgent: (agent) => _openEditAgent(
+                                context,
+                                ref,
+                                studio,
+                                controller,
+                                agent,
+                              ),
+                              onOpenAgent: (agent) =>
+                                  controller.openAgentPanel(agent.id),
+                            ),
                     ),
                   ],
                 ),
@@ -297,7 +309,9 @@ class _StudioTopBar extends StatelessWidget {
               ),
             ),
           ),
-          if (studio.activeSection == StudioSection.agentStudio) ...[
+          if (studio.activeSection == StudioSection.agentStudio &&
+              (studio.remoteSyncError == null ||
+                  studio.remoteSyncError!.isEmpty)) ...[
             const SizedBox(width: 6),
             AnticSegmented<HierarchyViewMode>(
               keyPrefix: 'studio-view',
@@ -507,58 +521,6 @@ class _StudioBodyState extends State<_StudioBody> {
           return Stack(
             children: [
               Positioned.fill(child: canvasArea),
-              if (studio.remoteSyncError != null &&
-                  studio.remoteSyncError!.isNotEmpty)
-                Positioned(
-                  top: 10,
-                  left: 72,
-                  right: 72,
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 720),
-                      child: Container(
-                        key: const ValueKey('studio-remote-sync-banner'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AnticColors.surfaceRaised,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: AnticColors.danger.withValues(alpha: 0.6),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.cloud_off_rounded,
-                              size: 18,
-                              color: AnticColors.danger,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                studio.remoteSyncError!,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AnticColors.textPrimary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            AnticButton(
-                              label: 'Retry Sync',
-                              icon: Icons.refresh_rounded,
-                              variant: AnticButtonVariant.outline,
-                              onPressed: controller.retryRemoteSync,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
               if (showPanel && !panel.collapsed && _snapPreview != null)
                 _buildSnapZoneOverlay(_snapPreview!, box.biggest, panel),
               if (showPanel) buildUnifiedPanel(box.biggest),
@@ -949,6 +911,211 @@ class _DockSplitterState extends State<_DockSplitter> {
           color: _hovered
               ? AnticColors.emerald.withValues(alpha: 0.45)
               : AnticColors.hairline,
+        ),
+      ),
+    );
+  }
+}
+
+/// Full-workspace blocking screen shown whenever a remote workspace cannot
+/// authenticate or reach its host server. Prevents any offline/stale edits
+/// that would cause split-brain or data corruption.
+class _RemoteSyncBlockedView extends ConsumerStatefulWidget {
+  const _RemoteSyncBlockedView({
+    required this.workspace,
+    required this.errorMessage,
+    required this.onRetry,
+    required this.onSwitchWorkspace,
+  });
+
+  final Workspace workspace;
+  final String errorMessage;
+  final Future<void> Function() onRetry;
+  final VoidCallback onSwitchWorkspace;
+
+  @override
+  ConsumerState<_RemoteSyncBlockedView> createState() =>
+      _RemoteSyncBlockedViewState();
+}
+
+class _RemoteSyncBlockedViewState
+    extends ConsumerState<_RemoteSyncBlockedView> {
+  late final TextEditingController _urlCtrl;
+  final TextEditingController _tokenCtrl = TextEditingController();
+  bool _obscureToken = true;
+  bool _busy = false;
+  String? _localError;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlCtrl = TextEditingController(text: widget.workspace.location);
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _tokenCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveAndReconnect() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _localError = null;
+    });
+    try {
+      final rawUrl = _urlCtrl.text.trim();
+      final rawToken = _tokenCtrl.text.trim();
+      if (rawUrl.isNotEmpty) {
+        final updated = await ref
+            .read(workspaceServiceProvider)
+            .update(
+              UpdateWorkspaceRequest(
+                id: widget.workspace.id,
+                name: widget.workspace.name,
+                description: widget.workspace.description,
+                serverAddress: rawUrl,
+              ),
+            );
+        if (rawToken.isNotEmpty) {
+          final prefs = ref.read(appPrefsStoreProvider);
+          await prefs.write('remote_token_ws_${updated.id}', rawToken);
+          final origin = parseServerAddress(updated.location).origin;
+          await prefs.write('remote_token_$origin', rawToken);
+        }
+        ref.invalidate(openedWorkspaceProvider(widget.workspace.id));
+      } else if (rawToken.isNotEmpty) {
+        final prefs = ref.read(appPrefsStoreProvider);
+        await prefs.write('remote_token_ws_${widget.workspace.id}', rawToken);
+        final origin = parseServerAddress(widget.workspace.location).origin;
+        await prefs.write('remote_token_$origin', rawToken);
+      }
+      await widget.onRetry();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _localError = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: AnticPanel(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.cloud_off_rounded,
+                      size: 24,
+                      color: AnticColors.danger,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Workspace Locked — Remote Sync Unavailable',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: AnticColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Editing is blocked while disconnected to prevent conflicting or corrupted data.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: AnticColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AnticColors.danger.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: AnticColors.danger.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    _localError ?? widget.errorMessage,
+                    style: TextStyle(fontSize: 12, color: AnticColors.danger),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  key: const ValueKey('sync-blocked-url-input'),
+                  controller: _urlCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Server / Tunnel URL',
+                    hintText: 'https://your-tunnel.trycloudflare.com',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('sync-blocked-token-input'),
+                  controller: _tokenCtrl,
+                  obscureText: _obscureToken,
+                  onSubmitted: (_) => _saveAndReconnect(),
+                  decoration: InputDecoration(
+                    labelText: 'Access Token',
+                    hintText: 'Paste Access Token from Desktop App Settings',
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscureToken
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        size: 18,
+                      ),
+                      onPressed: () =>
+                          setState(() => _obscureToken = !_obscureToken),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    AnticButton(
+                      key: const ValueKey('sync-blocked-reconnect-btn'),
+                      label: 'Save & Reconnect',
+                      icon: Icons.link_rounded,
+                      busy: _busy,
+                      onPressed: _saveAndReconnect,
+                    ),
+                    AnticButton(
+                      label: 'Retry Sync',
+                      icon: Icons.refresh_rounded,
+                      variant: AnticButtonVariant.outline,
+                      onPressed: _busy ? null : () => widget.onRetry(),
+                    ),
+                    AnticButton(
+                      label: 'Switch Workspace',
+                      icon: Icons.arrow_back_rounded,
+                      variant: AnticButtonVariant.outline,
+                      onPressed: widget.onSwitchWorkspace,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
