@@ -1,17 +1,23 @@
+import 'package:dio/dio.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/routes.dart';
+import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
 import '../../../application/workspace/workspace_list_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/hover_particles.dart';
 import '../../../domain/workspace/deployment.dart';
+import '../../../domain/workspace/remote_workspace_gateway.dart';
+import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
 import 'connect_workspace_form.dart';
 import 'create_workspace_form.dart';
@@ -77,28 +83,55 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
 
   void _open(Workspace ws) => context.go(AppRoutes.workspace(ws.id));
 
+  bool _pickingFolder = false;
+
   Future<void> _openExistingFolder() async {
-    final path = await getDirectoryPath(
-      confirmButtonText: 'Open Workspace Folder',
-    );
-    if (path == null || path.trim().isEmpty || !mounted) return;
-    final service = ref.read(workspaceServiceProvider);
+    if (_pickingFolder) return;
+    _pickingFolder = true;
     try {
-      final ws = await service.openExistingLocalFolder(location: path);
-      if (!mounted) return;
+      if (kIsWeb ||
+          !ref.read(workspaceServiceProvider).supportsCustomLocalPath) {
+        final ws = await showDialog<Workspace>(
+          context: context,
+          barrierColor: AnticColors.barrier,
+          builder: (_) => const _ServerFolderBrowserDialog(),
+        );
+        if (ws != null && mounted) {
+          _closeOverlay();
+          await ref.read(workspaceListControllerProvider.notifier).refresh();
+          if (mounted) _open(ws);
+        }
+        return;
+      }
+
+      // Close any active overlay before opening the native modal folder picker
+      // to avoid Win32 modal focus deadlocks.
       _closeOverlay();
-      await ref.read(workspaceListControllerProvider.notifier).refresh();
-      if (mounted) _open(ws);
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Could not open folder as workspace: '
-            '${e.toString().replaceFirst("Exception: ", "")}',
-          ),
-        ),
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final path = await getDirectoryPath(
+        confirmButtonText: 'Open Workspace Folder',
       );
+      if (path == null || path.trim().isEmpty || !mounted) return;
+      final service = ref.read(workspaceServiceProvider);
+      try {
+        final ws = await service.openExistingLocalFolder(location: path);
+        if (!mounted) return;
+        _closeOverlay();
+        await ref.read(workspaceListControllerProvider.notifier).refresh();
+        if (mounted) _open(ws);
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Could not open folder as workspace: '
+              '${e.toString().replaceFirst("Exception: ", "")}',
+            ),
+          ),
+        );
+      }
+    } finally {
+      _pickingFolder = false;
     }
   }
 
@@ -285,8 +318,7 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
               _ActionRow(
                 activeForm: form,
                 compact: widget.compact,
-                supportsOpenFolder:
-                    ref.read(workspaceServiceProvider).supportsCustomLocalPath,
+                supportsOpenFolder: true,
                 onSelect: _toggleForm,
                 onOpenFolder: _openExistingFolder,
               ),

@@ -939,6 +939,88 @@ class AnticServer {
           }
         }
 
+        if (path == '/api/v1/fs/dirs' && req.method == 'GET') {
+          final rawPath = (req.uri.queryParameters['path'] ?? '').trim();
+          final targetDir = Directory(
+            rawPath.isEmpty ? dataDir.path : rawPath,
+          );
+          if (!await targetDir.exists()) {
+            await _sendJson(res, HttpStatus.notFound, {
+              'error': 'Directory does not exist: ${targetDir.path}',
+            });
+            return;
+          }
+          final subdirs = <Map<String, dynamic>>[];
+          try {
+            await for (final ent in targetDir.list(followLinks: false)) {
+              if (ent is Directory) {
+                final name = ent.path.split(RegExp(r'[/\\]')).last;
+                if (name.startsWith('.')) continue;
+                subdirs.add({'name': name, 'path': ent.path});
+              }
+            }
+          } catch (e) {
+            await _sendJson(res, HttpStatus.forbidden, {
+              'error': 'Cannot list directory: $e',
+            });
+            return;
+          }
+          subdirs.sort(
+            (a, b) => a['name'].toString().toLowerCase().compareTo(
+              b['name'].toString().toLowerCase(),
+            ),
+          );
+          final parent = targetDir.parent.path == targetDir.path
+              ? null
+              : targetDir.parent.path;
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'apiVersion': 1,
+            'currentPath': targetDir.path,
+            'parentPath': parent,
+            'directories': subdirs,
+          });
+          return;
+        }
+
+        if (path == '/api/v1/workspaces/from-folder' && req.method == 'POST') {
+          final rawBody = await utf8.decoder.bind(req).join();
+          final body = rawBody.trim().isEmpty
+              ? <String, dynamic>{}
+              : (jsonDecode(rawBody) as Map<String, dynamic>);
+          final folderPath = (body['path']?.toString() ?? '').trim();
+          if (folderPath.isEmpty || !await Directory(folderPath).exists()) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Provide an existing folder path on the server.',
+            });
+            return;
+          }
+          final folderName = folderPath
+              .replaceAll(RegExp(r'[/\\]+$'), '')
+              .split(RegExp(r'[/\\]'))
+              .last;
+          final slug = folderName
+              .toLowerCase()
+              .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+              .replaceAll(RegExp(r'^-|-$'), '');
+          final id =
+              'ws-${slug.isEmpty ? 'folder' : slug}-${DateTime.now().millisecondsSinceEpoch}';
+          final entry = {
+            'id': id,
+            'name': folderName.isEmpty ? 'Workspace' : folderName,
+            'deployment': 'self_hosted',
+            'location': folderPath,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+          };
+          await _store!.insertWorkspace(entry);
+          await _sendJson(res, HttpStatus.created, {
+            'service': 'antic',
+            'apiVersion': 1,
+            'workspace': entry,
+          });
+          return;
+        }
+
         if (path == '/api/v1/workspaces' && req.method == 'GET') {
           if (onListWorkspaces != null) {
             final workspaces = await onListWorkspaces!();
