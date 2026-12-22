@@ -551,4 +551,47 @@ void main() {
       isTrue,
     );
   });
+
+  test('GET /api/v1/fs/dirs lists server folders and POST /api/v1/workspaces/from-folder registers a folder workspace', () async {
+    final server = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      accessToken: 'fs-secret-tok',
+    );
+    await server.start();
+    addTearDown(server.stop);
+
+    final folderRoot = Directory('${tempRoot.path}${Platform.pathSeparator}projects');
+    final targetFolder = Directory('${folderRoot.path}${Platform.pathSeparator}my-app');
+    await targetFolder.create(recursive: true);
+
+    // 1. List subdirectories of folderRoot
+    final listUri = Uri.parse(
+      'http://127.0.0.1:${server.boundPort}/api/v1/fs/dirs',
+    ).replace(queryParameters: {'path': folderRoot.path});
+    final listReq = await client.getUrl(listUri);
+    listReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer fs-secret-tok');
+    final listRes = await listReq.close();
+    final listBody = jsonDecode(await utf8.decoder.bind(listRes).join()) as Map;
+    expect(listRes.statusCode, HttpStatus.ok);
+    final dirs = (listBody['directories'] as List).cast<Map>();
+    expect(dirs.any((d) => d['name'] == 'my-app'), isTrue);
+
+    // 2. Open targetFolder as a workspace
+    final openUri = Uri.parse(
+      'http://127.0.0.1:${server.boundPort}/api/v1/workspaces/from-folder',
+    );
+    final openReq = await client.postUrl(openUri);
+    openReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer fs-secret-tok');
+    openReq.headers.contentType = ContentType.json;
+    openReq.write(jsonEncode({'path': targetFolder.path}));
+    final openRes = await openReq.close();
+    final openBody = jsonDecode(await utf8.decoder.bind(openRes).join()) as Map;
+    expect(openRes.statusCode, HttpStatus.created);
+    final ws = openBody['workspace'] as Map;
+    expect(ws['name'], 'my-app');
+    expect(ws['location'], targetFolder.path);
+  });
 }

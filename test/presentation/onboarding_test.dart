@@ -339,8 +339,12 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('connect-submit')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('studio-add-agent')), findsOneWidget);
+    // Remote workspace enters Agent Studio; since TestWidgetsFlutterBinding
+    // blocks live HTTP sync to https://antic.example.com, the sync lock screen
+    // correctly hides editing controls (`studio-add-agent`) until synced.
     expect(find.text('Server Beta'), findsOneWidget);
+    expect(find.byKey(const ValueKey('studio-add-agent')), findsNothing);
+    expect(find.text('Workspace Locked — Remote Sync Unavailable'), findsOneWidget);
     expect(repo.items.any((w) => w.id == 'remote-2'), isTrue);
   });
 
