@@ -25,6 +25,10 @@ class _IoLocalHostController extends LocalHostControllerBase {
   static const _tokenPrefKey = 'local_host_access_token_v1';
   static const _trayPrefKey = 'minimize_to_tray_on_close_v1';
   static const _portPrefKey = 'local_host_port_v1';
+  static const _cfTokenPrefKey = 'cloudflare_tunnel_token_v1';
+  static const _cfPublicUrlPrefKey = 'cloudflare_public_url_v1';
+  static const _cfHostnamePrefKey = 'cloudflare_named_hostname_v1';
+  static const _cfNamedTunnelName = 'antic-desktop';
 
   AnticServer? _server;
   Process? _tunnelProc;
@@ -56,12 +60,33 @@ class _IoLocalHostController extends LocalHostControllerBase {
     final trayRaw = await store.read(_trayPrefKey);
     final minimizeToTray = trayRaw == null ? true : trayRaw == 'true';
     final portRaw = int.tryParse((await store.read(_portPrefKey)) ?? '');
+    final cfToken = (await store.read(_cfTokenPrefKey))?.trim() ?? '';
+    final cfPublicUrl = (await store.read(_cfPublicUrlPrefKey))?.trim() ?? '';
+    final cfHostname = (await store.read(_cfHostnamePrefKey))?.trim() ?? '';
+    final certExists = await _cloudflaredCertFile().exists();
     if (!ref.mounted) return;
     state = state.copyWith(
       accessToken: token,
       minimizeToTrayOnClose: minimizeToTray,
       port: portRaw ?? 8420,
+      customTunnelToken: cfToken,
+      customPublicUrl: cfPublicUrl,
+      customHostname: cfHostname,
+      cloudflareLoggedIn: certExists,
     );
+  }
+
+  String get _userHomeDir =>
+      Platform.environment['USERPROFILE'] ??
+      Platform.environment['HOME'] ??
+      Directory.current.path;
+
+  File _cloudflaredCertFile() =>
+      File(p.join(_userHomeDir, '.cloudflared', 'cert.pem'));
+
+  Future<File> _anticTunnelConfigFile() async {
+    final support = await getApplicationSupportDirectory();
+    return File(p.join(support.path, 'cloudflared-antic.yml'));
   }
 
   Future<Directory> _serverDataDir() async {
@@ -301,6 +326,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
           ref.invalidate(studioControllerProvider(wsId));
           ref.invalidate(modelHubControllerProvider(wsId));
           ref.invalidate(workspaceSpeechControllerProvider(wsId));
+          final importedAgents =
+              await ref.read(agentRepositoryProvider).listByWorkspace(wsId);
+          for (final a in importedAgents) {
+            ref.invalidate(agentResourcesProvider(a.id));
+          }
         },
       );
       await srv.start();
@@ -403,8 +433,17 @@ class _IoLocalHostController extends LocalHostControllerBase {
       final env = AnticServer.loadEnv([
         '${Directory.current.path}${Platform.pathSeparator}.env',
       ]);
-      final namedToken = (env['CLOUDFLARE_TUNNEL_TOKEN'] ?? '').trim();
-      final configuredPublicUrl = (env['ANTIC_PUBLIC_URL'] ?? '').trim();
+      final namedToken = state.customTunnelToken.trim().isNotEmpty
+          ? state.customTunnelToken.trim()
+          : (env['CLOUDFLARE_TUNNEL_TOKEN'] ?? '').trim();
+      final configuredPublicUrl = state.customPublicUrl.trim().isNotEmpty
+          ? state.customPublicUrl.trim()
+          : (env['ANTIC_PUBLIC_URL'] ?? '').trim();
+      final cfgFile = await _anticTunnelConfigFile();
+      final useLocalNamedConfig = namedToken.isEmpty &&
+          state.customHostname.trim().isNotEmpty &&
+          await cfgFile.exists();
+      final isPermanent = namedToken.isNotEmpty || useLocalNamedConfig;
 
       final args = namedToken.isNotEmpty
           ? [
@@ -415,6 +454,17 @@ class _IoLocalHostController extends LocalHostControllerBase {
               'run',
               '--token',
               namedToken,
+            ]
+          : useLocalNamedConfig
+          ? [
+              'tunnel',
+              '--protocol',
+              'http2',
+              '--no-autoupdate',
+              '--config',
+              cfgFile.path,
+              'run',
+              _cfNamedTunnelName,
             ]
           : [
               'tunnel',
@@ -441,13 +491,14 @@ class _IoLocalHostController extends LocalHostControllerBase {
         if (registeredRegex.hasMatch(line) && !registeredCompleter.isCompleted) {
           registeredCompleter.complete();
         }
-        if (namedToken.isNotEmpty) {
+        if (isPermanent) {
           if (registeredRegex.hasMatch(line) && !urlCompleter.isCompleted) {
-            urlCompleter.complete(
-              configuredPublicUrl.isNotEmpty
-                  ? configuredPublicUrl
-                  : 'Named Cloudflare Tunnel (connected)',
-            );
+            final resolvedUrl = configuredPublicUrl.isNotEmpty
+                ? configuredPublicUrl
+                : (state.customHostname.trim().isNotEmpty
+                      ? 'https://${state.customHostname.trim()}'
+                      : 'Named Cloudflare Tunnel (connected)');
+            urlCompleter.complete(resolvedUrl);
           }
           return;
         }
@@ -506,13 +557,13 @@ class _IoLocalHostController extends LocalHostControllerBase {
         tunnelRunning: true,
         tunnelStarting: false,
         publicUrl: publicUrl,
-        tunnelStatus: namedToken.isNotEmpty
+        tunnelStatus: isPermanent
             ? 'Exposed via permanent Cloudflare Named Tunnel'
             : 'Tunnel registered — verifying public DNS (may take ~1 min)…',
       );
 
       if (publicUrl.startsWith('https://')) {
-        unawaited(_verifyTunnelDnsBackground(proc, publicUrl, namedToken.isNotEmpty));
+        unawaited(_verifyTunnelDnsBackground(proc, publicUrl, isPermanent));
       }
     } catch (e) {
       await stopCloudflareTunnel();
@@ -633,6 +684,218 @@ class _IoLocalHostController extends LocalHostControllerBase {
   Future<void> setMinimizeToTray(bool enabled) async {
     await ref.read(appPrefsStoreProvider).write(_trayPrefKey, '$enabled');
     state = state.copyWith(minimizeToTrayOnClose: enabled);
+  }
+
+  @override
+  Future<void> savePermanentTunnelConfig({
+    required String tunnelToken,
+    required String publicUrl,
+  }) async {
+    final cleanTok = tunnelToken.trim();
+    var cleanUrl = publicUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (cleanUrl.isNotEmpty &&
+        !cleanUrl.startsWith('http://') &&
+        !cleanUrl.startsWith('https://')) {
+      cleanUrl = 'https://$cleanUrl';
+    }
+    final store = ref.read(appPrefsStoreProvider);
+    await store.write(_cfTokenPrefKey, cleanTok);
+    await store.write(_cfPublicUrlPrefKey, cleanUrl);
+    if (!ref.mounted) return;
+    final wasTunnel = state.tunnelRunning;
+    state = state.copyWith(
+      customTunnelToken: cleanTok,
+      customPublicUrl: cleanUrl,
+      lastError: () => null,
+    );
+    if (wasTunnel) {
+      await stopCloudflareTunnel();
+      await startCloudflareTunnel();
+    }
+  }
+
+  @override
+  Future<void> clearPermanentTunnelConfig() async {
+    final store = ref.read(appPrefsStoreProvider);
+    await store.write(_cfTokenPrefKey, '');
+    await store.write(_cfPublicUrlPrefKey, '');
+    await store.write(_cfHostnamePrefKey, '');
+    try {
+      final cfg = await _anticTunnelConfigFile();
+      if (await cfg.exists()) await cfg.delete();
+    } catch (_) {}
+    if (!ref.mounted) return;
+    final wasTunnel = state.tunnelRunning;
+    state = state.copyWith(
+      customTunnelToken: '',
+      customPublicUrl: '',
+      customHostname: '',
+      lastError: () => null,
+    );
+    if (wasTunnel) {
+      await stopCloudflareTunnel();
+    }
+  }
+
+  @override
+  Future<void> loginCloudflareAccount() async {
+    if (!state.isSupported || state.cloudflareSetupBusy) return;
+    state = state.copyWith(
+      cloudflareSetupBusy: true,
+      tunnelStatus: 'Opening browser to authorize your Cloudflare account…',
+      lastError: () => null,
+    );
+    try {
+      final bin = await _ensureCloudflaredBinary();
+      final res = await Process.run(
+        bin,
+        ['tunnel', '--no-autoupdate', 'login'],
+        runInShell: false,
+      );
+      final ok = res.exitCode == 0 && await _cloudflaredCertFile().exists();
+      if (!ref.mounted) return;
+      if (ok) {
+        state = state.copyWith(
+          cloudflareLoggedIn: true,
+          cloudflareSetupBusy: false,
+          tunnelStatus:
+              'Cloudflare account authorized. Enter your domain/subdomain below to create a permanent URL.',
+        );
+      } else {
+        state = state.copyWith(
+          cloudflareSetupBusy: false,
+          tunnelStatus: '',
+          lastError: () =>
+              'Cloudflare authorization did not complete: ${res.stderr}'.trim(),
+        );
+      }
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        cloudflareSetupBusy: false,
+        tunnelStatus: '',
+        lastError: () => 'Cloudflare login failed: $e',
+      );
+    }
+  }
+
+  @override
+  Future<void> setupNamedTunnelForHostname(String hostname) async {
+    if (!state.isSupported || state.cloudflareSetupBusy) return;
+    final cleanHost = hostname
+        .trim()
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .replaceFirst(RegExp(r'/.*$'), '');
+    if (cleanHost.isEmpty || !cleanHost.contains('.')) {
+      state = state.copyWith(
+        lastError: () => 'Enter a valid domain/subdomain (e.g. antic.yourdomain.com).',
+      );
+      return;
+    }
+    state = state.copyWith(
+      cloudflareSetupBusy: true,
+      tunnelStatus: 'Creating permanent Cloudflare Tunnel for $cleanHost…',
+      lastError: () => null,
+    );
+    try {
+      final bin = await _ensureCloudflaredBinary();
+      if (!await _cloudflaredCertFile().exists()) {
+        throw Exception('Authorize your Cloudflare account first.');
+      }
+
+      // 1. Create named tunnel (idempotent — ignore "already exists")
+      final createRes = await Process.run(
+        bin,
+        ['tunnel', '--no-autoupdate', 'create', _cfNamedTunnelName],
+        runInShell: false,
+      );
+      final createOut = '${createRes.stdout}\n${createRes.stderr}';
+      if (createRes.exitCode != 0 &&
+          !createOut.toLowerCase().contains('already exists')) {
+        throw Exception('Could not create tunnel: ${createOut.trim()}');
+      }
+
+      // 2. Look up tunnel ID & credentials JSON in ~/.cloudflared
+      final listRes = await Process.run(
+        bin,
+        ['tunnel', '--no-autoupdate', 'list', '--output', 'json'],
+        runInShell: false,
+      );
+      String tunnelId = '';
+      if (listRes.exitCode == 0) {
+        final decoded = jsonDecode(listRes.stdout.toString());
+        if (decoded is List) {
+          for (final item in decoded.whereType<Map>()) {
+            if (item['name']?.toString() == _cfNamedTunnelName) {
+              tunnelId = item['id']?.toString() ?? '';
+              break;
+            }
+          }
+        }
+      }
+      if (tunnelId.isEmpty) {
+        throw Exception('Could not locate tunnel ID for $_cfNamedTunnelName.');
+      }
+
+      // 3. Route DNS CNAME for cleanHost -> tunnel
+      final dnsRes = await Process.run(
+        bin,
+        [
+          'tunnel',
+          '--no-autoupdate',
+          'route',
+          'dns',
+          '--overwrite-dns',
+          _cfNamedTunnelName,
+          cleanHost,
+        ],
+        runInShell: false,
+      );
+      if (dnsRes.exitCode != 0) {
+        throw Exception(
+          'DNS routing failed for $cleanHost: ${dnsRes.stderr}'.trim(),
+        );
+      }
+
+      // 4. Write ANTIC-managed cloudflared config file
+      final credsPath = p.join(_userHomeDir, '.cloudflared', '$tunnelId.json');
+      final cfgFile = await _anticTunnelConfigFile();
+      await cfgFile.writeAsString(
+        'tunnel: $tunnelId\n'
+        'credentials-file: $credsPath\n'
+        'ingress:\n'
+        '  - hostname: $cleanHost\n'
+        '    service: http://127.0.0.1:${state.port}\n'
+        '  - service: http_status:404\n',
+      );
+
+      final store = ref.read(appPrefsStoreProvider);
+      final publicUrl = 'https://$cleanHost';
+      await store.write(_cfHostnamePrefKey, cleanHost);
+      await store.write(_cfPublicUrlPrefKey, publicUrl);
+      await store.write(_cfTokenPrefKey, '');
+
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        cloudflareSetupBusy: false,
+        customHostname: cleanHost,
+        customPublicUrl: publicUrl,
+        customTunnelToken: '',
+        tunnelStatus: 'Permanent tunnel configured for $publicUrl — starting…',
+      );
+
+      if (state.tunnelRunning) {
+        await stopCloudflareTunnel();
+      }
+      await startCloudflareTunnel();
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        cloudflareSetupBusy: false,
+        tunnelStatus: '',
+        lastError: () => 'Permanent tunnel setup failed: $e',
+      );
+    }
   }
 
   @override

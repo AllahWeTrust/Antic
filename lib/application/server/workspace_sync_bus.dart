@@ -21,13 +21,26 @@ class WorkspaceSyncBus {
 
   final StreamController<String> _controller =
       StreamController<String>.broadcast();
+  final StreamController<String> _remoteAppliedController =
+      StreamController<String>.broadcast();
   final Set<String> _suppressed = {};
 
   Stream<String> get stream => _controller.stream;
 
+  /// Fires whenever a remote snapshot has been imported into [workspaceId]
+  /// so live UI drawers (Triggers, Agent Resources, etc.) reload immediately.
+  Stream<String> get remoteAppliedStream => _remoteAppliedController.stream;
+
   void emit(String workspaceId) {
     if (workspaceId.isEmpty || _suppressed.contains(workspaceId)) return;
     if (!_controller.isClosed) _controller.add(workspaceId);
+  }
+
+  void notifyRemoteApplied(String workspaceId) {
+    if (workspaceId.isEmpty) return;
+    if (!_remoteAppliedController.isClosed) {
+      _remoteAppliedController.add(workspaceId);
+    }
   }
 
   Future<T> runSuppressed<T>(String workspaceId, Future<T> Function() fn) async {
@@ -280,6 +293,10 @@ class SyncingAgentRepository implements AgentRepository {
     await _inner.writeStudioPref(workspaceId, key, value);
     WorkspaceSyncBus.instance.emit(workspaceId);
   }
+
+  @override
+  Future<Map<String, String>> listAllStudioPrefs(String workspaceId) =>
+      _inner.listAllStudioPrefs(workspaceId);
 }
 
 /// Decorator over [ModelRepository] that emits [WorkspaceSyncBus] events on

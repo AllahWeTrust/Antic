@@ -50,9 +50,10 @@ abstract interface class AgentRepository {
   Future<void> saveExecutionLog(AgentExecutionLog log);
   Future<List<AgentExecutionLog>> listExecutionLogs(String agentId);
 
-  // Workspace studio UI prefs (sidebar dock, expanded, view mode)
+  // Workspace studio UI prefs (sidebar dock, expanded, view mode, triggers, etc.)
   Future<String?> readStudioPref(String workspaceId, String key);
   Future<void> writeStudioPref(String workspaceId, String key, String value);
+  Future<Map<String, String>> listAllStudioPrefs(String workspaceId);
 }
 
 class HierarchyValidationException implements Exception {

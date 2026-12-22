@@ -130,4 +130,13 @@ class MemoryAgentRepository implements AgentRepository {
   @override
   Future<void> writeStudioPref(String wsId, String key, String value) async =>
       prefs['$wsId:$key'] = value;
+
+  @override
+  Future<Map<String, String>> listAllStudioPrefs(String wsId) async {
+    final prefix = '$wsId:';
+    return {
+      for (final e in prefs.entries)
+        if (e.key.startsWith(prefix)) e.key.substring(prefix.length): e.value,
+    };
+  }
 }

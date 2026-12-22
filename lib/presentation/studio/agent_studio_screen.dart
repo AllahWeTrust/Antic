@@ -113,8 +113,53 @@ class AgentStudioScreen extends ConsumerWidget {
                     ),
                     const Divider(height: 1),
                     Expanded(
-                      child: (studio.remoteSyncError != null &&
-                              studio.remoteSyncError!.isNotEmpty)
+                      child: studio.isRemoteSyncing
+                          ? Center(
+                              key: const ValueKey('remote-sync-loading'),
+                              child: Container(
+                                constraints: const BoxConstraints(maxWidth: 380),
+                                padding: const EdgeInsets.all(24),
+                                decoration: BoxDecoration(
+                                  color: AnticColors.obsidian,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(color: AnticColors.hairline),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SizedBox(
+                                      width: 28,
+                                      height: 28,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.5,
+                                        color: AnticColors.emerald,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                    Text(
+                                      'Connecting & syncing workspace…',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: AnticColors.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      ws.location,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: AnticColors.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : (studio.remoteSyncError != null &&
+                                  studio.remoteSyncError!.isNotEmpty)
                           ? _RemoteSyncBlockedView(
                               workspace: ws,
                               errorMessage: studio.remoteSyncError!,

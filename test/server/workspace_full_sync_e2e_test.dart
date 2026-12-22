@@ -189,6 +189,24 @@ void main() {
     await hostAgents.writeStudioPref(wsId, 'sidebar_dock', 'right');
     await hostAgents.writeStudioPref(wsId, 'sidebar_edge_offset', '0.4200');
     await hostAgents.writeStudioPref(wsId, 'view_mode', 'graph');
+    await hostAgents.writeStudioPref(
+      wsId,
+      'agent_triggers_ag-root',
+      jsonEncode([
+        {'id': 'trig-1', 'name': 'Webhook Ping', 'enabled': true},
+      ]),
+    );
+    await hostAgents.saveExecutionLog(
+      AgentExecutionLog(
+        id: 'log-1',
+        agentId: 'ag-root',
+        workspaceId: wsId,
+        executionType: ExecutionType.humanChat,
+        status: ExecutionStatus.completed,
+        summary: 'Initial run',
+        startedAt: now,
+      ),
+    );
 
     await hostModels.saveProvider(
       const ProviderConnection(
@@ -313,6 +331,11 @@ void main() {
     expect(rBundle.tools.single.name, 'read_file');
     expect(rBundle.mcpServers.single.name, 'Local MCP');
     expect(rBundle.knowledgeFiles.single.name, 'spec.md');
+    expect(rBundle.executionLogs.single.summary, 'Initial run');
+    expect(
+      await remoteAgents.readStudioPref(wsId, 'agent_triggers_ag-root'),
+      contains('Webhook Ping'),
+    );
     expect(await remoteAgents.readStudioPref(wsId, 'sidebar_dock'), 'right');
     expect(await remoteAgents.readStudioPref(wsId, 'sidebar_edge_offset'), '0.4200');
     expect(await remoteAgents.readStudioPref(wsId, 'view_mode'), 'graph');
@@ -351,6 +374,15 @@ void main() {
       ),
     );
     await remoteAgents.writeStudioPref(wsId, 'sidebar_dock', 'left');
+    await remoteAgents.writeStudioPref(
+      wsId,
+      'agent_triggers_ag-root',
+      jsonEncode([
+        {'id': 'trig-1', 'name': 'Webhook Ping', 'enabled': true},
+        {'id': 'trig-2', 'name': 'Remote Trigger', 'enabled': true},
+      ]),
+    );
+    await remoteAgents.deleteTool('tl-1');
     await remoteModels.deleteModel('mod-temp');
     await remoteModels.addPlaygroundMessage(
       ModelPlaygroundMessage(
@@ -386,6 +418,11 @@ void main() {
     expect((await hostAgents.listMessages('conv-1')).length, 2);
     expect((await hostAgents.listMessages('conv-1')).last.content, 'All systems green from Remote!');
     expect(await hostAgents.readStudioPref(wsId, 'sidebar_dock'), 'left');
+    expect(
+      await hostAgents.readStudioPref(wsId, 'agent_triggers_ag-root'),
+      contains('Remote Trigger'),
+    );
+    expect((await hostAgents.loadResources('ag-root')).tools, isEmpty);
     expect((await hostModels.listModels(wsId)).map((m) => m.id), ['mod-qwen']);
     expect((await hostModels.listPlaygroundMessages('pg-1')).length, 2);
     expect((await hostSpeech.getSettings(wsId)).ttsSpeed, 1.35);

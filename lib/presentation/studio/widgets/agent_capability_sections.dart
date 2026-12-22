@@ -378,8 +378,35 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
     text: '{"type":"object","properties":{}}',
   );
   String _permLevel = 'Standard';
+  AgentTool? _editingTool;
   String? _testOutput;
   bool _testIsError = false;
+
+  void _startEditing(AgentTool tool) {
+    setState(() {
+      _editingTool = tool;
+      _nameCtrl.text = tool.name;
+      _descCtrl.text = tool.description;
+      _schemaCtrl.text = tool.inputSchemaJson.isNotEmpty
+          ? tool.inputSchemaJson
+          : '{"type":"object","properties":{}}';
+      _permLevel = const {'Standard', 'Write', 'Delete'}.contains(
+            tool.permissionLevel,
+          )
+          ? tool.permissionLevel
+          : 'Standard';
+    });
+  }
+
+  void _cancelEditing() {
+    setState(() {
+      _editingTool = null;
+      _nameCtrl.clear();
+      _descCtrl.clear();
+      _schemaCtrl.text = '{"type":"object","properties":{}}';
+      _permLevel = 'Standard';
+    });
+  }
 
   @override
   void dispose() {
@@ -462,16 +489,49 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
           decoration: BoxDecoration(
             color: AnticColors.surfaceInput,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AnticColors.hairline),
+            border: Border.all(
+              color: _editingTool != null
+                  ? AnticColors.emeraldLine
+                  : AnticColors.hairline,
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_editingTool != null) ...[
+                Row(
+                  children: [
+                    Icon(
+                      Icons.edit_outlined,
+                      size: 14,
+                      color: AnticColors.emerald,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Editing tool: ${_editingTool!.name}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: const ValueKey('tool-edit-cancel'),
+                      onPressed: _cancelEditing,
+                      child: const Text('Cancel', style: TextStyle(fontSize: 11)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Gap.xs),
+              ],
               Row(
                 children: [
                   Expanded(
                     flex: 2,
                     child: TextField(
+                      key: const ValueKey('tool-name-input'),
                       controller: _nameCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Custom tool name',
@@ -481,6 +541,7 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
                   const SizedBox(width: Gap.sm),
                   Expanded(
                     child: DropdownButtonFormField<String>(
+                      key: ValueKey('tool-perm-$_permLevel'),
                       isExpanded: true,
                       initialValue: _permLevel,
                       dropdownColor: AnticColors.obsidian,
@@ -501,6 +562,7 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
               ),
               const SizedBox(height: Gap.xs),
               TextField(
+                key: const ValueKey('tool-desc-input'),
                 controller: _descCtrl,
                 decoration: const InputDecoration(labelText: 'Description'),
               ),
@@ -515,27 +577,52 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
                 showFormattingToolbar: false,
               ),
               const SizedBox(height: Gap.xs),
-              AnticButton(
-                label: 'Register Tool',
-                variant: AnticButtonVariant.outline,
-                onPressed: () async {
-                  final name = _nameCtrl.text.trim();
-                  if (name.isEmpty) return;
-                  await widget.onSave(
-                    AgentTool(
-                      id: _uuid.v4(),
-                      agentId: widget.agentId,
-                      name: name,
-                      description: _descCtrl.text.trim(),
-                      enabled: true,
-                      permissionLevel: _permLevel,
-                      inputSchemaJson: _schemaCtrl.text.trim(),
-                      source: 'Custom',
+              Row(
+                children: [
+                  Expanded(
+                    child: AnticButton(
+                      key: const ValueKey('tool-submit-btn'),
+                      label: _editingTool != null
+                          ? 'Save Tool Changes'
+                          : 'Register Tool',
+                      variant: _editingTool != null
+                          ? AnticButtonVariant.primary
+                          : AnticButtonVariant.outline,
+                      onPressed: () async {
+                        final name = _nameCtrl.text.trim();
+                        if (name.isEmpty) return;
+                        final editing = _editingTool;
+                        if (editing != null) {
+                          await widget.onSave(
+                            editing.copyWith(
+                              name: name,
+                              description: _descCtrl.text.trim(),
+                              permissionLevel: _permLevel,
+                              inputSchemaJson: _schemaCtrl.text.trim(),
+                            ),
+                          );
+                          _cancelEditing();
+                        } else {
+                          await widget.onSave(
+                            AgentTool(
+                              id: _uuid.v4(),
+                              agentId: widget.agentId,
+                              name: name,
+                              description: _descCtrl.text.trim(),
+                              enabled: true,
+                              permissionLevel: _permLevel,
+                              inputSchemaJson: _schemaCtrl.text.trim(),
+                              source: 'Custom',
+                            ),
+                          );
+                          _nameCtrl.clear();
+                          _descCtrl.clear();
+                          _schemaCtrl.text = '{"type":"object","properties":{}}';
+                        }
+                      },
                     ),
-                  );
-                  _nameCtrl.clear();
-                  _descCtrl.clear();
-                },
+                  ),
+                ],
               ),
             ],
           ),
@@ -589,12 +676,27 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
                         onChanged: (v) => widget.onSave(t.copyWith(enabled: v)),
                       ),
                       IconButton(
+                        key: ValueKey('tool-edit-${t.id}'),
+                        tooltip: 'Edit tool',
+                        icon: Icon(
+                          Icons.edit_outlined,
+                          size: 15,
+                          color: AnticColors.textSecondary,
+                        ),
+                        onPressed: () => _startEditing(t),
+                      ),
+                      IconButton(
                         icon: Icon(
                           Icons.delete_outline_rounded,
                           size: 15,
                           color: AnticColors.danger,
                         ),
-                        onPressed: () => widget.onDelete(t.id),
+                        onPressed: () {
+                          if (_editingTool?.id == t.id) {
+                            _cancelEditing();
+                          }
+                          widget.onDelete(t.id);
+                        },
                       ),
                     ],
                   ),
@@ -657,7 +759,42 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
   final _argsCtrl = TextEditingController();
   final _authCtrl = TextEditingController();
   String _transport = 'streamable_http';
+  AgentMcpServer? _editingServer;
+  bool _showAuth = false;
   String? _testingId;
+
+  void _startEditing(AgentMcpServer s) {
+    String argsText = '';
+    try {
+      final decoded = jsonDecode(s.argsJson);
+      if (decoded is List) {
+        argsText = decoded.map((e) => e.toString()).join(' ');
+      }
+    } catch (_) {}
+    setState(() {
+      _editingServer = s;
+      _nameCtrl.text = s.name;
+      _descCtrl.text = s.description;
+      _endpointCtrl.text = s.endpoint;
+      _argsCtrl.text = argsText;
+      _authCtrl.text = s.authHeader;
+      _transport = const {'streamable_http', 'stdio'}.contains(s.transport)
+          ? s.transport
+          : 'streamable_http';
+    });
+  }
+
+  void _cancelEditing() {
+    setState(() {
+      _editingServer = null;
+      _nameCtrl.clear();
+      _descCtrl.clear();
+      _endpointCtrl.clear();
+      _argsCtrl.clear();
+      _authCtrl.clear();
+      _transport = 'streamable_http';
+    });
+  }
 
   @override
   void dispose() {
@@ -741,15 +878,48 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
           decoration: BoxDecoration(
             color: AnticColors.surfaceInput,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AnticColors.hairline),
+            border: Border.all(
+              color: _editingServer != null
+                  ? AnticColors.emeraldLine
+                  : AnticColors.hairline,
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_editingServer != null) ...[
+                Row(
+                  children: [
+                    Icon(
+                      Icons.edit_outlined,
+                      size: 14,
+                      color: AnticColors.emerald,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Editing MCP server: ${_editingServer!.name}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AnticColors.emerald,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: const ValueKey('mcp-edit-cancel'),
+                      onPressed: _cancelEditing,
+                      child: const Text('Cancel', style: TextStyle(fontSize: 11)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Gap.xs),
+              ],
               Row(
                 children: [
                   Expanded(
                     child: TextField(
+                      key: const ValueKey('mcp-name-input'),
                       controller: _nameCtrl,
                       decoration: const InputDecoration(labelText: 'Server name'),
                     ),
@@ -757,6 +927,7 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
                   const SizedBox(width: Gap.sm),
                   Expanded(
                     child: DropdownButtonFormField<String>(
+                      key: ValueKey('mcp-transport-$_transport'),
                       isExpanded: true,
                       initialValue: _transport,
                       dropdownColor: AnticColors.obsidian,
@@ -777,6 +948,7 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
               ),
               const SizedBox(height: Gap.xs),
               TextField(
+                key: const ValueKey('mcp-endpoint-input'),
                 controller: _endpointCtrl,
                 decoration: InputDecoration(
                   labelText: _transport == 'stdio'
@@ -787,6 +959,7 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
               if (_transport == 'stdio') ...[
                 const SizedBox(height: Gap.xs),
                 TextField(
+                  key: const ValueKey('mcp-args-input'),
                   controller: _argsCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Arguments (space-separated)',
@@ -796,15 +969,26 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
               ] else ...[
                 const SizedBox(height: Gap.xs),
                 TextField(
+                  key: const ValueKey('mcp-auth-input'),
                   controller: _authCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
+                  obscureText: !_showAuth,
+                  decoration: InputDecoration(
                     labelText: 'Bearer token / Auth header (optional)',
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _showAuth
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        size: 16,
+                      ),
+                      onPressed: () => setState(() => _showAuth = !_showAuth),
+                    ),
                   ),
                 ),
               ],
               const SizedBox(height: Gap.xs),
               TextField(
+                key: const ValueKey('mcp-desc-input'),
                 controller: _descCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Description (optional)',
@@ -812,8 +996,13 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
               ),
               const SizedBox(height: Gap.xs),
               AnticButton(
-                label: 'Add MCP Server',
-                variant: AnticButtonVariant.outline,
+                key: const ValueKey('mcp-submit-btn'),
+                label: _editingServer != null
+                    ? 'Save MCP Changes'
+                    : 'Add MCP Server',
+                variant: _editingServer != null
+                    ? AnticButtonVariant.primary
+                    : AnticButtonVariant.outline,
                 onPressed: () async {
                   if (_nameCtrl.text.trim().isEmpty ||
                       _endpointCtrl.text.trim().isEmpty) {
@@ -824,25 +1013,40 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
                       .split(RegExp(r'\s+'))
                       .where((s) => s.isNotEmpty)
                       .toList();
-                  await widget.onSave(
-                    AgentMcpServer(
-                      id: _uuid.v4(),
-                      agentId: widget.agentId,
-                      name: _nameCtrl.text.trim(),
-                      endpoint: _endpointCtrl.text.trim(),
-                      description: _descCtrl.text.trim(),
-                      transport: _transport,
-                      argsJson: jsonEncode(args),
-                      authHeader: _authCtrl.text.trim(),
-                      status: 'Not verified',
-                      toolsSummary: 'Click Connect & Discover',
-                    ),
-                  );
-                  _nameCtrl.clear();
-                  _descCtrl.clear();
-                  _endpointCtrl.clear();
-                  _argsCtrl.clear();
-                  _authCtrl.clear();
+                  final editing = _editingServer;
+                  if (editing != null) {
+                    await widget.onSave(
+                      editing.copyWith(
+                        name: _nameCtrl.text.trim(),
+                        endpoint: _endpointCtrl.text.trim(),
+                        description: _descCtrl.text.trim(),
+                        transport: _transport,
+                        argsJson: jsonEncode(args),
+                        authHeader: _authCtrl.text.trim(),
+                      ),
+                    );
+                    _cancelEditing();
+                  } else {
+                    await widget.onSave(
+                      AgentMcpServer(
+                        id: _uuid.v4(),
+                        agentId: widget.agentId,
+                        name: _nameCtrl.text.trim(),
+                        endpoint: _endpointCtrl.text.trim(),
+                        description: _descCtrl.text.trim(),
+                        transport: _transport,
+                        argsJson: jsonEncode(args),
+                        authHeader: _authCtrl.text.trim(),
+                        status: 'Not verified',
+                        toolsSummary: 'Click Connect & Discover',
+                      ),
+                    );
+                    _nameCtrl.clear();
+                    _descCtrl.clear();
+                    _endpointCtrl.clear();
+                    _argsCtrl.clear();
+                    _authCtrl.clear();
+                  }
                 },
               ),
             ],
@@ -905,12 +1109,27 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
                           onPressed: () => _connectAndDiscover(s),
                         ),
                         IconButton(
+                          key: ValueKey('mcp-edit-${s.id}'),
+                          tooltip: 'Edit MCP server',
+                          icon: Icon(
+                            Icons.edit_outlined,
+                            size: 15,
+                            color: AnticColors.textSecondary,
+                          ),
+                          onPressed: () => _startEditing(s),
+                        ),
+                        IconButton(
                           icon: Icon(
                             Icons.delete_outline_rounded,
                             size: 15,
                             color: AnticColors.danger,
                           ),
-                          onPressed: () => widget.onDelete(s.id),
+                          onPressed: () {
+                            if (_editingServer?.id == s.id) {
+                              _cancelEditing();
+                            }
+                            widget.onDelete(s.id);
+                          },
                         ),
                       ],
                     ),

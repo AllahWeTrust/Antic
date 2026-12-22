@@ -23,6 +23,21 @@ class _StubLocalHostController extends LocalHostControllerBase {
   Future<void> setMinimizeToTray(bool enabled) async {}
 
   @override
+  Future<void> savePermanentTunnelConfig({
+    required String tunnelToken,
+    required String publicUrl,
+  }) async {}
+
+  @override
+  Future<void> clearPermanentTunnelConfig() async {}
+
+  @override
+  Future<void> loginCloudflareAccount() async {}
+
+  @override
+  Future<void> setupNamedTunnelForHostname(String hostname) async {}
+
+  @override
   void notifyWorkspaceChanged(String workspaceId) {}
 
   @override

@@ -905,6 +905,19 @@ class _RemoteAccessAndTrayCard extends ConsumerStatefulWidget {
 class _RemoteAccessAndTrayCardState
     extends ConsumerState<_RemoteAccessAndTrayCard> {
   bool _showToken = false;
+  bool _showPermanentConfig = false;
+  bool _showCfToken = false;
+  final _cfHostnameCtrl = TextEditingController();
+  final _cfTokenCtrl = TextEditingController();
+  final _cfUrlCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _cfHostnameCtrl.dispose();
+    _cfTokenCtrl.dispose();
+    _cfUrlCtrl.dispose();
+    super.dispose();
+  }
 
   void _copy(String label, String value) {
     if (value.isEmpty) return;
@@ -1131,6 +1144,225 @@ class _RemoteAccessAndTrayCardState
                 ],
               ),
             ],
+
+            const SizedBox(height: Gap.md),
+            // 3. In-app Permanent Cloudflare Tunnel configuration
+            Container(
+              padding: const EdgeInsets.all(Gap.md),
+              decoration: BoxDecoration(
+                color: AnticColors.surfaceRaised.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: host.hasPermanentTunnelConfigured
+                      ? AnticColors.emerald.withValues(alpha: 0.45)
+                      : AnticColors.hairline,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  InkWell(
+                    onTap: () {
+                      setState(() {
+                        _showPermanentConfig = !_showPermanentConfig;
+                        if (_showPermanentConfig) {
+                          if (_cfHostnameCtrl.text.isEmpty &&
+                              host.customHostname.isNotEmpty) {
+                            _cfHostnameCtrl.text = host.customHostname;
+                          }
+                          if (_cfTokenCtrl.text.isEmpty &&
+                              host.customTunnelToken.isNotEmpty) {
+                            _cfTokenCtrl.text = host.customTunnelToken;
+                          }
+                          if (_cfUrlCtrl.text.isEmpty &&
+                              host.customPublicUrl.isNotEmpty) {
+                            _cfUrlCtrl.text = host.customPublicUrl;
+                          }
+                        }
+                      });
+                    },
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.link_rounded,
+                          size: 16,
+                          color: host.hasPermanentTunnelConfigured
+                              ? AnticColors.emerald
+                              : AnticColors.textSecondary,
+                        ),
+                        const SizedBox(width: Gap.sm),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                host.hasPermanentTunnelConfigured
+                                    ? 'Permanent URL Active (${host.customPublicUrl.isNotEmpty ? host.customPublicUrl : host.customHostname})'
+                                    : 'Configure Permanent URL (Never Changes on Restart)',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                'Free Quick Tunnels (*.trycloudflare.com) rotate URL on every restart. Set up a Cloudflare Named Tunnel here once for a permanent HTTPS URL.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AnticColors.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          _showPermanentConfig
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 18,
+                          color: AnticColors.textSecondary,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_showPermanentConfig) ...[
+                    const SizedBox(height: Gap.md),
+                    const Divider(height: 1),
+                    const SizedBox(height: Gap.md),
+                    const Text(
+                      'Option A — Automatic Setup with Your Cloudflare Domain',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: Gap.xs),
+                    Wrap(
+                      spacing: Gap.sm,
+                      runSpacing: Gap.sm,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        AnticButton(
+                          label: host.cloudflareLoggedIn
+                              ? 'Cloudflare Authorized ✓'
+                              : (host.cloudflareSetupBusy
+                                    ? 'Authorizing…'
+                                    : '1. Authorize Cloudflare Account'),
+                          icon: host.cloudflareLoggedIn
+                              ? Icons.verified_user_outlined
+                              : Icons.login_rounded,
+                          variant: host.cloudflareLoggedIn
+                              ? AnticButtonVariant.outline
+                              : AnticButtonVariant.primary,
+                          onPressed: host.cloudflareSetupBusy
+                              ? null
+                              : ctrl.loginCloudflareAccount,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: Gap.sm),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _cfHostnameCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Permanent Hostname',
+                              hintText: 'antic.yourdomain.com',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: Gap.sm),
+                        AnticButton(
+                          label: host.cloudflareSetupBusy
+                              ? 'Setting up…'
+                              : '2. Create Permanent Tunnel',
+                          icon: Icons.rocket_launch_outlined,
+                          onPressed: host.cloudflareSetupBusy
+                              ? null
+                              : () => ctrl.setupNamedTunnelForHostname(
+                                    _cfHostnameCtrl.text,
+                                  ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: Gap.md),
+                    const Divider(height: 1),
+                    const SizedBox(height: Gap.md),
+                    const Text(
+                      'Option B — Paste Existing Cloudflare Tunnel Token',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: Gap.xs),
+                    TextField(
+                      controller: _cfUrlCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Public HTTPS URL',
+                        hintText: 'https://antic.yourdomain.com',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: Gap.sm),
+                    TextField(
+                      controller: _cfTokenCtrl,
+                      obscureText: !_showCfToken,
+                      decoration: InputDecoration(
+                        labelText: 'Cloudflare Tunnel Token',
+                        isDense: true,
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            _showCfToken
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                            size: 16,
+                          ),
+                          onPressed: () =>
+                              setState(() => _showCfToken = !_showCfToken),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: Gap.sm),
+                    Wrap(
+                      spacing: Gap.sm,
+                      runSpacing: Gap.sm,
+                      children: [
+                        AnticButton(
+                          label: 'Save Permanent Tunnel',
+                          icon: Icons.save_outlined,
+                          onPressed: () async {
+                            await ctrl.savePermanentTunnelConfig(
+                              tunnelToken: _cfTokenCtrl.text,
+                              publicUrl: _cfUrlCtrl.text,
+                            );
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Permanent tunnel config saved.'),
+                              ),
+                            );
+                          },
+                        ),
+                        if (host.hasPermanentTunnelConfigured)
+                          AnticButton(
+                            label: 'Reset to Quick Tunnel',
+                            icon: Icons.delete_outline_rounded,
+                            variant: AnticButtonVariant.outline,
+                            onPressed: () async {
+                              _cfHostnameCtrl.clear();
+                              _cfTokenCtrl.clear();
+                              _cfUrlCtrl.clear();
+                              await ctrl.clearPermanentTunnelConfig();
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       ),

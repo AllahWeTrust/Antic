@@ -16,6 +16,11 @@ class LocalHostState {
     this.publicUrl = '',
     this.tunnelStatus = '',
     this.minimizeToTrayOnClose = true,
+    this.customTunnelToken = '',
+    this.customPublicUrl = '',
+    this.customHostname = '',
+    this.cloudflareLoggedIn = false,
+    this.cloudflareSetupBusy = false,
     this.lastError,
   });
 
@@ -30,7 +35,15 @@ class LocalHostState {
   final String publicUrl;
   final String tunnelStatus;
   final bool minimizeToTrayOnClose;
+  final String customTunnelToken;
+  final String customPublicUrl;
+  final String customHostname;
+  final bool cloudflareLoggedIn;
+  final bool cloudflareSetupBusy;
   final String? lastError;
+
+  bool get hasPermanentTunnelConfigured =>
+      customTunnelToken.trim().isNotEmpty || customHostname.trim().isNotEmpty;
 
   LocalHostState copyWith({
     bool? isSupported,
@@ -44,6 +57,11 @@ class LocalHostState {
     String? publicUrl,
     String? tunnelStatus,
     bool? minimizeToTrayOnClose,
+    String? customTunnelToken,
+    String? customPublicUrl,
+    String? customHostname,
+    bool? cloudflareLoggedIn,
+    bool? cloudflareSetupBusy,
     String? Function()? lastError,
   }) => LocalHostState(
     isSupported: isSupported ?? this.isSupported,
@@ -57,6 +75,11 @@ class LocalHostState {
     publicUrl: publicUrl ?? this.publicUrl,
     tunnelStatus: tunnelStatus ?? this.tunnelStatus,
     minimizeToTrayOnClose: minimizeToTrayOnClose ?? this.minimizeToTrayOnClose,
+    customTunnelToken: customTunnelToken ?? this.customTunnelToken,
+    customPublicUrl: customPublicUrl ?? this.customPublicUrl,
+    customHostname: customHostname ?? this.customHostname,
+    cloudflareLoggedIn: cloudflareLoggedIn ?? this.cloudflareLoggedIn,
+    cloudflareSetupBusy: cloudflareSetupBusy ?? this.cloudflareSetupBusy,
     lastError: lastError != null ? lastError() : this.lastError,
   );
 }
@@ -68,6 +91,13 @@ abstract class LocalHostControllerBase extends Notifier<LocalHostState> {
   Future<void> stopCloudflareTunnel();
   Future<void> rotateAccessToken();
   Future<void> setMinimizeToTray(bool enabled);
+  Future<void> savePermanentTunnelConfig({
+    required String tunnelToken,
+    required String publicUrl,
+  });
+  Future<void> clearPermanentTunnelConfig();
+  Future<void> loginCloudflareAccount();
+  Future<void> setupNamedTunnelForHostname(String hostname);
   void notifyWorkspaceChanged(String workspaceId);
   Future<void> shutdownAll();
 }

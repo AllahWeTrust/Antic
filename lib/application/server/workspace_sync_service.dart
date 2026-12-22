@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
 import '../../domain/agent/agent_types.dart';
+import '../../domain/media/media_generation.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
@@ -241,6 +242,25 @@ class WorkspaceSyncService {
               'indexError': k.indexError,
             },
         ],
+        'executionLogs': [
+          for (final log in bundle.executionLogs)
+            {
+              'id': log.id,
+              'agentId': log.agentId,
+              'workspaceId': log.workspaceId,
+              'executionType': log.executionType.name,
+              'status': log.status.name,
+              'summary': log.summary,
+              'startedAt': log.startedAt.toIso8601String(),
+              'completedAt': log.completedAt?.toIso8601String(),
+              'durationMs': log.durationMs,
+              'modelRef': log.modelRef,
+              'toolRef': log.toolRef,
+              'peerAgentId': log.peerAgentId,
+              'errorDetail': log.errorDetail,
+              'eventsJson': log.eventsJson,
+            },
+        ],
       };
     }
 
@@ -279,11 +299,18 @@ class WorkspaceSyncService {
       });
     }
 
-    final studioPrefs = <String, String>{};
+    // Export EVERY studio_pref row for this workspace (captures agent_triggers_*,
+    // agent_trigger_history_*, playground_tool_policy, sidebar_*, positions_*,
+    // panel_prefs, view_mode, tree_orientation, workspace_models, etc.).
+    final studioPrefs = await agentRepo.listAllStudioPrefs(workspaceId);
     for (final key in _studioPrefKeys) {
-      final v = await agentRepo.readStudioPref(workspaceId, key);
-      if (v != null) studioPrefs[key] = v;
+      if (!studioPrefs.containsKey(key)) {
+        final v = await agentRepo.readStudioPref(workspaceId, key);
+        if (v != null) studioPrefs[key] = v;
+      }
     }
+
+    final generatedMedia = await modelRepo.listGeneratedMedia(workspaceId);
 
     final speechConns = speechRepo != null
         ? await speechRepo!.listConnections(workspaceId)
@@ -355,6 +382,26 @@ class WorkspaceSyncService {
           },
       ],
       'playgroundConversations': pgList,
+      'generatedMedia': [
+        for (final gm in generatedMedia)
+          {
+            'id': gm.id,
+            'workspaceId': gm.workspaceId,
+            'modelId': gm.modelId,
+            'runtimeEndpoint': gm.runtimeEndpoint,
+            'task': gm.task.wireName,
+            'prompt': gm.prompt,
+            'negativePrompt': gm.negativePrompt,
+            'filePath': gm.filePath,
+            'mimeType': gm.mimeType,
+            'width': gm.width,
+            'height': gm.height,
+            'durationSeconds': gm.durationSeconds,
+            'fps': gm.fps,
+            'paramsJson': gm.paramsJson,
+            'createdAt': gm.createdAt.toIso8601String(),
+          },
+      ],
       'studioPrefs': studioPrefs,
       'speechConnections': [
         for (final sc in speechConns)
@@ -642,10 +689,14 @@ class WorkspaceSyncService {
         }
 
         final skills = res['skills'];
+        final existingBundle = await agentRepo.loadResources(agentId);
+
         if (skills is List) {
+          final incomingIds = <String>{};
           for (final s in skills.whereType<Map>()) {
             final sid = s['id']?.toString() ?? '';
             if (sid.isEmpty) continue;
+            incomingIds.add(sid);
             await agentRepo.saveSkill(
               AgentSkill(
                 id: sid,
@@ -660,13 +711,20 @@ class WorkspaceSyncService {
               ),
             );
           }
+          for (final ex in existingBundle.skills) {
+            if (!incomingIds.contains(ex.id)) {
+              await agentRepo.deleteSkill(ex.id);
+            }
+          }
         }
 
         final tools = res['tools'];
         if (tools is List) {
+          final incomingIds = <String>{};
           for (final t in tools.whereType<Map>()) {
             final tid = t['id']?.toString() ?? '';
             if (tid.isEmpty) continue;
+            incomingIds.add(tid);
             await agentRepo.saveTool(
               AgentTool(
                 id: tid,
@@ -684,13 +742,20 @@ class WorkspaceSyncService {
               ),
             );
           }
+          for (final ex in existingBundle.tools) {
+            if (!incomingIds.contains(ex.id)) {
+              await agentRepo.deleteTool(ex.id);
+            }
+          }
         }
 
         final mcps = res['mcpServers'];
         if (mcps is List) {
+          final incomingIds = <String>{};
           for (final m in mcps.whereType<Map>()) {
             final mid = m['id']?.toString() ?? '';
             if (mid.isEmpty) continue;
+            incomingIds.add(mid);
             await agentRepo.saveMcpServer(
               AgentMcpServer(
                 id: mid,
@@ -718,13 +783,20 @@ class WorkspaceSyncService {
               ),
             );
           }
+          for (final ex in existingBundle.mcpServers) {
+            if (!incomingIds.contains(ex.id)) {
+              await agentRepo.deleteMcpServer(ex.id);
+            }
+          }
         }
 
         final kFiles = res['knowledgeFiles'];
         if (kFiles is List) {
+          final incomingIds = <String>{};
           for (final k in kFiles.whereType<Map>()) {
             final kid = k['id']?.toString() ?? '';
             if (kid.isEmpty) continue;
+            incomingIds.add(kid);
             await agentRepo.saveKnowledgeFile(
               AgentKnowledgeFile(
                 id: kid,
@@ -736,6 +808,46 @@ class WorkspaceSyncService {
                 filePath: k['filePath']?.toString() ?? '',
                 contentExcerpt: k['contentExcerpt']?.toString() ?? '',
                 indexError: k['indexError']?.toString(),
+              ),
+            );
+          }
+          for (final ex in existingBundle.knowledgeFiles) {
+            if (!incomingIds.contains(ex.id)) {
+              await agentRepo.deleteKnowledgeFile(ex.id);
+            }
+          }
+        }
+
+        final execLogs = res['executionLogs'];
+        if (execLogs is List) {
+          for (final lg in execLogs.whereType<Map>()) {
+            final lid = lg['id']?.toString() ?? '';
+            if (lid.isEmpty) continue;
+            await agentRepo.saveExecutionLog(
+              AgentExecutionLog(
+                id: lid,
+                agentId: agentId,
+                workspaceId: workspaceId,
+                executionType: ExecutionType.values.firstWhere(
+                  (e) => e.name == lg['executionType'],
+                  orElse: () => ExecutionType.humanChat,
+                ),
+                status: ExecutionStatus.values.firstWhere(
+                  (e) => e.name == lg['status'],
+                  orElse: () => ExecutionStatus.completed,
+                ),
+                summary: lg['summary']?.toString() ?? '',
+                startedAt:
+                    DateTime.tryParse(lg['startedAt']?.toString() ?? '') ?? now,
+                completedAt: DateTime.tryParse(
+                  lg['completedAt']?.toString() ?? '',
+                ),
+                durationMs: (lg['durationMs'] as num?)?.toInt(),
+                modelRef: lg['modelRef']?.toString(),
+                toolRef: lg['toolRef']?.toString(),
+                peerAgentId: lg['peerAgentId']?.toString(),
+                errorDetail: lg['errorDetail']?.toString(),
+                eventsJson: lg['eventsJson']?.toString() ?? '[]',
               ),
             );
           }
@@ -904,7 +1016,43 @@ class WorkspaceSyncService {
       }
     }
 
-    // 7. Studio Prefs
+    // 6b. Generated Media Items (upsert + reconcile deletions)
+    final rawMedia = snapshot['generatedMedia'];
+    if (rawMedia is List) {
+      final incomingIds = <String>{};
+      for (final gm in rawMedia.whereType<Map>()) {
+        final id = gm['id']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        incomingIds.add(id);
+        await modelRepo.saveGeneratedMedia(
+          GeneratedMediaItem(
+            id: id,
+            workspaceId: workspaceId,
+            modelId: gm['modelId']?.toString() ?? '',
+            runtimeEndpoint: gm['runtimeEndpoint']?.toString() ?? '',
+            task: MediaGenerationTask.fromWire(gm['task']?.toString()),
+            prompt: gm['prompt']?.toString() ?? '',
+            negativePrompt: gm['negativePrompt']?.toString() ?? '',
+            filePath: gm['filePath']?.toString() ?? '',
+            mimeType: gm['mimeType']?.toString() ?? 'image/png',
+            width: (gm['width'] as num?)?.toInt() ?? 512,
+            height: (gm['height'] as num?)?.toInt() ?? 512,
+            durationSeconds: (gm['durationSeconds'] as num?)?.toInt() ?? 0,
+            fps: (gm['fps'] as num?)?.toInt() ?? 0,
+            paramsJson: gm['paramsJson']?.toString() ?? '{}',
+            createdAt:
+                DateTime.tryParse(gm['createdAt']?.toString() ?? '') ?? now,
+          ),
+        );
+      }
+      for (final ex in await modelRepo.listGeneratedMedia(workspaceId)) {
+        if (!incomingIds.contains(ex.id)) {
+          await modelRepo.deleteGeneratedMedia(ex.id);
+        }
+      }
+    }
+
+    // 7. Studio Prefs (all keys including triggers, trigger history, policies, layout)
     final rawPrefs = snapshot['studioPrefs'];
     if (rawPrefs is Map) {
       for (final e in rawPrefs.entries) {
@@ -979,6 +1127,7 @@ class WorkspaceSyncService {
         );
       }
     }
+    WorkspaceSyncBus.instance.notifyRemoteApplied(workspaceId);
   }
 
   Future<String> resolveToken(Workspace ws, String origin) async {

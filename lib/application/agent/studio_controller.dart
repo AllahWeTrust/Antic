@@ -243,6 +243,7 @@ class StudioState {
     this.canvasZoom = 0.92,
     this.canvasPan = Offset.zero,
     this.isLoading = true,
+    this.isRemoteSyncing = false,
     this.error,
     this.remoteSyncError,
   });
@@ -275,6 +276,7 @@ class StudioState {
   final double canvasZoom;
   final Offset canvasPan;
   final bool isLoading;
+  final bool isRemoteSyncing;
   final Object? error;
   final String? remoteSyncError;
 
@@ -312,6 +314,7 @@ class StudioState {
     double? canvasZoom,
     Offset? canvasPan,
     bool? isLoading,
+    bool? isRemoteSyncing,
     Object? Function()? error,
     String? Function()? remoteSyncError,
   }) => StudioState(
@@ -343,6 +346,7 @@ class StudioState {
     canvasZoom: canvasZoom ?? this.canvasZoom,
     canvasPan: canvasPan ?? this.canvasPan,
     isLoading: isLoading ?? this.isLoading,
+    isRemoteSyncing: isRemoteSyncing ?? this.isRemoteSyncing,
     error: error != null ? error() : this.error,
     remoteSyncError: remoteSyncError != null
         ? remoteSyncError()
@@ -469,6 +473,9 @@ class StudioController extends Notifier<StudioState> {
     if (res.isOk && res.signature != null) {
       _initialRemoteSyncError = null;
       _lastRemoteSyncSig = res.signature;
+      if (ref.mounted) {
+        state = state.copyWith(remoteSyncError: () => null);
+      }
       unawaited(_connectRemoteWebSocket(ws));
     } else {
       _initialRemoteSyncError = res.errorMessage;
@@ -482,10 +489,16 @@ class StudioController extends Notifier<StudioState> {
     final ws = await ref.read(workspaceRepositoryProvider).findById(workspaceId);
     if (ws == null) return;
     if (ref.mounted) {
-      state = state.copyWith(remoteSyncError: () => null);
+      state = state.copyWith(isRemoteSyncing: true);
     }
-    await _pullRemoteAgentsIfConnected(ws);
-    await _reloadFromLocalRepo();
+    try {
+      await _pullRemoteAgentsIfConnected(ws);
+      await _reloadFromLocalRepo();
+    } finally {
+      if (ref.mounted) {
+        state = state.copyWith(isRemoteSyncing: false);
+      }
+    }
   }
 
   Future<void> _connectRemoteWebSocket(Workspace ws) async {
@@ -628,6 +641,9 @@ class StudioController extends Notifier<StudioState> {
       );
       ref.invalidate(modelHubControllerProvider(workspaceId));
       ref.invalidate(workspaceSpeechControllerProvider(workspaceId));
+      for (final a in agents) {
+        ref.invalidate(agentResourcesProvider(a.id));
+      }
     } catch (_) {}
   }
 

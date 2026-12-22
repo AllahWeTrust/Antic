@@ -699,6 +699,15 @@ class DriftAgentRepository implements AgentRepository {
             ),
           );
 
+  @override
+  Future<Map<String, String>> listAllStudioPrefs(String workspaceId) async {
+    final rows =
+        await (_db.select(_db.studioPrefs)
+              ..where((t) => t.workspaceId.equals(workspaceId)))
+            .get();
+    return {for (final r in rows) r.prefKey: r.prefValue};
+  }
+
   AgentEntity _toAgent(AgentRow r) => AgentEntity(
     id: r.id,
     workspaceId: r.workspaceId,

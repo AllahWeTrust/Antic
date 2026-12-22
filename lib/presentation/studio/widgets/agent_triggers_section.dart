@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +9,7 @@ import '../../../application/agent/agent_execution_layer.dart';
 import '../../../application/agent/agent_trigger_engine.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
+import '../../../application/server/workspace_sync_bus.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
@@ -74,11 +77,19 @@ class _AgentTriggersSectionState extends ConsumerState<AgentTriggersSection> {
   int _cooldownSec = 0;
 
   AgentTriggerStore get _store => ref.read(agentTriggerStoreProvider);
+  StreamSubscription<String>? _remoteSyncSub;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _remoteSyncSub = WorkspaceSyncBus.instance.remoteAppliedStream.listen((
+      wsId,
+    ) {
+      if (wsId == widget.workspaceId && mounted) {
+        _load();
+      }
+    });
   }
 
   @override
@@ -92,6 +103,7 @@ class _AgentTriggersSectionState extends ConsumerState<AgentTriggersSection> {
 
   @override
   void dispose() {
+    unawaited(_remoteSyncSub?.cancel());
     _nameCtrl.dispose();
     _topicCtrl.dispose();
     _scheduleCtrl.dispose();
