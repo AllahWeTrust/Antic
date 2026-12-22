@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 
 import '../application/app_prefs_provider.dart';
 import '../application/providers.dart';
+import '../application/server/workspace_sync_bus.dart';
 import '../infrastructure/agent/drift_agent_repository.dart';
 import '../infrastructure/model/drift_model_repository.dart';
 import '../infrastructure/network/http_client.dart';
@@ -21,9 +22,9 @@ import '../infrastructure/workspace/ssh_workspace_provisioner_stub.dart';
 Future<List<Override>> bootstrap() async {
   final db = AppDatabase.open();
   final repository = DriftWorkspaceRepository(db);
-  final agentRepository = DriftAgentRepository(db);
-  final modelRepository = DriftModelRepository(db);
-  final speechRepository = DriftSpeechRepository(db);
+  final agentRepository = SyncingAgentRepository(DriftAgentRepository(db));
+  final modelRepository = SyncingModelRepository(DriftModelRepository(db));
+  final speechRepository = SyncingSpeechRepository(DriftSpeechRepository(db));
 
   // Never seed mock workspaces by default. Only seed when explicitly opted-in
   // for development/virtualization testing via --dart-define.

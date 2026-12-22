@@ -15,9 +15,12 @@ import '../../domain/workspace/workspace.dart';
 import '../../infrastructure/agent/agent_templates.dart';
 import '../../infrastructure/agent/sample_agent_seeder.dart';
 import '../app_prefs_provider.dart';
+import '../model/model_hub_controller.dart';
 import '../providers.dart';
 import '../server/local_host_controller.dart';
+import '../server/workspace_sync_bus.dart';
 import '../server/workspace_sync_service.dart';
+import '../speech/workspace_speech_controller.dart';
 
 /// A model configured at the workspace level (either running directly inside
 /// ANTIC's built-in local runtime or via a configured remote provider).
@@ -241,6 +244,7 @@ class StudioState {
     this.canvasPan = Offset.zero,
     this.isLoading = true,
     this.error,
+    this.remoteSyncError,
   });
 
   final String workspaceId;
@@ -272,6 +276,7 @@ class StudioState {
   final Offset canvasPan;
   final bool isLoading;
   final Object? error;
+  final String? remoteSyncError;
 
   AgentEntity? get selectedAgent => selectedAgentId == null
       ? null
@@ -308,6 +313,7 @@ class StudioState {
     Offset? canvasPan,
     bool? isLoading,
     Object? Function()? error,
+    String? Function()? remoteSyncError,
   }) => StudioState(
     workspaceId: workspaceId,
     agents: agents ?? this.agents,
@@ -338,6 +344,9 @@ class StudioState {
     canvasPan: canvasPan ?? this.canvasPan,
     isLoading: isLoading ?? this.isLoading,
     error: error != null ? error() : this.error,
+    remoteSyncError: remoteSyncError != null
+        ? remoteSyncError()
+        : this.remoteSyncError,
   );
 }
 
@@ -382,6 +391,7 @@ class StudioController extends Notifier<StudioState> {
   Timer? _wsReconnectTimer;
   WebSocketChannel? _syncSocket;
   StreamSubscription<dynamic>? _syncSocketSub;
+  StreamSubscription<String>? _syncBusSub;
   String? _lastRemoteSyncSig;
   bool _remoteSyncInFlight = false;
 
@@ -389,12 +399,18 @@ class StudioController extends Notifier<StudioState> {
 
   @override
   StudioState build() {
+    _syncBusSub = WorkspaceSyncBus.instance.stream.listen((changedWsId) {
+      if (changedWsId == workspaceId && ref.mounted) {
+        _scheduleRemotePush();
+      }
+    });
     ref.onDispose(() {
       for (final t in _pulseTimers) {
         t.cancel();
       }
       _remotePushDebounce?.cancel();
       _wsReconnectTimer?.cancel();
+      unawaited(_syncBusSub?.cancel());
       unawaited(_syncSocketSub?.cancel());
       unawaited(_syncSocket?.sink.close());
     });
@@ -438,15 +454,38 @@ class StudioController extends Notifier<StudioState> {
     agentRepo: _repo,
     modelRepo: ref.read(modelRepositoryProvider),
     prefsStore: ref.read(appPrefsStoreProvider),
+    speechRepo: ref.read(speechRepositoryProvider),
   );
+
+  String? _initialRemoteSyncError;
 
   Future<void> _pullRemoteAgentsIfConnected(Workspace? ws) async {
     if (ws == null) return;
-    final sig = await _syncService.pullFromRemoteWithSignature(ws);
-    if (sig != null) {
-      _lastRemoteSyncSig = sig;
-      unawaited(_connectRemoteWebSocket(ws));
+    final res = await _syncService.pullFromRemoteDetailed(ws);
+    if (res.outcome == RemoteSyncOutcome.notRemote) {
+      _initialRemoteSyncError = null;
+      return;
     }
+    if (res.isOk && res.signature != null) {
+      _initialRemoteSyncError = null;
+      _lastRemoteSyncSig = res.signature;
+      unawaited(_connectRemoteWebSocket(ws));
+    } else {
+      _initialRemoteSyncError = res.errorMessage;
+      if (ref.mounted) {
+        state = state.copyWith(remoteSyncError: () => res.errorMessage);
+      }
+    }
+  }
+
+  Future<void> retryRemoteSync() async {
+    final ws = await ref.read(workspaceRepositoryProvider).findById(workspaceId);
+    if (ws == null) return;
+    if (ref.mounted) {
+      state = state.copyWith(remoteSyncError: () => null);
+    }
+    await _pullRemoteAgentsIfConnected(ws);
+    await _reloadFromLocalRepo();
   }
 
   Future<void> _connectRemoteWebSocket(Workspace ws) async {
@@ -472,11 +511,7 @@ class StudioController extends Notifier<StudioState> {
     } catch (_) {}
 
     try {
-      final token = (await ref
-                  .read(appPrefsStoreProvider)
-                  .read('remote_token_${httpOrigin.origin}'))
-              ?.trim() ??
-          '';
+      final token = await _syncService.resolveToken(ws, httpOrigin.origin);
       final channel = WebSocketChannel.connect(wsUri);
       _syncSocket = channel;
       if (token.isNotEmpty) {
@@ -493,15 +528,21 @@ class StudioController extends Notifier<StudioState> {
               }
               _remoteSyncInFlight = true;
               try {
-                final nextSig = await _syncService.pullFromRemoteWithSignature(
+                final res = await _syncService.pullFromRemoteDetailed(
                   ws,
                   previousSignature: _lastRemoteSyncSig,
                 );
-                if (nextSig != null &&
-                    nextSig != _lastRemoteSyncSig &&
+                if (res.isOk &&
+                    res.signature != null &&
+                    res.signature != _lastRemoteSyncSig &&
                     ref.mounted) {
-                  _lastRemoteSyncSig = nextSig;
+                  _lastRemoteSyncSig = res.signature;
+                  state = state.copyWith(remoteSyncError: () => null);
                   await _reloadFromLocalRepo();
+                } else if (!res.isOk && ref.mounted) {
+                  state = state.copyWith(
+                    remoteSyncError: () => res.errorMessage,
+                  );
                 }
               } finally {
                 _remoteSyncInFlight = false;
@@ -585,6 +626,8 @@ class StudioController extends Notifier<StudioState> {
         sidebarExpanded: expRaw != null ? expRaw == 'true' : null,
         viewMode: viewRaw != null ? HierarchyViewMode.fromWire(viewRaw) : null,
       );
+      ref.invalidate(modelHubControllerProvider(workspaceId));
+      ref.invalidate(workspaceSpeechControllerProvider(workspaceId));
     } catch (_) {}
   }
 
@@ -675,6 +718,7 @@ class StudioController extends Notifier<StudioState> {
         selectedAgentId: () => state.selectedAgentId ?? defaultSelected,
         isLoading: false,
         error: () => null,
+        remoteSyncError: () => _initialRemoteSyncError,
       );
     } catch (e) {
       if (!ref.mounted) return;

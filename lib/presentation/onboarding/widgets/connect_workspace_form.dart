@@ -83,10 +83,13 @@ class _ConnectWorkspaceFormState extends ConsumerState<ConnectWorkspaceForm> {
         return;
       }
       if (list.isNotEmpty && _credential.text.trim().isNotEmpty) {
+        final tok = _credential.text.trim();
+        final prefs = ref.read(appPrefsStoreProvider);
         final origin = list.first.endpoint.origin;
-        await ref
-            .read(appPrefsStoreProvider)
-            .write('remote_token_$origin', _credential.text.trim());
+        await prefs.write('remote_token_$origin', tok);
+        for (final info in list) {
+          await prefs.write('remote_token_ws_${info.id}', tok);
+        }
       }
       setState(() {
         _available = list;

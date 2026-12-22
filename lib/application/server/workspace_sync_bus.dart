@@ -1,0 +1,462 @@
+import 'dart:async';
+
+import '../../domain/agent/agent.dart';
+import '../../domain/agent/agent_repository.dart';
+import '../../domain/media/media_generation.dart';
+import '../../domain/model/model_entities.dart';
+import '../../domain/model/model_repository.dart';
+import '../../domain/speech/speech_entities.dart';
+import '../../domain/speech/speech_repository.dart';
+
+/// App-wide bus that fires whenever ANY workspace-scoped entity (agent, Soul,
+/// Brain, Memory, Chat, Message, Model, Provider, Playground Chat, Speech
+/// setting, or Studio pref) is mutated in local persistence.
+///
+/// Suppressed automatically while [WorkspaceSyncService.importSnapshot] is
+/// applying an incoming remote snapshot so imports never trigger echo loops.
+class WorkspaceSyncBus {
+  WorkspaceSyncBus._();
+
+  static final WorkspaceSyncBus instance = WorkspaceSyncBus._();
+
+  final StreamController<String> _controller =
+      StreamController<String>.broadcast();
+  final Set<String> _suppressed = {};
+
+  Stream<String> get stream => _controller.stream;
+
+  void emit(String workspaceId) {
+    if (workspaceId.isEmpty || _suppressed.contains(workspaceId)) return;
+    if (!_controller.isClosed) _controller.add(workspaceId);
+  }
+
+  Future<T> runSuppressed<T>(String workspaceId, Future<T> Function() fn) async {
+    _suppressed.add(workspaceId);
+    try {
+      return await fn();
+    } finally {
+      _suppressed.remove(workspaceId);
+    }
+  }
+}
+
+/// Decorator over [AgentRepository] that emits [WorkspaceSyncBus] events on
+/// every write/delete across all agent tables.
+class SyncingAgentRepository implements AgentRepository {
+  SyncingAgentRepository(this._inner);
+
+  final AgentRepository _inner;
+  final Map<String, String> _agentToWorkspace = {};
+  final Map<String, String> _convToWorkspace = {};
+
+  void _emitForAgent(String agentId) {
+    final wsId = _agentToWorkspace[agentId];
+    if (wsId != null) {
+      WorkspaceSyncBus.instance.emit(wsId);
+    } else {
+      unawaited(
+        _inner.findById(agentId).then((a) {
+          if (a != null) {
+            _agentToWorkspace[a.id] = a.workspaceId;
+            WorkspaceSyncBus.instance.emit(a.workspaceId);
+          }
+        }),
+      );
+    }
+  }
+
+  @override
+  Future<List<AgentEntity>> listByWorkspace(String workspaceId) async {
+    final list = await _inner.listByWorkspace(workspaceId);
+    for (final a in list) {
+      _agentToWorkspace[a.id] = a.workspaceId;
+    }
+    return list;
+  }
+
+  @override
+  Future<AgentEntity?> findById(String agentId) async {
+    final a = await _inner.findById(agentId);
+    if (a != null) _agentToWorkspace[a.id] = a.workspaceId;
+    return a;
+  }
+
+  @override
+  Future<void> saveAgent(AgentEntity agent) async {
+    _agentToWorkspace[agent.id] = agent.workspaceId;
+    await _inner.saveAgent(agent);
+    WorkspaceSyncBus.instance.emit(agent.workspaceId);
+  }
+
+  @override
+  Future<void> updatePosition(String agentId, double? x, double? y) async {
+    await _inner.updatePosition(agentId, x, y);
+    _emitForAgent(agentId);
+  }
+
+  @override
+  Future<void> deleteAgent(String agentId) async {
+    final wsId = _agentToWorkspace[agentId] ?? (await _inner.findById(agentId))?.workspaceId;
+    await _inner.deleteAgent(agentId);
+    if (wsId != null) WorkspaceSyncBus.instance.emit(wsId);
+  }
+
+  @override
+  Future<List<AgentRelationship>> listRelationships(String workspaceId) =>
+      _inner.listRelationships(workspaceId);
+
+  @override
+  Future<void> saveRelationship(AgentRelationship relationship) async {
+    await _inner.saveRelationship(relationship);
+    WorkspaceSyncBus.instance.emit(relationship.workspaceId);
+  }
+
+  @override
+  Future<void> deleteRelationship(String relationshipId) async {
+    await _inner.deleteRelationship(relationshipId);
+    for (final wsId in _agentToWorkspace.values.toSet()) {
+      WorkspaceSyncBus.instance.emit(wsId);
+    }
+  }
+
+  @override
+  Future<AgentResourcesBundle> loadResources(String agentId) async {
+    final bundle = await _inner.loadResources(agentId);
+    final wsId = _agentToWorkspace[agentId];
+    if (wsId != null) {
+      for (final c in bundle.conversations) {
+        _convToWorkspace[c.id] = wsId;
+      }
+    }
+    return bundle;
+  }
+
+  @override
+  Future<void> saveSoul(AgentSoul soul) async {
+    await _inner.saveSoul(soul);
+    _emitForAgent(soul.agentId);
+  }
+
+  @override
+  Future<void> saveBrain(AgentBrain brain) async {
+    await _inner.saveBrain(brain);
+    _emitForAgent(brain.agentId);
+  }
+
+  @override
+  Future<void> savePermissions(AgentPermissions permissions) async {
+    await _inner.savePermissions(permissions);
+    _emitForAgent(permissions.agentId);
+  }
+
+  @override
+  Future<void> saveMemory(AgentMemoryItem item) async {
+    await _inner.saveMemory(item);
+    _emitForAgent(item.agentId);
+  }
+
+  @override
+  Future<void> deleteMemory(String memoryId) async {
+    await _inner.deleteMemory(memoryId);
+    for (final wsId in _agentToWorkspace.values.toSet()) {
+      WorkspaceSyncBus.instance.emit(wsId);
+    }
+  }
+
+  @override
+  Future<void> saveConversation(AgentConversation conversation) async {
+    await _inner.saveConversation(conversation);
+    final wsId = _agentToWorkspace[conversation.agentId];
+    if (wsId != null) _convToWorkspace[conversation.id] = wsId;
+    _emitForAgent(conversation.agentId);
+  }
+
+  @override
+  Future<void> deleteConversation(String conversationId) async {
+    final wsId = _convToWorkspace[conversationId];
+    await _inner.deleteConversation(conversationId);
+    if (wsId != null) {
+      WorkspaceSyncBus.instance.emit(wsId);
+    } else {
+      for (final w in _agentToWorkspace.values.toSet()) {
+        WorkspaceSyncBus.instance.emit(w);
+      }
+    }
+  }
+
+  @override
+  Future<List<AgentMessage>> listMessages(String conversationId) =>
+      _inner.listMessages(conversationId);
+
+  @override
+  Future<void> addMessage(AgentMessage message) async {
+    await _inner.addMessage(message);
+    final wsId = _convToWorkspace[message.conversationId];
+    if (wsId != null) {
+      WorkspaceSyncBus.instance.emit(wsId);
+    } else {
+      for (final w in _agentToWorkspace.values.toSet()) {
+        WorkspaceSyncBus.instance.emit(w);
+      }
+    }
+  }
+
+  @override
+  Future<void> saveSkill(AgentSkill skill) async {
+    await _inner.saveSkill(skill);
+    _emitForAgent(skill.agentId);
+  }
+
+  @override
+  Future<void> deleteSkill(String skillId) async {
+    await _inner.deleteSkill(skillId);
+    for (final w in _agentToWorkspace.values.toSet()) {
+      WorkspaceSyncBus.instance.emit(w);
+    }
+  }
+
+  @override
+  Future<void> saveTool(AgentTool tool) async {
+    await _inner.saveTool(tool);
+    _emitForAgent(tool.agentId);
+  }
+
+  @override
+  Future<void> deleteTool(String toolId) async {
+    await _inner.deleteTool(toolId);
+    for (final w in _agentToWorkspace.values.toSet()) {
+      WorkspaceSyncBus.instance.emit(w);
+    }
+  }
+
+  @override
+  Future<void> saveMcpServer(AgentMcpServer server) async {
+    await _inner.saveMcpServer(server);
+    _emitForAgent(server.agentId);
+  }
+
+  @override
+  Future<void> deleteMcpServer(String serverId) async {
+    await _inner.deleteMcpServer(serverId);
+    for (final w in _agentToWorkspace.values.toSet()) {
+      WorkspaceSyncBus.instance.emit(w);
+    }
+  }
+
+  @override
+  Future<void> saveKnowledgeFile(AgentKnowledgeFile file) async {
+    await _inner.saveKnowledgeFile(file);
+    _emitForAgent(file.agentId);
+  }
+
+  @override
+  Future<void> deleteKnowledgeFile(String fileId) async {
+    await _inner.deleteKnowledgeFile(fileId);
+    for (final w in _agentToWorkspace.values.toSet()) {
+      WorkspaceSyncBus.instance.emit(w);
+    }
+  }
+
+  @override
+  Future<void> saveExecutionLog(AgentExecutionLog log) async {
+    await _inner.saveExecutionLog(log);
+    WorkspaceSyncBus.instance.emit(log.workspaceId);
+  }
+
+  @override
+  Future<List<AgentExecutionLog>> listExecutionLogs(String agentId) =>
+      _inner.listExecutionLogs(agentId);
+
+  @override
+  Future<String?> readStudioPref(String workspaceId, String key) =>
+      _inner.readStudioPref(workspaceId, key);
+
+  @override
+  Future<void> writeStudioPref(
+    String workspaceId,
+    String key,
+    String value,
+  ) async {
+    await _inner.writeStudioPref(workspaceId, key, value);
+    WorkspaceSyncBus.instance.emit(workspaceId);
+  }
+}
+
+/// Decorator over [ModelRepository] that emits [WorkspaceSyncBus] events on
+/// every model, provider, playground chat, message, or media mutation.
+class SyncingModelRepository implements ModelRepository {
+  SyncingModelRepository(this._inner);
+
+  final ModelRepository _inner;
+  final Map<String, String> _modelToWorkspace = {};
+  final Map<String, String> _providerToWorkspace = {};
+  final Map<String, String> _pgConvToWorkspace = {};
+
+  @override
+  Future<List<ProviderConnection>> listProviders(String workspaceId) async {
+    final list = await _inner.listProviders(workspaceId);
+    for (final p in list) {
+      _providerToWorkspace[p.id] = p.workspaceId;
+    }
+    return list;
+  }
+
+  @override
+  Future<void> saveProvider(ProviderConnection provider) async {
+    _providerToWorkspace[provider.id] = provider.workspaceId;
+    await _inner.saveProvider(provider);
+    WorkspaceSyncBus.instance.emit(provider.workspaceId);
+  }
+
+  @override
+  Future<void> deleteProvider(String providerId) async {
+    final wsId = _providerToWorkspace.remove(providerId);
+    await _inner.deleteProvider(providerId);
+    if (wsId != null) WorkspaceSyncBus.instance.emit(wsId);
+  }
+
+  @override
+  Future<List<WorkspaceModel>> listModels(String workspaceId) async {
+    final list = await _inner.listModels(workspaceId);
+    for (final m in list) {
+      _modelToWorkspace[m.id] = m.workspaceId;
+    }
+    return list;
+  }
+
+  @override
+  Future<void> saveModel(WorkspaceModel model) async {
+    _modelToWorkspace[model.id] = model.workspaceId;
+    await _inner.saveModel(model);
+    WorkspaceSyncBus.instance.emit(model.workspaceId);
+  }
+
+  @override
+  Future<void> deleteModel(String modelId) async {
+    final wsId = _modelToWorkspace.remove(modelId);
+    await _inner.deleteModel(modelId);
+    if (wsId != null) WorkspaceSyncBus.instance.emit(wsId);
+  }
+
+  @override
+  Future<WorkspaceModel?> findReusableModelOnHost({
+    required List<String> hostWorkspaceIds,
+    String checksumSha256 = '',
+    String sourceRepo = '',
+    String variant = '',
+    String modelIdentifier = '',
+  }) => _inner.findReusableModelOnHost(
+    hostWorkspaceIds: hostWorkspaceIds,
+    checksumSha256: checksumSha256,
+    sourceRepo: sourceRepo,
+    variant: variant,
+    modelIdentifier: modelIdentifier,
+  );
+
+  @override
+  Future<int> countReferencesToLocalPath(
+    String localPath, {
+    String? excludeModelId,
+  }) => _inner.countReferencesToLocalPath(
+    localPath,
+    excludeModelId: excludeModelId,
+  );
+
+  @override
+  Future<List<ModelPlaygroundConversation>> listPlaygroundConversations(
+    String workspaceId,
+  ) async {
+    final list = await _inner.listPlaygroundConversations(workspaceId);
+    for (final c in list) {
+      _pgConvToWorkspace[c.id] = c.workspaceId;
+    }
+    return list;
+  }
+
+  @override
+  Future<void> savePlaygroundConversation(
+    ModelPlaygroundConversation conv,
+  ) async {
+    _pgConvToWorkspace[conv.id] = conv.workspaceId;
+    await _inner.savePlaygroundConversation(conv);
+    WorkspaceSyncBus.instance.emit(conv.workspaceId);
+  }
+
+  @override
+  Future<void> deletePlaygroundConversation(String conversationId) async {
+    final wsId = _pgConvToWorkspace.remove(conversationId);
+    await _inner.deletePlaygroundConversation(conversationId);
+    if (wsId != null) WorkspaceSyncBus.instance.emit(wsId);
+  }
+
+  @override
+  Future<List<ModelPlaygroundMessage>> listPlaygroundMessages(
+    String conversationId,
+  ) => _inner.listPlaygroundMessages(conversationId);
+
+  @override
+  Future<void> addPlaygroundMessage(ModelPlaygroundMessage message) async {
+    await _inner.addPlaygroundMessage(message);
+    final wsId = _pgConvToWorkspace[message.conversationId];
+    if (wsId != null) WorkspaceSyncBus.instance.emit(wsId);
+  }
+
+  @override
+  Future<List<GeneratedMediaItem>> listGeneratedMedia(String workspaceId) =>
+      _inner.listGeneratedMedia(workspaceId);
+
+  @override
+  Future<void> saveGeneratedMedia(GeneratedMediaItem item) async {
+    await _inner.saveGeneratedMedia(item);
+    WorkspaceSyncBus.instance.emit(item.workspaceId);
+  }
+
+  @override
+  Future<void> deleteGeneratedMedia(String mediaId) async {
+    await _inner.deleteGeneratedMedia(mediaId);
+  }
+}
+
+/// Decorator over [SpeechRepository] that emits [WorkspaceSyncBus] events on
+/// every speech connection or workspace voice setting change.
+class SyncingSpeechRepository implements SpeechRepository {
+  SyncingSpeechRepository(this._inner);
+
+  final SpeechRepository _inner;
+  final Map<String, String> _connToWorkspace = {};
+
+  @override
+  Future<List<SpeechProviderConnection>> listConnections(
+    String workspaceId,
+  ) async {
+    final list = await _inner.listConnections(workspaceId);
+    for (final c in list) {
+      _connToWorkspace[c.id] = c.workspaceId;
+    }
+    return list;
+  }
+
+  @override
+  Future<void> saveConnection(SpeechProviderConnection connection) async {
+    _connToWorkspace[connection.id] = connection.workspaceId;
+    await _inner.saveConnection(connection);
+    WorkspaceSyncBus.instance.emit(connection.workspaceId);
+  }
+
+  @override
+  Future<void> deleteConnection(String connectionId) async {
+    final wsId = _connToWorkspace.remove(connectionId);
+    await _inner.deleteConnection(connectionId);
+    if (wsId != null) WorkspaceSyncBus.instance.emit(wsId);
+  }
+
+  @override
+  Future<WorkspaceSpeechSettings> getSettings(String workspaceId) =>
+      _inner.getSettings(workspaceId);
+
+  @override
+  Future<void> saveSettings(WorkspaceSpeechSettings settings) async {
+    await _inner.saveSettings(settings);
+    WorkspaceSyncBus.instance.emit(settings.workspaceId);
+  }
+}

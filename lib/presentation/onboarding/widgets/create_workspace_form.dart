@@ -1,12 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
 import '../../../application/workspace/workspace_service.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/deployment.dart';
+import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/ssh_workspace_provisioner.dart';
 import '../../../domain/workspace/workspace.dart';
 import 'onboarding_form.dart';
@@ -116,6 +118,16 @@ class _CreateWorkspaceFormState extends ConsumerState<CreateWorkspaceForm> {
             apiKey: _serverApiKey.text,
           ),
         );
+        if (_deployment == DeploymentType.custom &&
+            _serverApiKey.text.trim().isNotEmpty) {
+          final tok = _serverApiKey.text.trim();
+          final prefs = ref.read(appPrefsStoreProvider);
+          await prefs.write('remote_token_ws_${ws.id}', tok);
+          try {
+            final origin = parseServerAddress(ws.location).origin;
+            await prefs.write('remote_token_$origin', tok);
+          } catch (_) {}
+        }
       }
       if (mounted) widget.onCreated(ws);
     } catch (e) {

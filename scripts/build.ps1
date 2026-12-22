@@ -55,6 +55,10 @@ switch ($Target) {
   'web' {
     flutter build web "--$FlutterMode" --pwa-strategy=none --base-href $BaseHref @ExtraFlags @Defines
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $KillSw = Join-Path $RootDir 'web\flutter_service_worker.js'
+    if (Test-Path $KillSw) {
+      Copy-Item -Force $KillSw (Join-Path $RootDir 'build\web\flutter_service_worker.js')
+    }
     $SrcDir = Join-Path $RootDir 'build\web'
     $RequiredFile = 'index.html'
   }

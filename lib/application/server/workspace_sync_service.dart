@@ -10,10 +10,32 @@ import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/playground/playground_tools.dart';
+import '../../domain/speech/speech_entities.dart';
+import '../../domain/speech/speech_repository.dart';
+import '../../domain/speech/speech_types.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
 import '../app_prefs_provider.dart';
+import 'workspace_sync_bus.dart';
+
+enum RemoteSyncOutcome { notRemote, synced, unauthorized, unreachable }
+
+class RemoteSyncResult {
+  const RemoteSyncResult({
+    required this.outcome,
+    this.signature,
+    this.origin = '',
+    this.errorMessage,
+  });
+
+  final RemoteSyncOutcome outcome;
+  final String? signature;
+  final String origin;
+  final String? errorMessage;
+
+  bool get isOk => outcome == RemoteSyncOutcome.synced;
+}
 
 /// Full-fidelity Workspace Sync Serializer & HTTP Client.
 ///
@@ -30,11 +52,13 @@ class WorkspaceSyncService {
     required this.agentRepo,
     required this.modelRepo,
     required this.prefsStore,
+    this.speechRepo,
   });
 
   final AgentRepository agentRepo;
   final ModelRepository modelRepo;
   final AppPrefsStore prefsStore;
+  final SpeechRepository? speechRepo;
 
   static const _studioPrefKeys = [
     'sidebar_dock',
@@ -261,6 +285,13 @@ class WorkspaceSyncService {
       if (v != null) studioPrefs[key] = v;
     }
 
+    final speechConns = speechRepo != null
+        ? await speechRepo!.listConnections(workspaceId)
+        : const <SpeechProviderConnection>[];
+    final speechSettings = speechRepo != null
+        ? await speechRepo!.getSettings(workspaceId)
+        : null;
+
     return {
       'workspaceId': workspaceId,
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
@@ -325,11 +356,52 @@ class WorkspaceSyncService {
       ],
       'playgroundConversations': pgList,
       'studioPrefs': studioPrefs,
+      'speechConnections': [
+        for (final sc in speechConns)
+          {
+            'id': sc.id,
+            'workspaceId': sc.workspaceId,
+            'kind': sc.kind.wireName,
+            'name': sc.name,
+            'endpointUrl': sc.endpointUrl,
+            'apiKey': sc.apiKey,
+            'extraConfigJson': sc.extraConfigJson,
+            'enabled': sc.enabled,
+            'isConnected': sc.isConnected,
+            'lastVerifiedAt': sc.lastVerifiedAt?.toIso8601String(),
+            'lastError': sc.lastError,
+          },
+      ],
+      if (speechSettings != null)
+        'speechSettings': {
+          'workspaceId': speechSettings.workspaceId,
+          'defaultTtsConnectionId': speechSettings.defaultTtsConnectionId,
+          'defaultSttConnectionId': speechSettings.defaultSttConnectionId,
+          'ttsVoiceId': speechSettings.ttsVoiceId,
+          'ttsLanguage': speechSettings.ttsLanguage,
+          'ttsSpeed': speechSettings.ttsSpeed,
+          'ttsPitch': speechSettings.ttsPitch,
+          'ttsVolume': speechSettings.ttsVolume,
+          'sttLanguage': speechSettings.sttLanguage,
+          'sttAutoDetect': speechSettings.sttAutoDetect,
+          'sttMicrophoneId': speechSettings.sttMicrophoneId,
+          'autoSpeakResponses': speechSettings.autoSpeakResponses,
+          'continuousVoiceMode': speechSettings.continuousVoiceMode,
+        },
     };
   }
 
-  /// Imports a full workspace snapshot into local repositories (idempotent upsert).
+  /// Imports a full workspace snapshot into local repositories (idempotent upsert
+  /// with deletion reconciliation, suppressed from echoing back to [WorkspaceSyncBus]).
   Future<void> importSnapshot(
+    String workspaceId,
+    Map<String, dynamic> snapshot,
+  ) => WorkspaceSyncBus.instance.runSuppressed(
+    workspaceId,
+    () => _importSnapshotInternal(workspaceId, snapshot),
+  );
+
+  Future<void> _importSnapshotInternal(
     String workspaceId,
     Map<String, dynamic> snapshot,
   ) async {
@@ -671,12 +743,14 @@ class WorkspaceSyncService {
       }
     }
 
-    // 4. Providers
+    // 4. Providers (upsert + reconcile deletions)
     final rawProviders = snapshot['providers'];
     if (rawProviders is List) {
+      final incomingIds = <String>{};
       for (final p in rawProviders.whereType<Map>()) {
         final id = p['id']?.toString() ?? '';
         if (id.isEmpty) continue;
+        incomingIds.add(id);
         await modelRepo.saveProvider(
           ProviderConnection(
             id: id,
@@ -699,14 +773,21 @@ class WorkspaceSyncService {
           ),
         );
       }
+      for (final existing in await modelRepo.listProviders(workspaceId)) {
+        if (!incomingIds.contains(existing.id)) {
+          await modelRepo.deleteProvider(existing.id);
+        }
+      }
     }
 
-    // 5. Models
+    // 5. Models (upsert + reconcile deletions)
     final rawModels = snapshot['models'];
     if (rawModels is List) {
+      final incomingIds = <String>{};
       for (final m in rawModels.whereType<Map>()) {
         final id = m['id']?.toString() ?? '';
         if (id.isEmpty) continue;
+        incomingIds.add(id);
         await modelRepo.saveModel(
           WorkspaceModel(
             id: id,
@@ -741,14 +822,21 @@ class WorkspaceSyncService {
           ),
         );
       }
+      for (final existing in await modelRepo.listModels(workspaceId)) {
+        if (!incomingIds.contains(existing.id)) {
+          await modelRepo.deleteModel(existing.id);
+        }
+      }
     }
 
-    // 6. Model Playground Conversations & Messages
+    // 6. Model Playground Conversations & Messages (upsert + reconcile deletions)
     final rawPg = snapshot['playgroundConversations'];
     if (rawPg is List) {
+      final incomingIds = <String>{};
       for (final c in rawPg.whereType<Map>()) {
         final cid = c['id']?.toString() ?? '';
         if (cid.isEmpty) continue;
+        incomingIds.add(cid);
         await modelRepo.savePlaygroundConversation(
           ModelPlaygroundConversation(
             id: cid,
@@ -808,6 +896,12 @@ class WorkspaceSyncService {
           }
         }
       }
+      for (final existing
+          in await modelRepo.listPlaygroundConversations(workspaceId)) {
+        if (!incomingIds.contains(existing.id)) {
+          await modelRepo.deletePlaygroundConversation(existing.id);
+        }
+      }
     }
 
     // 7. Studio Prefs
@@ -821,25 +915,95 @@ class WorkspaceSyncService {
         );
       }
     }
+
+    // 8. Speech Connections & Workspace Voice Settings
+    if (speechRepo != null) {
+      final rawSpeechConns = snapshot['speechConnections'];
+      if (rawSpeechConns is List) {
+        final incomingIds = <String>{};
+        for (final sc in rawSpeechConns.whereType<Map>()) {
+          final id = sc['id']?.toString() ?? '';
+          if (id.isEmpty) continue;
+          incomingIds.add(id);
+          await speechRepo!.saveConnection(
+            SpeechProviderConnection(
+              id: id,
+              workspaceId: workspaceId,
+              kind: SpeechProviderKind.fromWire(sc['kind']?.toString()),
+              name: sc['name']?.toString() ?? '',
+              endpointUrl: sc['endpointUrl']?.toString() ?? '',
+              apiKey: sc['apiKey']?.toString() ?? '',
+              extraConfigJson: sc['extraConfigJson']?.toString() ?? '{}',
+              enabled: sc['enabled'] != false,
+              isConnected: sc['isConnected'] == true,
+              lastVerifiedAt: DateTime.tryParse(
+                sc['lastVerifiedAt']?.toString() ?? '',
+              ),
+              lastError: sc['lastError']?.toString(),
+            ),
+          );
+        }
+        for (final existing in await speechRepo!.listConnections(workspaceId)) {
+          if (!incomingIds.contains(existing.id)) {
+            await speechRepo!.deleteConnection(existing.id);
+          }
+        }
+      }
+      final rawSpeechSettings = snapshot['speechSettings'];
+      if (rawSpeechSettings is Map) {
+        await speechRepo!.saveSettings(
+          WorkspaceSpeechSettings(
+            workspaceId: workspaceId,
+            defaultTtsConnectionId:
+                rawSpeechSettings['defaultTtsConnectionId']?.toString(),
+            defaultSttConnectionId:
+                rawSpeechSettings['defaultSttConnectionId']?.toString(),
+            ttsVoiceId: rawSpeechSettings['ttsVoiceId']?.toString() ?? '',
+            ttsLanguage:
+                rawSpeechSettings['ttsLanguage']?.toString() ?? 'en-US',
+            ttsSpeed:
+                (rawSpeechSettings['ttsSpeed'] as num?)?.toDouble() ?? 1.0,
+            ttsPitch:
+                (rawSpeechSettings['ttsPitch'] as num?)?.toDouble() ?? 1.0,
+            ttsVolume:
+                (rawSpeechSettings['ttsVolume'] as num?)?.toDouble() ?? 1.0,
+            sttLanguage: rawSpeechSettings['sttLanguage']?.toString() ?? 'en',
+            sttAutoDetect: rawSpeechSettings['sttAutoDetect'] != false,
+            sttMicrophoneId:
+                rawSpeechSettings['sttMicrophoneId']?.toString() ?? '',
+            autoSpeakResponses:
+                rawSpeechSettings['autoSpeakResponses'] == true,
+            continuousVoiceMode:
+                rawSpeechSettings['continuousVoiceMode'] == true,
+          ),
+        );
+      }
+    }
   }
 
-  /// Pulls the full workspace snapshot from a connected remote `antic-server`.
-  /// Returns a stable content signature (excluding `exportedAt`) so callers can
-  /// detect whether anything actually changed during live background polling.
-  Future<String?> pullFromRemoteWithSignature(
+  Future<String> resolveToken(Workspace ws, String origin) async {
+    final byWs = (await prefsStore.read('remote_token_ws_${ws.id}'))?.trim() ?? '';
+    if (byWs.isNotEmpty) return byWs;
+    return (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
+  }
+
+  /// Pulls the full workspace snapshot from a connected remote `antic-server`
+  /// and reports exact connectivity/authentication status (never fails silently).
+  Future<RemoteSyncResult> pullFromRemoteDetailed(
     Workspace ws, {
     String? previousSignature,
   }) async {
     final origin = _remoteOriginOf(ws);
-    if (origin == null) return null;
+    if (origin == null) {
+      return const RemoteSyncResult(outcome: RemoteSyncOutcome.notRemote);
+    }
     try {
-      final token =
-          (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
+      final token = await resolveToken(ws, origin);
       final dio = Dio(
         BaseOptions(
           connectTimeout: const Duration(seconds: 6),
           receiveTimeout: const Duration(seconds: 12),
-          validateStatus: (s) => s != null && s < 500,
+          validateStatus: (s) => s != null && s < 600,
         ),
       );
       final res = await dio.get<dynamic>(
@@ -851,31 +1015,67 @@ class WorkspaceSyncService {
           },
         ),
       );
-      if (res.statusCode != 200 || res.data is! Map) return null;
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        return RemoteSyncResult(
+          outcome: RemoteSyncOutcome.unauthorized,
+          origin: origin,
+          errorMessage:
+              'Remote server ($origin) rejected credentials (HTTP ${res.statusCode}). Re-enter your Access Token.',
+        );
+      }
+      if (res.statusCode != 200 || res.data is! Map) {
+        return RemoteSyncResult(
+          outcome: RemoteSyncOutcome.unreachable,
+          origin: origin,
+          errorMessage:
+              'Remote server ($origin) returned HTTP ${res.statusCode ?? 'error'}.',
+        );
+      }
       final map = Map<String, dynamic>.from(res.data as Map);
       final sigMap = Map<String, dynamic>.from(map)..remove('exportedAt');
       final signature = jsonEncode(sigMap);
-      if (previousSignature != null && signature == previousSignature) {
-        return signature;
+      if (previousSignature == null || signature != previousSignature) {
+        await importSnapshot(ws.id, map);
       }
-      await importSnapshot(ws.id, map);
-      return signature;
-    } catch (_) {
-      return null;
+      return RemoteSyncResult(
+        outcome: RemoteSyncOutcome.synced,
+        signature: signature,
+        origin: origin,
+      );
+    } catch (e) {
+      return RemoteSyncResult(
+        outcome: RemoteSyncOutcome.unreachable,
+        origin: origin,
+        errorMessage:
+            'Could not reach remote server ($origin). Ensure ANTIC Desktop Local Server / Cloudflare Tunnel is running or update the tunnel URL.',
+      );
     }
   }
 
   /// Pulls the full workspace snapshot from a connected remote `antic-server`.
+  /// Returns a stable content signature (excluding `exportedAt`) so callers can
+  /// detect whether anything actually changed.
+  Future<String?> pullFromRemoteWithSignature(
+    Workspace ws, {
+    String? previousSignature,
+  }) async {
+    final result = await pullFromRemoteDetailed(
+      ws,
+      previousSignature: previousSignature,
+    );
+    return result.isOk ? result.signature : null;
+  }
+
+  /// Pulls the full workspace snapshot from a connected remote `antic-server`.
   Future<bool> pullFromRemote(Workspace ws) async =>
-      (await pullFromRemoteWithSignature(ws)) != null;
+      (await pullFromRemoteDetailed(ws)).isOk;
 
   /// Pushes the full workspace snapshot to a connected remote `antic-server`.
   Future<bool> pushToRemote(Workspace ws) async {
     final origin = _remoteOriginOf(ws);
     if (origin == null) return false;
     try {
-      final token =
-          (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
+      final token = await resolveToken(ws, origin);
       final snapshot = await exportSnapshot(ws.id);
       final dio = Dio(
         BaseOptions(

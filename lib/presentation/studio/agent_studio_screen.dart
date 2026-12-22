@@ -507,6 +507,58 @@ class _StudioBodyState extends State<_StudioBody> {
           return Stack(
             children: [
               Positioned.fill(child: canvasArea),
+              if (studio.remoteSyncError != null &&
+                  studio.remoteSyncError!.isNotEmpty)
+                Positioned(
+                  top: 10,
+                  left: 72,
+                  right: 72,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 720),
+                      child: Container(
+                        key: const ValueKey('studio-remote-sync-banner'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AnticColors.surfaceRaised,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AnticColors.danger.withValues(alpha: 0.6),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.cloud_off_rounded,
+                              size: 18,
+                              color: AnticColors.danger,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                studio.remoteSyncError!,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AnticColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            AnticButton(
+                              label: 'Retry Sync',
+                              icon: Icons.refresh_rounded,
+                              variant: AnticButtonVariant.outline,
+                              onPressed: controller.retryRemoteSync,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (showPanel && !panel.collapsed && _snapPreview != null)
                 _buildSnapZoneOverlay(_snapPreview!, box.biggest, panel),
               if (showPanel) buildUnifiedPanel(box.biggest),

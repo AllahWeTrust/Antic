@@ -14,9 +14,11 @@ import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
 import '../model/model_hub_controller.dart';
 import '../providers.dart';
+import '../speech/workspace_speech_controller.dart';
 import '../workspace/workspace_list_controller.dart';
 import '../workspace/workspace_service.dart';
 import 'local_host_controller.dart';
+import 'workspace_sync_bus.dart';
 import 'workspace_sync_service.dart';
 
 class _IoLocalHostController extends LocalHostControllerBase {
@@ -26,14 +28,19 @@ class _IoLocalHostController extends LocalHostControllerBase {
 
   AnticServer? _server;
   Process? _tunnelProc;
+  StreamSubscription<String>? _syncBusSub;
 
   @override
   LocalHostState build() {
     final supported = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
     if (supported) {
       unawaited(_loadSavedPrefs());
+      _syncBusSub = WorkspaceSyncBus.instance.stream.listen((wsId) {
+        _server?.broadcastWorkspaceChanged(wsId, reason: 'host_mutation');
+      });
     }
     ref.onDispose(() {
+      unawaited(_syncBusSub?.cancel());
       unawaited(shutdownAll());
     });
     return LocalHostState(isSupported: supported);
@@ -279,6 +286,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
             agentRepo: ref.read(agentRepositoryProvider),
             modelRepo: ref.read(modelRepositoryProvider),
             prefsStore: ref.read(appPrefsStoreProvider),
+            speechRepo: ref.read(speechRepositoryProvider),
           );
           return sync.exportSnapshot(wsId);
         },
@@ -287,10 +295,12 @@ class _IoLocalHostController extends LocalHostControllerBase {
             agentRepo: ref.read(agentRepositoryProvider),
             modelRepo: ref.read(modelRepositoryProvider),
             prefsStore: ref.read(appPrefsStoreProvider),
+            speechRepo: ref.read(speechRepositoryProvider),
           );
           await sync.importSnapshot(wsId, snapshot);
           ref.invalidate(studioControllerProvider(wsId));
           ref.invalidate(modelHubControllerProvider(wsId));
+          ref.invalidate(workspaceSpeechControllerProvider(wsId));
         },
       );
       await srv.start();
