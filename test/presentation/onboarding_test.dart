@@ -263,7 +263,7 @@ void main() {
     expect(find.byType(WorkspaceTile), findsOneWidget);
   });
 
-  testWidgets('only Create and Connect actions exist; Your Server separates API and SSH', (
+  testWidgets('Create Your Server uses direct Server URL + Access Token (no SSH stub)', (
     tester,
   ) async {
     await pumpApp(tester);
@@ -276,21 +276,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('create-name')), findsOneWidget);
 
-    // Switch to Your Server -> API mode by default (no SSH fields)
+    // Switch to Your Server -> direct Server URL + Access Token fields only
     await tester.tap(
       find.byKey(const ValueKey('create-deployment-DeploymentType.custom')),
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('create-server-url')), findsOneWidget);
     expect(find.byKey(const ValueKey('create-server-api-key')), findsOneWidget);
+    expect(find.text('SSH — Fresh Server'), findsNothing);
     expect(find.byKey(const ValueKey('create-ssh-host')), findsNothing);
-
-    // Switch to SSH mode -> shows SSH fields, hides API fields
-    await tester.tap(find.text('SSH — Fresh Server'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('create-ssh-host')), findsOneWidget);
-    expect(find.byKey(const ValueKey('create-server-url')), findsNothing);
-    expect(find.byKey(const ValueKey('create-server-api-key')), findsNothing);
 
     // Switch to Connect overlay and verify unreachable error
     await tester.tap(find.byKey(const ValueKey('action-connect')));

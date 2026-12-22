@@ -88,9 +88,20 @@ Future<void> main(List<String> args) async {
     githubClientId: githubClientId,
     githubClientSecret: githubClientSecret,
     oauthAllowedEmails: oauthAllowedEmails,
+    requireEnvAdminOnFirstBoot: true,
   );
 
-  await server.start();
+  try {
+    await server.start();
+  } on StateError catch (e) {
+    stderr.writeln('');
+    stderr.writeln('==============================================================');
+    stderr.writeln('  ANTIC SERVER STARTUP BLOCKED (SECURITY)');
+    stderr.writeln('  ${e.message}');
+    stderr.writeln('==============================================================');
+    stderr.writeln('');
+    exit(2);
+  }
   final setupNeeded = await server.isSetupRequired;
 
   stdout.writeln('');

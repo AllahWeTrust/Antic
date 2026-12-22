@@ -397,24 +397,53 @@ class _IoLocalHostController extends LocalHostControllerBase {
       }
 
       final bin = await _ensureCloudflaredBinary();
+      await _killStaleTunnelPid();
       state = state.copyWith(tunnelStatus: 'Opening Cloudflare HTTPS tunnel…');
 
-      final proc = await Process.start(
-        bin,
-        [
-          'tunnel',
-          '--no-autoupdate',
-          '--url',
-          'http://127.0.0.1:${state.port}',
-        ],
-        runInShell: false,
-      );
+      final env = AnticServer.loadEnv([
+        '${Directory.current.path}${Platform.pathSeparator}.env',
+      ]);
+      final namedToken = (env['CLOUDFLARE_TUNNEL_TOKEN'] ?? '').trim();
+      final configuredPublicUrl = (env['ANTIC_PUBLIC_URL'] ?? '').trim();
+
+      final args = namedToken.isNotEmpty
+          ? [
+              'tunnel',
+              '--protocol',
+              'http2',
+              '--no-autoupdate',
+              'run',
+              '--token',
+              namedToken,
+            ]
+          : [
+              'tunnel',
+              '--protocol',
+              'http2',
+              '--no-autoupdate',
+              '--url',
+              'http://127.0.0.1:${state.port}',
+            ];
+
+      final proc = await Process.start(bin, args, runInShell: false);
       _tunnelProc = proc;
+      await _writeTunnelPid(proc.pid);
 
       final urlCompleter = Completer<String>();
       final urlRegex = RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com');
+      final registeredRegex = RegExp(r'Registered tunnel connection', caseSensitive: false);
 
       void scanLine(String line) {
+        if (namedToken.isNotEmpty) {
+          if (registeredRegex.hasMatch(line) && !urlCompleter.isCompleted) {
+            urlCompleter.complete(
+              configuredPublicUrl.isNotEmpty
+                  ? configuredPublicUrl
+                  : 'Named Cloudflare Tunnel (connected)',
+            );
+          }
+          return;
+        }
         final match = urlRegex.firstMatch(line);
         if (match != null && !urlCompleter.isCompleted) {
           urlCompleter.complete(match.group(0)!);
@@ -451,12 +480,29 @@ class _IoLocalHostController extends LocalHostControllerBase {
         ),
       );
 
+      if (publicUrl.startsWith('https://')) {
+        if (ref.mounted) {
+          state = state.copyWith(
+            publicUrl: publicUrl,
+            tunnelStatus: 'Waiting for Cloudflare HTTPS DNS…',
+          );
+        }
+        final reachable = await _waitForTunnelReachable(publicUrl);
+        if (!reachable) {
+          throw Exception(
+            'Tunnel URL $publicUrl did not resolve in DNS. Stop any extra cloudflared processes and retry.',
+          );
+        }
+      }
+
       if (!ref.mounted) return;
       state = state.copyWith(
         tunnelRunning: true,
         tunnelStarting: false,
         publicUrl: publicUrl,
-        tunnelStatus: 'Exposed securely via Cloudflare HTTPS Tunnel',
+        tunnelStatus: namedToken.isNotEmpty
+            ? 'Exposed via permanent Cloudflare Named Tunnel'
+            : 'Exposed securely via Cloudflare HTTPS Tunnel (verified live)',
       );
     } catch (e) {
       await stopCloudflareTunnel();
@@ -469,11 +515,66 @@ class _IoLocalHostController extends LocalHostControllerBase {
     }
   }
 
+  Future<File> _tunnelPidFile() async {
+    final support = await getApplicationSupportDirectory();
+    return File(p.join(support.path, 'cloudflared.pid'));
+  }
+
+  Future<void> _writeTunnelPid(int pid) async {
+    try {
+      final f = await _tunnelPidFile();
+      await f.writeAsString('$pid');
+    } catch (_) {}
+  }
+
+  Future<void> _killStaleTunnelPid() async {
+    try {
+      final f = await _tunnelPidFile();
+      if (!await f.exists()) return;
+      final pid = int.tryParse((await f.readAsString()).trim());
+      if (pid != null && pid > 0) {
+        Process.killPid(pid, ProcessSignal.sigterm);
+        if (Platform.isWindows) {
+          await Process.run('taskkill', ['/F', '/PID', '$pid']);
+        }
+      }
+      await f.delete();
+    } catch (_) {}
+  }
+
+  Future<bool> _waitForTunnelReachable(String publicUrl) async {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 4),
+        receiveTimeout: const Duration(seconds: 4),
+      ),
+    );
+    final healthUrl = '${publicUrl.replaceFirst(RegExp(r'/+$'), '')}/api/v1/health';
+    final deadline = DateTime.now().add(const Duration(seconds: 25));
+    while (DateTime.now().isBefore(deadline)) {
+      if (_tunnelProc == null) return false;
+      try {
+        final res = await dio.get<dynamic>(healthUrl);
+        if (res.statusCode == 200) return true;
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+    }
+    return false;
+  }
+
   @override
   Future<void> stopCloudflareTunnel() async {
     final proc = _tunnelProc;
     _tunnelProc = null;
-    proc?.kill(ProcessSignal.sigterm);
+    if (proc != null) {
+      proc.kill(ProcessSignal.sigterm);
+      if (Platform.isWindows) {
+        try {
+          await Process.run('taskkill', ['/F', '/PID', '${proc.pid}']);
+        } catch (_) {}
+      }
+    }
+    await _killStaleTunnelPid();
     if (!ref.mounted) return;
     state = state.copyWith(
       tunnelRunning: false,

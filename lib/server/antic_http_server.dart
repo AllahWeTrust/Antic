@@ -40,6 +40,7 @@ class AnticServer {
     this.githubClientSecret = '',
     this.oauthAllowedEmails = const [],
     this.syncedOwnerRecord,
+    this.requireEnvAdminOnFirstBoot = false,
     this.storeOverride,
     this.onListWorkspaces,
     this.onCreateWorkspace,
@@ -71,6 +72,7 @@ class AnticServer {
   final String githubClientSecret;
   final List<String> oauthAllowedEmails;
   final Map<String, dynamic>? syncedOwnerRecord;
+  final bool requireEnvAdminOnFirstBoot;
   final AnticServerStore? storeOverride;
   final Future<List<Map<String, dynamic>>> Function()? onListWorkspaces;
   final Future<Map<String, dynamic>> Function({
@@ -262,6 +264,15 @@ class AnticServer {
     if (seedAdminEmail.trim().isNotEmpty &&
         seedAdminPassword.trim().isNotEmpty &&
         await _store!.getAdminUser() == null) {
+      if (seedAdminPassword.trim().length < 8) {
+        if (storeOverride == null) {
+          await _store?.close();
+        }
+        _store = null;
+        throw StateError(
+          'ANTIC_ADMIN_PASSWORD must be at least 8 characters on first deploy.',
+        );
+      }
       final salt = generateToken(16);
       await _store!.upsertAdminUser(
         name: seedAdminName.trim().isNotEmpty ? seedAdminName.trim() : 'Admin',
@@ -269,6 +280,23 @@ class AnticServer {
         salt: salt,
         passwordHash: hashPassword(seedAdminPassword.trim(), salt),
         mustChangePassword: true,
+      );
+    }
+
+    // Security guard: on headless/Docker/VPS deploys, refuse to open any port
+    // if no admin account exists in DB and no bootstrap env credentials were
+    // supplied, preventing anyone from hijacking an unauthenticated setup page.
+    if (requireEnvAdminOnFirstBoot &&
+        !allowUnauthenticated &&
+        await _store!.getAdminUser() == null) {
+      if (storeOverride == null) {
+        await _store?.close();
+      }
+      _store = null;
+      throw StateError(
+        'Refusing to start ANTIC Server without admin credentials.\n'
+        'Set ANTIC_ADMIN_EMAIL and ANTIC_ADMIN_PASSWORD (min 8 chars) in .env '
+        'or your deployment Environment Variables before first deploy.',
       );
     }
 
@@ -980,6 +1008,50 @@ class AnticServer {
             'parentPath': parent,
             'directories': subdirs,
           });
+          return;
+        }
+
+        if (path == '/api/v1/fs/file' && req.method == 'GET') {
+          final rawPath = (req.uri.queryParameters['path'] ?? '').trim();
+          if (rawPath.isEmpty) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Missing path query parameter.',
+            });
+            return;
+          }
+          final lower = rawPath.toLowerCase();
+          final mime = switch (lower.split('.').last) {
+            'png' => 'image/png',
+            'jpg' || 'jpeg' => 'image/jpeg',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+            'svg' => 'image/svg+xml',
+            'mp4' => 'video/mp4',
+            'webm' => 'video/webm',
+            'wav' => 'audio/wav',
+            'mp3' => 'audio/mpeg',
+            'ogg' => 'audio/ogg',
+            _ => null,
+          };
+          if (mime == null) {
+            await _sendJson(res, HttpStatus.forbidden, {
+              'error': 'Only media files (images/video/audio) can be served.',
+            });
+            return;
+          }
+          final file = File(rawPath);
+          if (!await file.exists()) {
+            await _sendJson(res, HttpStatus.notFound, {
+              'error': 'Media file not found.',
+            });
+            return;
+          }
+          final bytes = await file.readAsBytes();
+          res.statusCode = HttpStatus.ok;
+          res.headers.set(HttpHeaders.contentTypeHeader, mime);
+          res.headers.set(HttpHeaders.cacheControlHeader, 'private, max-age=3600');
+          res.add(bytes);
+          await res.close();
           return;
         }
 

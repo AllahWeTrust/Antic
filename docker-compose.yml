@@ -14,11 +14,11 @@ services:
       - ANTIC_WEB_DIR=/app/web
       # Optional PostgreSQL URL (leave empty to default to SQLite WAL in /data/antic_server.sqlite)
       - DATABASE_URL=${DATABASE_URL:-}
-      # Hybrid Auth: optionally pre-seed the admin account via env vars.
-      # If left empty, the first visit to the Web Panel opens the First-Run Setup screen.
-      - ANTIC_ADMIN_NAME=${ANTIC_ADMIN_NAME:-}
-      - ANTIC_ADMIN_EMAIL=${ANTIC_ADMIN_EMAIL:-}
-      - ANTIC_ADMIN_PASSWORD=${ANTIC_ADMIN_PASSWORD:-}
+      # Mandatory on first deploy: pre-seed the admin account via env vars so
+      # the server is never exposed with an unauthenticated setup screen.
+      - ANTIC_ADMIN_NAME=${ANTIC_ADMIN_NAME:-Admin}
+      - ANTIC_ADMIN_EMAIL=${ANTIC_ADMIN_EMAIL:?Set ANTIC_ADMIN_EMAIL before deploying ANTIC}
+      - ANTIC_ADMIN_PASSWORD=${ANTIC_ADMIN_PASSWORD:?Set ANTIC_ADMIN_PASSWORD (min 8 chars) before deploying ANTIC}
       # Optional static API token for ANTIC Desktop / automation
       - ANTIC_ACCESS_TOKEN=${ANTIC_ACCESS_TOKEN:-}
       # Optional: point to an Ollama or ComfyUI instance on the same network

@@ -594,4 +594,88 @@ void main() {
     expect(ws['name'], 'my-app');
     expect(ws['location'], targetFolder.path);
   });
+
+  test('requireEnvAdminOnFirstBoot blocks startup without env admin credentials and allows restart once seeded', () async {
+    // 1. Fresh DB without env credentials -> refuses to start & binds no port
+    final blockedServer = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      requireEnvAdminOnFirstBoot: true,
+    );
+    await expectLater(blockedServer.start(), throwsStateError);
+    expect(blockedServer.boundPort, 0);
+
+    // 2. First deploy WITH env credentials -> boots locked (setupRequired=false)
+    final seededServer = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      seedAdminEmail: 'owner@antic.dev',
+      seedAdminPassword: 'StrongPassword99!',
+      requireEnvAdminOnFirstBoot: true,
+    );
+    await seededServer.start();
+    expect(await seededServer.isSetupRequired, isFalse);
+    await seededServer.stop();
+
+    // 3. Subsequent restart without env credentials -> boots cleanly from DB
+    final restartServer = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      requireEnvAdminOnFirstBoot: true,
+    );
+    await restartServer.start();
+    addTearDown(restartServer.stop);
+    expect(await restartServer.isSetupRequired, isFalse);
+  });
+
+  test('GET /api/v1/fs/file serves authenticated media files and blocks non-media files', () async {
+    final server = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      accessToken: 'media-secret-tok',
+    );
+    await server.start();
+    addTearDown(server.stop);
+
+    final pngFile = File('${tempRoot.path}${Platform.pathSeparator}sample.png');
+    await pngFile.writeAsBytes(const [137, 80, 78, 71, 13, 10, 26, 10]);
+    final secretFile = File('${tempRoot.path}${Platform.pathSeparator}secret.env');
+    await secretFile.writeAsString('SECRET=123');
+
+    // 1. Authenticated PNG -> 200 image/png with exact bytes
+    final pngUri = Uri.parse(
+      'http://127.0.0.1:${server.boundPort}/api/v1/fs/file',
+    ).replace(queryParameters: {'path': pngFile.path});
+    final okReq = await client.getUrl(pngUri);
+    okReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer media-secret-tok');
+    final okRes = await okReq.close();
+    final bytes = await okRes.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+    expect(okRes.statusCode, HttpStatus.ok);
+    expect(okRes.headers.contentType?.mimeType, 'image/png');
+    expect(bytes, const [137, 80, 78, 71, 13, 10, 26, 10]);
+
+    // 2. Non-media file -> 403 Forbidden
+    final envUri = Uri.parse(
+      'http://127.0.0.1:${server.boundPort}/api/v1/fs/file',
+    ).replace(queryParameters: {'path': secretFile.path});
+    final forbidReq = await client.getUrl(envUri);
+    forbidReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer media-secret-tok');
+    final forbidRes = await forbidReq.close();
+    await forbidRes.drain<void>();
+    expect(forbidRes.statusCode, HttpStatus.forbidden);
+
+    // 3. Unauthenticated PNG -> 401 Unauthorized
+    final unauthReq = await client.getUrl(pngUri);
+    final unauthRes = await unauthReq.close();
+    await unauthRes.drain<void>();
+    expect(unauthRes.statusCode, HttpStatus.unauthorized);
+  });
 }

@@ -32,6 +32,7 @@ import '../../../infrastructure/platform/clipboard_image_service.dart';
 import 'live_voice_bar.dart';
 import 'media_generation_view.dart';
 import 'model_info_panel.dart';
+import 'remote_aware_image.dart';
 import 'rich_message_renderer.dart';
 import 'shared_chat_widgets.dart';
 
@@ -1525,7 +1526,10 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                     Builder(
                       builder: (context) {
                         final expanded = _expandedImageIds.contains(att.id);
-                        final hasFile = !kIsWeb && File(att.path).existsSync();
+                        final hasFile = RemoteAwareImage.canDisplay(
+                          att.path,
+                          widget.workspace,
+                        );
                         return AnimatedContainer(
                           key: ValueKey('generated-img-${att.id}'),
                           duration: AnticMotion.fast,
@@ -1558,8 +1562,9 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                             constraints: BoxConstraints(
                                               maxHeight: expanded ? 640 : 340,
                                             ),
-                                            child: Image.file(
-                                              File(att.path),
+                                            child: RemoteAwareImage(
+                                              path: att.path,
+                                              workspace: widget.workspace,
                                               fit: BoxFit.contain,
                                             ),
                                           )
@@ -1723,8 +1728,9 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 56, 20, 20),
-                  child: Image.file(
-                    File(att.path),
+                  child: RemoteAwareImage(
+                    path: att.path,
+                    workspace: widget.workspace,
                     fit: BoxFit.contain,
                   ),
                 ),
