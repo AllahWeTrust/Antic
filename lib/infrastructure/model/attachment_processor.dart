@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
@@ -161,7 +162,7 @@ class AttachmentProcessor {
     for (final a in attachments) {
       if (a.kind == PlaygroundAttachmentKind.document) {
         var docText = a.extractedText;
-        if (docText.isEmpty && a.path.isNotEmpty) {
+        if (!kIsWeb && docText.isEmpty && a.path.isNotEmpty) {
           final f = File(a.path);
           if (await f.exists()) {
             final ext = p.extension(a.name).replaceFirst('.', '').toLowerCase();
@@ -184,7 +185,7 @@ class AttachmentProcessor {
     }
 
     for (final a in attachments) {
-      if (a.kind == PlaygroundAttachmentKind.image && a.path.isNotEmpty) {
+      if (!kIsWeb && a.kind == PlaygroundAttachmentKind.image && a.path.isNotEmpty) {
         final f = File(a.path);
         if (await f.exists()) {
           final bytes = await f.readAsBytes();

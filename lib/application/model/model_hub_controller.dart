@@ -2845,7 +2845,11 @@ class ModelHubController extends Notifier<ModelHubState> {
         final genAttachments = <PlaygroundAttachment>[];
         for (final item in outputs) {
           await _repo.saveGeneratedMedia(item);
-          final f = File(item.filePath);
+          final size = kIsWeb
+              ? 0
+              : (await File(item.filePath).exists()
+                    ? await File(item.filePath).length()
+                    : 0);
           genAttachments.add(
             PlaygroundAttachment(
               id: item.id,
@@ -2853,7 +2857,7 @@ class ModelHubController extends Notifier<ModelHubState> {
               path: item.filePath,
               kind: PlaygroundAttachmentKind.image,
               mimeType: item.mimeType,
-              sizeBytes: await f.exists() ? await f.length() : 0,
+              sizeBytes: size,
             ),
           );
         }
@@ -3042,7 +3046,7 @@ class ModelHubController extends Notifier<ModelHubState> {
         final rootPath =
             (workspaceRootPath != null && workspaceRootPath.trim().isNotEmpty)
             ? workspaceRootPath.trim()
-            : Directory.current.path;
+            : (kIsWeb ? '/' : Directory.current.path);
         final executor = PlaygroundToolExecutor(
           workspaceId: workspaceId,
           workspaceRootPath: rootPath,
@@ -3592,7 +3596,9 @@ class ModelHubController extends Notifier<ModelHubState> {
       hardware: assessment,
       pipelineClassName: model.architecture,
       repoFiles:
-          model.localPath.isNotEmpty && Directory(model.localPath).existsSync()
+          !kIsWeb &&
+              model.localPath.isNotEmpty &&
+              Directory(model.localPath).existsSync()
           ? Directory(model.localPath)
                 .listSync()
                 .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
