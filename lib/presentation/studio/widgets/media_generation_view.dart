@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +13,7 @@ import '../../../domain/media/media_generation.dart';
 import '../../../domain/runtime/managed_runtime.dart';
 import '../../../domain/runtime/model_compatibility_registry.dart';
 import '../../../domain/workspace/workspace.dart';
+import 'remote_aware_image.dart';
 
 /// Unified Image & Video Generation interface powered by dedicated media
 /// runtimes (ComfyUI workflow API). Strictly separate from text-generation
@@ -685,12 +683,16 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
                                     borderRadius: BorderRadius.circular(6),
                                     child: SizedBox(
                                       height: 130,
-                                      child: !kIsWeb &&
-                                              File(item.filePath).existsSync() &&
-                                              !item.mimeType.startsWith('video/mp4')
-                                          ? Image.file(
-                                              File(item.filePath),
+                                      child: !item.mimeType.startsWith('video/') &&
+                                              RemoteAwareImage.canDisplay(
+                                                item.filePath,
+                                                widget.workspace,
+                                              )
+                                          ? RemoteAwareImage(
+                                              path: item.filePath,
+                                              workspace: widget.workspace,
                                               fit: BoxFit.cover,
+                                              height: 130,
                                             )
                                           : Container(
                                               color: AnticColors.surfaceRaised,
@@ -723,6 +725,31 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
                                             color: AnticColors.textMuted,
                                           ),
                                         ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Download ${item.isVideo ? 'video' : 'image'}',
+                                        constraints: const BoxConstraints(),
+                                        padding: const EdgeInsets.all(3),
+                                        icon: Icon(
+                                          Icons.download_rounded,
+                                          size: 14,
+                                          color: AnticColors.emerald,
+                                        ),
+                                        onPressed: () async {
+                                          final name = item.filePath
+                                              .split(RegExp(r'[/\\]'))
+                                              .last;
+                                          await RemoteAwareImage.saveOrDownloadFile(
+                                            ref: ref,
+                                            workspace: widget.workspace,
+                                            path: item.filePath,
+                                            suggestedName: name.isEmpty
+                                                ? (item.isVideo
+                                                    ? 'video.mp4'
+                                                    : 'image.png')
+                                                : name,
+                                          );
+                                        },
                                       ),
                                       IconButton(
                                         tooltip: 'Delete asset',

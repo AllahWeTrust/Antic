@@ -344,7 +344,11 @@ class AnticServer {
     );
     res.headers.set(
       'Access-Control-Allow-Headers',
-      'Accept, Authorization, Content-Type, X-Antic-Token',
+      'Accept, Authorization, Content-Type, Range, X-Antic-Token',
+    );
+    res.headers.set(
+      'Access-Control-Expose-Headers',
+      'Accept-Ranges, Content-Length, Content-Range',
     );
   }
 
@@ -1020,38 +1024,90 @@ class AnticServer {
             return;
           }
           final lower = rawPath.toLowerCase();
-          final mime = switch (lower.split('.').last) {
+          final ext = lower.contains('.') ? lower.split('.').last : '';
+          final mime = switch (ext) {
+            // Images
             'png' => 'image/png',
             'jpg' || 'jpeg' => 'image/jpeg',
             'webp' => 'image/webp',
             'gif' => 'image/gif',
             'svg' => 'image/svg+xml',
-            'mp4' => 'video/mp4',
+            'bmp' => 'image/bmp',
+            'avif' => 'image/avif',
+            // Video
+            'mp4' || 'm4v' => 'video/mp4',
             'webm' => 'video/webm',
+            'mov' => 'video/quicktime',
+            'mkv' => 'video/x-matroska',
+            'avi' => 'video/x-msvideo',
+            // Audio
             'wav' => 'audio/wav',
             'mp3' => 'audio/mpeg',
-            'ogg' => 'audio/ogg',
+            'ogg' || 'opus' => 'audio/ogg',
+            'flac' => 'audio/flac',
+            'm4a' || 'aac' => 'audio/mp4',
+            // Safe document / chat attachments
+            'pdf' => 'application/pdf',
+            'txt' => 'text/plain; charset=utf-8',
+            'md' => 'text/markdown; charset=utf-8',
+            'csv' => 'text/csv; charset=utf-8',
+            'json' => 'application/json; charset=utf-8',
+            'xml' => 'application/xml; charset=utf-8',
+            'yaml' || 'yml' => 'text/yaml; charset=utf-8',
+            'docx' =>
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'xlsx' =>
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'pptx' =>
+              'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'zip' => 'application/zip',
+            'tar' => 'application/x-tar',
+            'gz' => 'application/gzip',
             _ => null,
           };
           if (mime == null) {
             await _sendJson(res, HttpStatus.forbidden, {
-              'error': 'Only media files (images/video/audio) can be served.',
+              'error': 'File type is not allowed for remote media/attachment streaming.',
             });
             return;
           }
           final file = File(rawPath);
           if (!await file.exists()) {
             await _sendJson(res, HttpStatus.notFound, {
-              'error': 'Media file not found.',
+              'error': 'File not found.',
             });
             return;
           }
-          final bytes = await file.readAsBytes();
-          res.statusCode = HttpStatus.ok;
+          final totalLen = await file.length();
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)?.trim();
           res.headers.set(HttpHeaders.contentTypeHeader, mime);
+          res.headers.set('Accept-Ranges', 'bytes');
           res.headers.set(HttpHeaders.cacheControlHeader, 'private, max-age=3600');
-          res.add(bytes);
-          await res.close();
+          if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+            final spec = rangeHeader.substring('bytes='.length).split(',').first.trim();
+            final parts = spec.split('-');
+            final start = parts.isNotEmpty && parts[0].isNotEmpty
+                ? int.tryParse(parts[0]) ?? 0
+                : 0;
+            final end = parts.length > 1 && parts[1].isNotEmpty
+                ? (int.tryParse(parts[1]) ?? (totalLen - 1))
+                : (totalLen - 1);
+            if (start < 0 || start >= totalLen || end < start) {
+              res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+              res.headers.set('Content-Range', 'bytes */$totalLen');
+              await res.close();
+              return;
+            }
+            final clampedEnd = end >= totalLen ? totalLen - 1 : end;
+            res.statusCode = HttpStatus.partialContent;
+            res.headers.set('Content-Range', 'bytes $start-$clampedEnd/$totalLen');
+            res.headers.contentLength = clampedEnd - start + 1;
+            await file.openRead(start, clampedEnd + 1).pipe(res);
+            return;
+          }
+          res.statusCode = HttpStatus.ok;
+          res.headers.contentLength = totalLen;
+          await file.openRead().pipe(res);
           return;
         }
 
@@ -2042,9 +2098,15 @@ class AnticServer {
     res.headers.contentType = _contentTypeFor(file.path);
     final lowerPath = file.path.toLowerCase();
     if (lowerPath.endsWith('index.html') ||
+        lowerPath.endsWith('.js') ||
+        lowerPath.endsWith('.mjs') ||
+        lowerPath.endsWith('.wasm') ||
         lowerPath.endsWith('flutter_bootstrap.js') ||
         lowerPath.endsWith('flutter_service_worker.js')) {
-      res.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      res.headers.set(
+        HttpHeaders.cacheControlHeader,
+        'no-cache, must-revalidate',
+      );
     } else {
       res.headers.set(
         HttpHeaders.cacheControlHeader,

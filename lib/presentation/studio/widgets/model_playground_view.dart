@@ -1,9 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 
-import 'package:file_selector/file_selector.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -978,17 +975,67 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       runSpacing: 6,
                                       children: [
                                         for (final a in m.attachments)
-                                          Chip(
-                                            avatar: const Icon(
-                                              Icons.attach_file_rounded,
-                                              size: 13,
-                                            ),
+                                          ActionChip(
+                                            tooltip: 'Download ${a.name}',
+                                            avatar: a.kind ==
+                                                        PlaygroundAttachmentKind
+                                                            .image &&
+                                                    RemoteAwareImage.canDisplay(
+                                                      a.path,
+                                                      widget.workspace,
+                                                    )
+                                                ? ClipRRect(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          4,
+                                                        ),
+                                                    child: RemoteAwareImage(
+                                                      path: a.path,
+                                                      workspace:
+                                                          widget.workspace,
+                                                      width: 18,
+                                                      height: 18,
+                                                      fit: BoxFit.cover,
+                                                      fallbackHeight: 18,
+                                                      fallbackIconSize: 13,
+                                                    ),
+                                                  )
+                                                : Icon(
+                                                    switch (a.kind) {
+                                                      PlaygroundAttachmentKind
+                                                          .image =>
+                                                        Icons.image_outlined,
+                                                      PlaygroundAttachmentKind
+                                                          .audio =>
+                                                        Icons
+                                                            .audiotrack_rounded,
+                                                      PlaygroundAttachmentKind
+                                                          .document =>
+                                                        a.mimeType.startsWith(
+                                                              'video/',
+                                                            )
+                                                            ? Icons
+                                                                  .movie_outlined
+                                                            : Icons
+                                                                  .attach_file_rounded,
+                                                    },
+                                                    size: 13,
+                                                  ),
                                             label: Text(
                                               a.name,
                                               style: const TextStyle(
                                                 fontSize: 11,
                                               ),
                                             ),
+                                            onPressed: () async {
+                                              await RemoteAwareImage
+                                                  .saveOrDownloadFile(
+                                                    ref: ref,
+                                                    workspace: widget.workspace,
+                                                    path: a.path,
+                                                    suggestedName: a.name,
+                                                  );
+                                            },
                                           ),
                                       ],
                                     )
@@ -998,12 +1045,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       records: m.toolEvents,
                                     )
                                   : null,
-                              assistantBottomWidget: m.attachments.any(
-                                    (a) =>
-                                        a.kind ==
-                                        PlaygroundAttachmentKind.image,
-                                  )
-                                  ? _buildGeneratedImagesWrap(m)
+                              assistantBottomWidget: m.attachments.isNotEmpty
+                                  ? _buildGeneratedAttachmentsWrap(m)
                                   : null,
                             ),
                         ];
@@ -1219,6 +1262,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                                             in _stagedAttachments)
                                                           _AttachmentChip(
                                                             attachment: att,
+                                                            workspace:
+                                                                widget.workspace,
                                                             roleBadgeLabel:
                                                                 att.kind ==
                                                                         PlaygroundAttachmentKind
@@ -1515,6 +1560,85 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     );
   }
 
+  Widget _buildGeneratedAttachmentsWrap(ModelPlaygroundMessage m) {
+    final images = m.attachments
+        .where((a) => a.kind == PlaygroundAttachmentKind.image)
+        .toList();
+    final others = m.attachments
+        .where((a) => a.kind != PlaygroundAttachmentKind.image)
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (images.isNotEmpty) _buildGeneratedImagesWrap(m),
+        if (others.isNotEmpty) ...[
+          if (images.isNotEmpty) const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final att in others)
+                Container(
+                  constraints: const BoxConstraints(maxWidth: 320),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AnticColors.surfaceInput,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AnticColors.hairline),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        att.mimeType.startsWith('video/')
+                            ? Icons.movie_outlined
+                            : att.kind == PlaygroundAttachmentKind.audio
+                                ? Icons.audiotrack_rounded
+                                : Icons.description_outlined,
+                        size: 18,
+                        color: AnticColors.emerald,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          att.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton(
+                        tooltip: 'Download ${att.name}',
+                        constraints: const BoxConstraints(),
+                        padding: const EdgeInsets.all(4),
+                        icon: Icon(
+                          Icons.download_rounded,
+                          size: 16,
+                          color: AnticColors.emerald,
+                        ),
+                        onPressed: () async {
+                          await RemoteAwareImage.saveOrDownloadFile(
+                            ref: ref,
+                            workspace: widget.workspace,
+                            path: att.path,
+                            suggestedName: att.name,
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildGeneratedImagesWrap(ModelPlaygroundMessage m) {
     return Wrap(
       spacing: 10,
@@ -1645,13 +1769,12 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       ),
                                       onPressed: () async {
                                         if (!hasFile) return;
-                                        final loc = await getSaveLocation(
+                                        await RemoteAwareImage.saveOrDownloadFile(
+                                          ref: ref,
+                                          workspace: widget.workspace,
+                                          path: att.path,
                                           suggestedName: att.name,
                                         );
-                                        if (loc != null &&
-                                            loc.path.isNotEmpty) {
-                                          await File(att.path).copy(loc.path);
-                                        }
                                       },
                                     ),
                                   ],
@@ -1781,13 +1904,12 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                       color: AnticColors.emerald,
                     ),
                     onPressed: () async {
-                      if (kIsWeb || !File(att.path).existsSync()) return;
-                      final loc = await getSaveLocation(
+                      await RemoteAwareImage.saveOrDownloadFile(
+                        ref: ref,
+                        workspace: widget.workspace,
+                        path: att.path,
                         suggestedName: att.name,
                       );
-                      if (loc != null && loc.path.isNotEmpty) {
-                        await File(att.path).copy(loc.path);
-                      }
                     },
                   ),
                   IconButton(
@@ -2280,12 +2402,14 @@ class _ToolActivityTimeline extends StatelessWidget {
 class _AttachmentChip extends StatelessWidget {
   const _AttachmentChip({
     required this.attachment,
+    required this.workspace,
     this.onRemove,
     this.roleBadgeLabel,
     this.isRoleUnsupported = false,
   });
 
   final PlaygroundAttachment attachment;
+  final Workspace workspace;
   final VoidCallback? onRemove;
   final String? roleBadgeLabel;
   final bool isRoleUnsupported;
@@ -2294,10 +2418,7 @@ class _AttachmentChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final isImage = attachment.kind == PlaygroundAttachmentKind.image;
     final canPreviewImage =
-        isImage &&
-        !kIsWeb &&
-        attachment.path.isNotEmpty &&
-        File(attachment.path).existsSync();
+        isImage && RemoteAwareImage.canDisplay(attachment.path, workspace);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
@@ -2316,11 +2437,14 @@ class _AttachmentChip extends StatelessWidget {
           if (canPreviewImage)
             ClipRRect(
               borderRadius: BorderRadius.circular(4),
-              child: Image.file(
-                File(attachment.path),
+              child: RemoteAwareImage(
+                path: attachment.path,
+                workspace: workspace,
                 width: 26,
                 height: 26,
                 fit: BoxFit.cover,
+                fallbackHeight: 26,
+                fallbackIconSize: 16,
               ),
             )
           else

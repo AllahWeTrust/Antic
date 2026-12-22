@@ -430,10 +430,17 @@ class _IoLocalHostController extends LocalHostControllerBase {
       await _writeTunnelPid(proc.pid);
 
       final urlCompleter = Completer<String>();
+      final registeredCompleter = Completer<void>();
       final urlRegex = RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com');
-      final registeredRegex = RegExp(r'Registered tunnel connection', caseSensitive: false);
+      final registeredRegex = RegExp(
+        r'Registered tunnel connection',
+        caseSensitive: false,
+      );
 
       void scanLine(String line) {
+        if (registeredRegex.hasMatch(line) && !registeredCompleter.isCompleted) {
+          registeredCompleter.complete();
+        }
         if (namedToken.isNotEmpty) {
           if (registeredRegex.hasMatch(line) && !urlCompleter.isCompleted) {
             urlCompleter.complete(
@@ -474,25 +481,24 @@ class _IoLocalHostController extends LocalHostControllerBase {
       );
 
       final publicUrl = await urlCompleter.future.timeout(
-        const Duration(seconds: 25),
+        const Duration(seconds: 30),
         onTimeout: () => throw TimeoutException(
           'Timed out waiting for Cloudflare Tunnel public URL.',
         ),
       );
 
-      if (publicUrl.startsWith('https://')) {
+      // Wait briefly for Cloudflare edge registration, without killing the tunnel
+      // if local ISP DNS is slow to propagate (Windows negative-caches NXDOMAIN).
+      if (!registeredCompleter.isCompleted) {
         if (ref.mounted) {
           state = state.copyWith(
             publicUrl: publicUrl,
-            tunnelStatus: 'Waiting for Cloudflare HTTPS DNS…',
+            tunnelStatus: 'Registering Cloudflare edge connection…',
           );
         }
-        final reachable = await _waitForTunnelReachable(publicUrl);
-        if (!reachable) {
-          throw Exception(
-            'Tunnel URL $publicUrl did not resolve in DNS. Stop any extra cloudflared processes and retry.',
-          );
-        }
+        try {
+          await registeredCompleter.future.timeout(const Duration(seconds: 20));
+        } catch (_) {}
       }
 
       if (!ref.mounted) return;
@@ -502,8 +508,12 @@ class _IoLocalHostController extends LocalHostControllerBase {
         publicUrl: publicUrl,
         tunnelStatus: namedToken.isNotEmpty
             ? 'Exposed via permanent Cloudflare Named Tunnel'
-            : 'Exposed securely via Cloudflare HTTPS Tunnel (verified live)',
+            : 'Tunnel registered — verifying public DNS (may take ~1 min)…',
       );
+
+      if (publicUrl.startsWith('https://')) {
+        unawaited(_verifyTunnelDnsBackground(proc, publicUrl, namedToken.isNotEmpty));
+      }
     } catch (e) {
       await stopCloudflareTunnel();
       if (!ref.mounted) return;
@@ -542,24 +552,45 @@ class _IoLocalHostController extends LocalHostControllerBase {
     } catch (_) {}
   }
 
-  Future<bool> _waitForTunnelReachable(String publicUrl) async {
+  /// Verifies tunnel DNS via Cloudflare DNS-over-HTTPS (1.1.1.1) in the
+  /// background so Windows' local DNS resolver does NOT negative-cache NXDOMAIN,
+  /// and never kills a registered tunnel while DNS is propagating.
+  Future<void> _verifyTunnelDnsBackground(
+    Process proc,
+    String publicUrl,
+    bool isNamed,
+  ) async {
+    final host = Uri.tryParse(publicUrl)?.host ?? '';
+    if (host.isEmpty) return;
     final dio = Dio(
       BaseOptions(
-        connectTimeout: const Duration(seconds: 4),
-        receiveTimeout: const Duration(seconds: 4),
+        connectTimeout: const Duration(seconds: 5),
+        receiveTimeout: const Duration(seconds: 5),
       ),
     );
-    final healthUrl = '${publicUrl.replaceFirst(RegExp(r'/+$'), '')}/api/v1/health';
-    final deadline = DateTime.now().add(const Duration(seconds: 25));
+    final deadline = DateTime.now().add(const Duration(minutes: 6));
     while (DateTime.now().isBefore(deadline)) {
-      if (_tunnelProc == null) return false;
+      if (_tunnelProc != proc || !ref.mounted) return;
       try {
-        final res = await dio.get<dynamic>(healthUrl);
-        if (res.statusCode == 200) return true;
+        final doh = await dio.get<Map<String, dynamic>>(
+          'https://1.1.1.1/dns-query',
+          queryParameters: {'name': host, 'type': 'A'},
+          options: Options(headers: {'Accept': 'application/dns-json'}),
+        );
+        final answers = doh.data?['Answer'];
+        if (answers is List && answers.isNotEmpty) {
+          if (_tunnelProc == proc && ref.mounted) {
+            state = state.copyWith(
+              tunnelStatus: isNamed
+                  ? 'Exposed via permanent Cloudflare Named Tunnel (DNS live)'
+                  : 'Exposed securely via Cloudflare HTTPS Tunnel (DNS live)',
+            );
+          }
+          return;
+        }
       } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      await Future<void>.delayed(const Duration(seconds: 5));
     }
-    return false;
   }
 
   @override

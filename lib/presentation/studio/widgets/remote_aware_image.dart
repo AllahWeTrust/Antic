@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -46,6 +47,112 @@ class RemoteAwareImage extends ConsumerStatefulWidget {
         workspace.deployment == DeploymentType.cloud;
   }
 
+  /// Fetches any allowed media/attachment file (image, video, audio, document)
+  /// from local disk or from the connected ANTIC server via `/api/v1/fs/file`.
+  static Future<Uint8List?> fetchBytes({
+    required WidgetRef ref,
+    required Workspace workspace,
+    required String path,
+  }) async {
+    if (path.trim().isEmpty) return null;
+    if (!kIsWeb && File(path).existsSync()) {
+      return File(path).readAsBytes();
+    }
+    final key = '${workspace.id}::$path';
+    final cached = _cache[key];
+    if (cached != null) return cached;
+
+    final candidates = <String>[];
+    final loc = workspace.location.trim();
+    if (workspace.deployment == DeploymentType.custom ||
+        workspace.deployment == DeploymentType.cloud) {
+      try {
+        final parsed = parseServerAddress(loc).origin;
+        if (parsed.isNotEmpty) candidates.add(parsed);
+      } catch (_) {}
+    }
+    if (kIsWeb) {
+      final base = Uri.base.origin;
+      if (base.isNotEmpty && !candidates.contains(base)) {
+        candidates.add(base);
+      }
+    }
+    if (candidates.isEmpty) return null;
+
+    final prefs = ref.read(appPrefsStoreProvider);
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 12),
+        receiveTimeout: const Duration(seconds: 60),
+        responseType: ResponseType.bytes,
+        validateStatus: (s) => s != null && s < 500,
+      ),
+    );
+    for (final origin in candidates) {
+      final token = (await prefs.read('remote_token_ws_${workspace.id}') ??
+              await prefs.read('remote_token_$origin') ??
+              '')
+          .trim();
+      final uri = Uri.parse('$origin/api/v1/fs/file').replace(
+        queryParameters: {'path': path},
+      );
+      try {
+        final res = await dio.getUri<List<int>>(
+          uri,
+          options: Options(
+            headers: {
+              if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+            },
+          ),
+        );
+        if (res.statusCode == 200 && res.data != null && res.data!.isNotEmpty) {
+          final data = Uint8List.fromList(res.data!);
+          if (data.length <= 25 * 1024 * 1024) {
+            if (_cache.length > 80) _cache.remove(_cache.keys.first);
+            _cache[key] = data;
+          }
+          return data;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// Saves or downloads any media/attachment file across Desktop (local or
+  /// remote synced workspace) and Web (browser download).
+  static Future<bool> saveOrDownloadFile({
+    required WidgetRef ref,
+    required Workspace workspace,
+    required String path,
+    required String suggestedName,
+  }) async {
+    if (kIsWeb) {
+      final bytes = await fetchBytes(
+        ref: ref,
+        workspace: workspace,
+        path: path,
+      );
+      if (bytes == null) return false;
+      final xfile = XFile.fromData(bytes, name: suggestedName);
+      await xfile.saveTo(suggestedName);
+      return true;
+    }
+    final loc = await getSaveLocation(suggestedName: suggestedName);
+    if (loc == null || loc.path.isEmpty) return false;
+    if (File(path).existsSync()) {
+      await File(path).copy(loc.path);
+      return true;
+    }
+    final bytes = await fetchBytes(
+      ref: ref,
+      workspace: workspace,
+      path: path,
+    );
+    if (bytes == null) return false;
+    await File(loc.path).writeAsBytes(bytes);
+    return true;
+  }
+
   @override
   ConsumerState<RemoteAwareImage> createState() => _RemoteAwareImageState();
 }
@@ -54,6 +161,7 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
   Uint8List? _bytes;
   bool _loading = false;
   bool _failed = false;
+  String? _errorDetail;
 
   bool get _hasLocalFile =>
       !kIsWeb && widget.path.isNotEmpty && File(widget.path).existsSync();
@@ -96,34 +204,37 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
     setState(() {
       _loading = true;
       _failed = false;
+      _errorDetail = null;
     });
 
     try {
-      String? origin;
+      final candidates = <String>[];
       final loc = widget.workspace.location.trim();
       if (widget.workspace.deployment == DeploymentType.custom ||
           widget.workspace.deployment == DeploymentType.cloud) {
         try {
-          origin = parseServerAddress(loc).origin;
+          final parsed = parseServerAddress(loc).origin;
+          if (parsed.isNotEmpty) candidates.add(parsed);
         } catch (_) {}
       }
-      if ((origin == null || origin.isEmpty) && kIsWeb) {
-        origin = Uri.base.origin;
+      if (kIsWeb) {
+        final base = Uri.base.origin;
+        if (base.isNotEmpty && !candidates.contains(base)) {
+          candidates.add(base);
+        }
       }
-      if (origin == null || origin.isEmpty) {
-        if (mounted) setState(() { _loading = false; _failed = true; });
+      if (candidates.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _loading = false;
+            _failed = true;
+            _errorDetail = 'No server URL available';
+          });
+        }
         return;
       }
 
       final prefs = ref.read(appPrefsStoreProvider);
-      final token = (await prefs.read('remote_token_ws_${widget.workspace.id}') ??
-              await prefs.read('remote_token_$origin') ??
-              '')
-          .trim();
-
-      final uri = Uri.parse('$origin/api/v1/fs/file').replace(
-        queryParameters: {'path': widget.path},
-      );
       final dio = Dio(
         BaseOptions(
           connectTimeout: const Duration(seconds: 10),
@@ -132,36 +243,60 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
           validateStatus: (s) => s != null && s < 500,
         ),
       );
-      final headers = <String, dynamic>{
-        if (token.isNotEmpty) 'Authorization': 'Bearer $token',
-      };
-      final res = await dio.getUri<List<int>>(
-        uri,
-        options: Options(headers: headers),
-      );
 
-      if (!mounted) return;
-      if (res.statusCode == 200 && res.data != null && res.data!.isNotEmpty) {
-        final data = Uint8List.fromList(res.data!);
-        if (RemoteAwareImage._cache.length > 80) {
-          RemoteAwareImage._cache.remove(RemoteAwareImage._cache.keys.first);
+      String? lastErr;
+      for (final origin in candidates) {
+        final token = (await prefs.read('remote_token_ws_${widget.workspace.id}') ??
+                await prefs.read('remote_token_$origin') ??
+                '')
+            .trim();
+        final uri = Uri.parse('$origin/api/v1/fs/file').replace(
+          queryParameters: {'path': widget.path},
+        );
+        try {
+          final res = await dio.getUri<List<int>>(
+            uri,
+            options: Options(
+              headers: {
+                if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+              },
+            ),
+          );
+          if (!mounted) return;
+          if (res.statusCode == 200 && res.data != null && res.data!.isNotEmpty) {
+            final data = Uint8List.fromList(res.data!);
+            if (RemoteAwareImage._cache.length > 80) {
+              RemoteAwareImage._cache.remove(RemoteAwareImage._cache.keys.first);
+            }
+            RemoteAwareImage._cache[_cacheKey] = data;
+            setState(() {
+              _bytes = data;
+              _loading = false;
+              _failed = false;
+              _errorDetail = null;
+            });
+            return;
+          }
+          lastErr = 'HTTP ${res.statusCode} from $origin';
+        } catch (e) {
+          lastErr = '$e';
         }
-        RemoteAwareImage._cache[_cacheKey] = data;
-        setState(() {
-          _bytes = data;
-          _loading = false;
-        });
-      } else {
+      }
+      if (mounted) {
+        debugPrint('[RemoteAwareImage] Failed to load ${widget.path}: $lastErr');
         setState(() {
           _loading = false;
           _failed = true;
+          _errorDetail = lastErr;
         });
       }
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
+        debugPrint('[RemoteAwareImage] Error loading ${widget.path}: $e');
         setState(() {
           _loading = false;
           _failed = true;
+          _errorDetail = '$e';
         });
       }
     }
@@ -209,14 +344,17 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
         ),
       );
     }
-    return Container(
-      width: widget.width,
-      height: widget.height ?? widget.fallbackHeight,
-      alignment: Alignment.center,
-      child: Icon(
-        _failed ? Icons.broken_image_outlined : Icons.image_outlined,
-        size: widget.fallbackIconSize,
-        color: AnticColors.emerald,
+    return Tooltip(
+      message: _errorDetail ?? 'Image unavailable',
+      child: Container(
+        width: widget.width,
+        height: widget.height ?? widget.fallbackHeight,
+        alignment: Alignment.center,
+        child: Icon(
+          _failed ? Icons.broken_image_outlined : Icons.image_outlined,
+          size: widget.fallbackIconSize,
+          color: AnticColors.emerald,
+        ),
       ),
     );
   }

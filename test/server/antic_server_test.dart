@@ -677,5 +677,38 @@ void main() {
     final unauthRes = await unauthReq.close();
     await unauthRes.drain<void>();
     expect(unauthRes.statusCode, HttpStatus.unauthorized);
+
+    // 4. Range request -> 206 Partial Content with exact byte slice
+    final rangeReq = await client.getUrl(pngUri);
+    rangeReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer media-secret-tok');
+    rangeReq.headers.set(HttpHeaders.rangeHeader, 'bytes=0-3');
+    final rangeRes = await rangeReq.close();
+    final slice = await rangeRes.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+    expect(rangeRes.statusCode, HttpStatus.partialContent);
+    expect(rangeRes.headers.value('Content-Range'), 'bytes 0-3/8');
+    expect(slice, const [137, 80, 78, 71]);
+
+    // 5. main.dart.js served with no-cache, must-revalidate
+    await File('${webDir.path}${Platform.pathSeparator}main.dart.js')
+        .writeAsString('// bundle');
+    final jsServer = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      allowUnauthenticated: true,
+    );
+    await jsServer.start();
+    addTearDown(jsServer.stop);
+    final jsReq = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${jsServer.boundPort}/main.dart.js'),
+    );
+    final jsRes = await jsReq.close();
+    await jsRes.drain<void>();
+    expect(jsRes.statusCode, HttpStatus.ok);
+    expect(
+      jsRes.headers.value(HttpHeaders.cacheControlHeader),
+      'no-cache, must-revalidate',
+    );
   });
 }
