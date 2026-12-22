@@ -1,8 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:antic/application/server/remote_proxy_resolver.dart';
+import 'package:antic/domain/model/interaction_contract.dart';
+import 'package:antic/domain/model/model_entities.dart';
+import 'package:antic/domain/model/model_types.dart';
+import 'package:antic/domain/workspace/deployment.dart';
+import 'package:antic/domain/workspace/workspace.dart';
+import 'package:antic/infrastructure/model/model_provider_gateway.dart';
 import 'package:antic/server/antic_http_server.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -710,5 +718,155 @@ void main() {
       jsRes.headers.value(HttpHeaders.cacheControlHeader),
       'no-cache, must-revalidate',
     );
+  });
+
+  test('RemoteProxyResolver + /api/v1/proxy/ollama strips Origin/auth headers and streams tokens end-to-end', () async {
+    // 1. Mock upstream Ollama server that rejects requests with Origin/X-Antic-Token
+    final upstreamHeaders = <String, String>{};
+    final mockOllama = await HttpServer.bind('127.0.0.1', 0);
+    addTearDown(mockOllama.close);
+    mockOllama.listen((req) async {
+      upstreamHeaders.clear();
+      req.headers.forEach((k, v) => upstreamHeaders[k.toLowerCase()] = v.join(','));
+      if (req.headers.value('origin') != null ||
+          req.headers.value('x-antic-token') != null ||
+          req.headers.value('authorization') != null) {
+        req.response.statusCode = HttpStatus.forbidden;
+        await req.response.close();
+        return;
+      }
+      if (req.uri.path == '/api/tags') {
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'models': [
+            {'name': 'qwen3.5:4b'},
+          ],
+        }));
+        await req.response.close();
+        return;
+      }
+      if (req.uri.path == '/api/chat') {
+        await utf8.decoder.bind(req).join();
+        req.response.headers.contentType =
+            ContentType('application', 'x-ndjson', charset: 'utf-8');
+        req.response.write('${jsonEncode({'message': {'role': 'assistant', 'content': 'All good'}, 'done': false})}\n');
+        req.response.write('${jsonEncode({'message': {'role': 'assistant', 'content': ', Sahbi!'}, 'done': true})}\n');
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+    });
+
+    final server = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      accessToken: 'proxy-secret-tok',
+      ollamaHost: 'http://127.0.0.1:${mockOllama.port}',
+    );
+    await server.start();
+    addTearDown(server.stop);
+
+    final serverOrigin = 'http://127.0.0.1:${server.boundPort}';
+    final remoteWs = Workspace(
+      id: 'ws-remote',
+      name: 'Testing',
+      deployment: DeploymentType.custom,
+      location: serverOrigin,
+      status: ConnectionStatus.online,
+      createdAt: DateTime(2026),
+      lastUsedAt: DateTime(2026),
+    );
+    final localWs = Workspace(
+      id: 'ws-local',
+      name: 'Local',
+      deployment: DeploymentType.local,
+      location: 'C:/tmp',
+      status: ConnectionStatus.ready,
+      createdAt: DateTime(2026),
+      lastUsedAt: DateTime(2026),
+    );
+
+    // Resolver rules: rewrites loopback on remote/Web; leaves local Desktop & cloud APIs untouched
+    final ollamaConn = ProviderConnection(
+      id: 'p-ollama',
+      workspaceId: remoteWs.id,
+      kind: ProviderKind.ollama,
+      name: 'Ollama (127.0.0.1)',
+      endpointUrl: 'http://127.0.0.1:11434',
+      apiKey: '',
+    );
+    final resolvedRemote = RemoteProxyResolver.resolveProvider(
+      ollamaConn,
+      workspace: remoteWs,
+      authToken: 'proxy-secret-tok',
+      isWeb: true,
+    );
+    expect(resolvedRemote.proxied, isTrue);
+    expect(resolvedRemote.provider.endpointUrl, '$serverOrigin/api/v1/proxy/ollama');
+    expect(resolvedRemote.extraHeaders['X-Antic-Token'], 'proxy-secret-tok');
+
+    final untouchedLocal = RemoteProxyResolver.resolveProvider(
+      ollamaConn,
+      workspace: localWs,
+      authToken: 'proxy-secret-tok',
+      isWeb: false,
+    );
+    expect(untouchedLocal.proxied, isFalse);
+    expect(untouchedLocal.provider.endpointUrl, 'http://127.0.0.1:11434');
+
+    final cloudConn = ProviderConnection(
+      id: 'p-openai',
+      workspaceId: remoteWs.id,
+      kind: ProviderKind.openai,
+      name: 'OpenAI',
+      endpointUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+    );
+    final untouchedCloud = RemoteProxyResolver.resolveProvider(
+      cloudConn,
+      workspace: remoteWs,
+      authToken: 'proxy-secret-tok',
+      isWeb: true,
+    );
+    expect(untouchedCloud.proxied, isFalse);
+    expect(untouchedCloud.provider.endpointUrl, 'https://api.openai.com/v1');
+
+    // End-to-end ModelProviderGateway through AnticServer proxy (verify + streaming chat)
+    final gateway = ModelProviderGateway(
+      Dio(),
+      proxyResolver: (p) async {
+        final r = RemoteProxyResolver.resolveProvider(
+          p,
+          workspace: remoteWs,
+          authToken: 'proxy-secret-tok',
+          isWeb: true,
+        );
+        return (provider: r.provider, extraHeaders: r.extraHeaders);
+      },
+    );
+
+    final verify = await gateway.verifyConnection(ollamaConn);
+    expect(verify.ok, isTrue);
+    expect(verify.discoveredModels, contains('qwen3.5:4b'));
+
+    final streamed = <String>[];
+    final reply = await gateway.executeInteraction(
+      provider: ollamaConn,
+      request: AnticInteractionRequest(
+        modelIdentifier: 'qwen3.5:4b',
+        messages: [AnticInteractionMessage.human('all good ?')],
+        stream: true,
+      ),
+      onStreamEvent: (ev) {
+        if (ev.type == AnticStreamEventType.textDelta) streamed.add(ev.text);
+      },
+    );
+    expect(reply.text, 'All good, Sahbi!');
+    expect(streamed.join(), 'All good, Sahbi!');
+    expect(upstreamHeaders.containsKey('x-antic-token'), isFalse);
+    expect(upstreamHeaders.containsKey('origin'), isFalse);
   });
 }

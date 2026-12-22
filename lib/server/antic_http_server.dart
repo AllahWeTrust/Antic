@@ -30,6 +30,7 @@ class AnticServer {
     this.seedAdminPassword = '',
     this.ollamaHost = '',
     this.comfyUiHost = '',
+    this.diffusersHost = '',
     this.maxFailedLoginAttempts = 5,
     this.lockoutDuration = const Duration(minutes: 15),
     this.corsOrigins = const [],
@@ -62,6 +63,7 @@ class AnticServer {
   final String seedAdminPassword;
   final String ollamaHost;
   final String comfyUiHost;
+  final String diffusersHost;
   final int maxFailedLoginAttempts;
   final Duration lockoutDuration;
   final List<String> corsOrigins;
@@ -305,14 +307,15 @@ class AnticServer {
   }
 
   Future<void> stop() async {
-    for (final set in _workspaceSockets.values) {
-      for (final ws in set) {
-        try {
-          await ws.close();
-        } catch (_) {}
-      }
-    }
+    final allSockets = [
+      for (final set in _workspaceSockets.values) ...set,
+    ];
     _workspaceSockets.clear();
+    for (final ws in allSockets) {
+      try {
+        await ws.close();
+      } catch (_) {}
+    }
     await _server?.close(force: true);
     _server = null;
     _proxyClient.close(force: true);
@@ -1254,6 +1257,16 @@ class AnticServer {
           return;
         }
 
+        if (path.startsWith('/api/v1/proxy/diffusers')) {
+          await _proxyRequest(
+            req,
+            upstreamBase: diffusersHost,
+            stripPrefix: '/api/v1/proxy/diffusers',
+            serviceName: 'ANTIC Managed Diffusers Runtime',
+          );
+          return;
+        }
+
         await _sendJson(res, HttpStatus.notFound, {
           'error': 'Unknown API endpoint: $path',
         });
@@ -1556,6 +1569,8 @@ class AnticServer {
     req.headers.forEach((name, values) {
       final lower = name.toLowerCase();
       if (lower == 'host' ||
+          lower == 'origin' ||
+          lower == 'referer' ||
           lower == 'authorization' ||
           lower == 'cookie' ||
           lower == 'x-antic-token') {
@@ -1569,11 +1584,16 @@ class AnticServer {
     final upRes = await outReq.close();
 
     final res = req.response;
+    res.bufferOutput = false;
     res.statusCode = upRes.statusCode;
     upRes.headers.forEach((name, values) {
       final lower = name.toLowerCase();
       if (lower == 'transfer-encoding' ||
-          lower == 'access-control-allow-origin') {
+          lower == 'access-control-allow-origin' ||
+          lower == 'access-control-allow-credentials' ||
+          lower == 'access-control-allow-methods' ||
+          lower == 'access-control-allow-headers' ||
+          lower == 'access-control-expose-headers') {
         return;
       }
       for (final v in values) {

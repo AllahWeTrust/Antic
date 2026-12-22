@@ -705,6 +705,13 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                         ),
                       ),
                     ),
+                    AnticCopyChatButton(
+                      enabled: widget.hub.activePlaygroundMessages.isNotEmpty,
+                      buildTranscript: () => widget.hub.activePlaygroundMessages
+                          .map((m) => '${m.role.toUpperCase()}:\n${m.content}')
+                          .join('\n\n'),
+                    ),
+                    const SizedBox(width: 4),
                     AnticButton(
                       key: const ValueKey('playground-new-chat'),
                       label: 'New',

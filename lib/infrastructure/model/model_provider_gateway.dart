@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../domain/model/interaction_contract.dart';
@@ -48,14 +49,32 @@ class ProviderVerifyResult {
   final List<String> discoveredModels;
 }
 
+typedef ProviderProxyResolver =
+    Future<({ProviderConnection provider, Map<String, String> extraHeaders})>
+        Function(ProviderConnection provider);
+
 /// Universal template-driven HTTP gateway for verifying provider connections
 /// and executing complete agentic interactions (OpenAI Responses API, Anthropic
 /// Messages API, Google Gemini GenerateContent, Ollama Chat, OpenAI-Compatible,
 /// and Custom Templates). Never fakes responses and never executes tools.
 class ModelProviderGateway {
-  ModelProviderGateway(this._dio);
+  ModelProviderGateway(this._dio, {this.proxyResolver});
 
   final Dio _dio;
+  final ProviderProxyResolver? proxyResolver;
+
+  Future<({ProviderConnection provider, Map<String, String> extraHeaders})>
+      _resolveProvider(ProviderConnection p) async {
+    final resolver = proxyResolver;
+    if (resolver == null) {
+      return (provider: p, extraHeaders: const <String, String>{});
+    }
+    try {
+      return await resolver(p);
+    } catch (_) {
+      return (provider: p, extraHeaders: const <String, String>{});
+    }
+  }
   static const _uuid = Uuid();
   static const int _maxInspections = 30;
   final List<RequestInspectionRecord> _inspections = [];
@@ -71,7 +90,10 @@ class ModelProviderGateway {
     }
   }
 
-  Future<ProviderVerifyResult> verifyConnection(ProviderConnection p) async {
+  Future<ProviderVerifyResult> verifyConnection(ProviderConnection raw) async {
+    final resolved = await _resolveProvider(raw);
+    final p = resolved.provider;
+    final proxyHeaders = resolved.extraHeaders;
     final base = p.endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
     if (base.isEmpty) {
       return const ProviderVerifyResult(
@@ -96,7 +118,10 @@ class ModelProviderGateway {
         final url = dPath.startsWith('http://') || dPath.startsWith('https://')
             ? dPath
             : '$base${dPath.startsWith('/') ? dPath : '/$dPath'}';
-        final headers = <String, String>{...connectorDef.headers};
+        final headers = <String, String>{
+          ...connectorDef.headers,
+          ...proxyHeaders,
+        };
         final query = <String, dynamic>{...connectorDef.queryParams};
         final key = p.apiKey.trim();
         if (key.isNotEmpty) {
@@ -158,7 +183,12 @@ class ModelProviderGateway {
     try {
       switch (p.kind) {
         case ProviderKind.ollama:
-          final res = await _dio.get<Map<String, dynamic>>('$base/api/tags');
+          final res = await _dio.get<Map<String, dynamic>>(
+            '$base/api/tags',
+            options: proxyHeaders.isEmpty
+                ? null
+                : Options(headers: proxyHeaders),
+          );
           final list = (res.data?['models'] as List<dynamic>? ?? const [])
               .whereType<Map<String, dynamic>>()
               .map((m) => m['name'] as String? ?? '')
@@ -175,6 +205,7 @@ class ModelProviderGateway {
             '$base/models',
             options: Options(
               headers: {
+                ...proxyHeaders,
                 'x-api-key': p.apiKey.trim(),
                 'anthropic-version': '2023-06-01',
               },
@@ -195,6 +226,9 @@ class ModelProviderGateway {
           final res = await _dio.get<Map<String, dynamic>>(
             '$base/models',
             queryParameters: {'key': p.apiKey.trim()},
+            options: proxyHeaders.isEmpty
+                ? null
+                : Options(headers: proxyHeaders),
           );
           final list = (res.data?['models'] as List<dynamic>? ?? const [])
               .whereType<Map<String, dynamic>>()
@@ -208,14 +242,24 @@ class ModelProviderGateway {
           );
 
         case ProviderKind.comfyUi:
-          await _dio.get<dynamic>('$base/system_stats');
+          await _dio.get<dynamic>(
+            '$base/system_stats',
+            options: proxyHeaders.isEmpty
+                ? null
+                : Options(headers: proxyHeaders),
+          );
           return ProviderVerifyResult(
             ok: true,
             message: 'Connected to ComfyUI at $base.',
           );
 
         case ProviderKind.anticManagedRuntime:
-          final res = await _dio.get<Map<String, dynamic>>('$base/health');
+          final res = await _dio.get<Map<String, dynamic>>(
+            '$base/health',
+            options: proxyHeaders.isEmpty
+                ? null
+                : Options(headers: proxyHeaders),
+          );
           final ok = res.data?['ok'] == true;
           return ProviderVerifyResult(
             ok: ok,
@@ -233,6 +277,7 @@ class ModelProviderGateway {
             '$base/models',
             options: Options(
               headers: {
+                ...proxyHeaders,
                 if (p.apiKey.trim().isNotEmpty)
                   'Authorization': 'Bearer ${p.apiKey.trim()}',
               },
@@ -273,22 +318,29 @@ class ModelProviderGateway {
     CancelToken? cancelToken,
     void Function(AnticStreamEvent event)? onStreamEvent,
   }) async {
+    final resolved = await _resolveProvider(provider);
+    final effectiveProvider = resolved.provider;
+    final proxyHeaders = resolved.extraHeaders;
     final connectorDef = UniversalConnectorDefinition.tryParse(
-      provider.templateConfigJson,
+      effectiveProvider.templateConfigJson,
     );
-    final templateKind = templateOverride ?? provider.effectiveTemplate;
+    final templateKind = templateOverride ?? effectiveProvider.effectiveTemplate;
     final template = ProviderTemplateRegistry.resolve(templateKind);
     final prepared = connectorDef != null
         ? UniversalConnectorEngine.buildRequest(
             request: request,
-            connection: provider,
+            connection: effectiveProvider,
             def: connectorDef,
           )
         : ProviderTemplateRegistry.buildConfiguredRequest(
             request,
-            provider,
+            effectiveProvider,
             templateOverride: templateKind,
           );
+    final effectiveHeaders = <String, String>{
+      ...prepared.headers,
+      ...proxyHeaders,
+    };
     final shouldStream = connectorDef != null
         ? (request.stream &&
               connectorDef.supportsStreaming &&
@@ -309,10 +361,10 @@ class ModelProviderGateway {
               : prepared.queryParameters,
           options: Options(
             method: prepared.method,
-            headers: prepared.headers,
+            headers: effectiveHeaders,
             responseType: ResponseType.stream,
             receiveTimeout: const Duration(minutes: 5),
-            sendTimeout: const Duration(minutes: 2),
+            sendTimeout: kIsWeb ? null : const Duration(minutes: 2),
           ),
         );
         statusCode = res.statusCode;
@@ -395,9 +447,9 @@ class ModelProviderGateway {
             : prepared.queryParameters,
         options: Options(
           method: prepared.method,
-          headers: prepared.headers,
+          headers: effectiveHeaders,
           receiveTimeout: const Duration(minutes: 5),
-          sendTimeout: const Duration(minutes: 2),
+          sendTimeout: kIsWeb ? null : const Duration(minutes: 2),
         ),
       );
       statusCode = res.statusCode;
@@ -535,11 +587,18 @@ class ModelProviderGateway {
       maxTokens: 64,
       stream: stream,
     );
+    final resolved = await _resolveProvider(connection);
+    final effectiveConn = resolved.provider;
+    final proxyHeaders = resolved.extraHeaders;
     final prepared = UniversalConnectorEngine.buildRequest(
       request: req,
-      connection: connection,
+      connection: effectiveConn,
       def: def,
     );
+    final effectiveHeaders = <String, String>{
+      ...prepared.headers,
+      ...proxyHeaders,
+    };
     final sanitizedUrl = RequestInspectionRecord.sanitizeUrl(
       prepared.url,
       prepared.queryParameters,
@@ -564,7 +623,7 @@ class ModelProviderGateway {
               : prepared.queryParameters,
           options: Options(
             method: prepared.method,
-            headers: prepared.headers,
+            headers: effectiveHeaders,
             responseType: ResponseType.stream,
             receiveTimeout: const Duration(minutes: 2),
           ),
@@ -617,7 +676,7 @@ class ModelProviderGateway {
             : prepared.queryParameters,
         options: Options(
           method: prepared.method,
-          headers: prepared.headers,
+          headers: effectiveHeaders,
           receiveTimeout: const Duration(minutes: 2),
         ),
       );

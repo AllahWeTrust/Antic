@@ -28,18 +28,37 @@ sudo rm -rf "${WEB_DIR:?}/"*
 sudo cp -r dist/web/* "$WEB_DIR/"
 
 if [ ! -f "$ENV_FILE" ]; then
-  TOKEN="$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+  ADMIN_NAME="${ANTIC_ADMIN_NAME:-Admin}"
+  ADMIN_EMAIL="${ANTIC_ADMIN_EMAIL:-}"
+  ADMIN_PASSWORD="${ANTIC_ADMIN_PASSWORD:-}"
+  if [ -z "$ADMIN_EMAIL" ]; then
+    read -r -p "Required Admin Email (ANTIC_ADMIN_EMAIL): " ADMIN_EMAIL
+  fi
+  if [ -z "$ADMIN_PASSWORD" ]; then
+    read -r -s -p "Required Admin Password (min 8 chars, ANTIC_ADMIN_PASSWORD): " ADMIN_PASSWORD
+    echo ""
+  fi
+  if [ -z "$ADMIN_EMAIL" ] || [ "${#ADMIN_PASSWORD}" -lt 8 ]; then
+    echo "Error: ANTIC_ADMIN_EMAIL and ANTIC_ADMIN_PASSWORD (min 8 chars) are mandatory before starting antic-server." >&2
+    exit 2
+  fi
+  TOKEN="${ANTIC_ACCESS_TOKEN:-$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')}"
   sudo tee "$ENV_FILE" >/dev/null <<EOF
 ANTIC_HOST=0.0.0.0
 ANTIC_PORT=8420
 ANTIC_DATA_DIR=$DATA_DIR
 ANTIC_WEB_DIR=$WEB_DIR
+ANTIC_ADMIN_NAME=$ADMIN_NAME
+ANTIC_ADMIN_EMAIL=$ADMIN_EMAIL
+ANTIC_ADMIN_PASSWORD=$ADMIN_PASSWORD
 ANTIC_ACCESS_TOKEN=$TOKEN
+ANTIC_ALLOW_UNAUTHENTICATED=false
 # OLLAMA_HOST=http://127.0.0.1:11434
 # COMFYUI_HOST=http://127.0.0.1:8188
+# ANTIC_DIFFUSERS_HOST=http://127.0.0.1:18420
 EOF
   sudo chmod 600 "$ENV_FILE"
-  echo "Generated $ENV_FILE with access token: $TOKEN"
+  echo "Generated $ENV_FILE (chmod 600) with pre-seeded admin ($ADMIN_EMAIL) and access token: $TOKEN"
 fi
 
 echo "[4/4] Installing & starting systemd service..."

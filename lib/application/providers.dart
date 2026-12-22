@@ -12,6 +12,7 @@ import '../domain/speech/speech_entities.dart';
 import '../domain/speech/speech_repository.dart';
 import '../domain/workspace/local_workspace_storage.dart';
 import '../domain/workspace/remote_workspace_gateway.dart';
+import '../domain/workspace/server_address.dart';
 import '../domain/workspace/ssh_workspace_provisioner.dart';
 import '../domain/workspace/workspace_repository.dart';
 import '../infrastructure/agent/mcp_client_service.dart';
@@ -29,6 +30,7 @@ import '../infrastructure/speech/audio_io_services.dart';
 import '../infrastructure/speech/speech_gateway.dart';
 import 'agent/agent_trigger_engine.dart';
 import 'app_prefs_provider.dart';
+import 'server/remote_proxy_resolver.dart';
 import 'workspace/workspace_service.dart';
 
 /// Ports bound by the composition root (`lib/app/bootstrap.dart`).
@@ -77,7 +79,34 @@ final modelAcquisitionServiceProvider = Provider<ModelAcquisitionService>(
 );
 
 final modelProviderGatewayProvider = Provider<ModelProviderGateway>(
-  (_) => ModelProviderGateway(createHttpClient()),
+  (ref) => ModelProviderGateway(
+    createHttpClient(),
+    proxyResolver: (provider) async {
+      final ws = await ref
+          .read(workspaceRepositoryProvider)
+          .findById(provider.workspaceId);
+      var origin = '';
+      if (ws != null && ws.location.trim().isNotEmpty) {
+        try {
+          origin = parseServerAddress(ws.location).origin;
+        } catch (_) {}
+      }
+      final token = await RemoteProxyResolver.resolveAuthToken(
+        prefsStore: ref.read(appPrefsStoreProvider),
+        workspace: ws,
+        serverOrigin: origin,
+      );
+      final resolved = RemoteProxyResolver.resolveProvider(
+        provider,
+        workspace: ws,
+        authToken: token,
+      );
+      return (
+        provider: resolved.provider,
+        extraHeaders: resolved.extraHeaders,
+      );
+    },
+  ),
 );
 
 final mcpClientServiceProvider = Provider<McpClientService>(

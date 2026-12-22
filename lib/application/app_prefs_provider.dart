@@ -298,8 +298,12 @@ class AppPrefsController extends Notifier<AppPrefsState> {
     final darkRaw = await _store.read('dark_palette_json');
     final lightRaw = await _store.read('light_palette_json');
     if (!ref.mounted) return;
+    final existingName = state.profileName?.trim();
+    final resolvedName = (existingName != null && existingName.isNotEmpty)
+        ? existingName
+        : name;
     state = AppPrefsState(
-      profileName: name,
+      profileName: resolvedName,
       themeMode: modeRaw == 'light' ? ThemeMode.light : ThemeMode.dark,
       darkPalette:
           AnticPaletteColors.tryFromJson(
@@ -319,7 +323,7 @@ class AppPrefsController extends Notifier<AppPrefsState> {
 
   Future<void> setProfileName(String name) async {
     final cleaned = name.trim().isEmpty ? 'Adam' : name.trim();
-    state = state.copyWith(profileName: () => cleaned);
+    state = state.copyWith(profileName: () => cleaned, loaded: true);
     await _store.write('profile_name', cleaned);
   }
 

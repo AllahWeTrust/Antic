@@ -62,6 +62,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Target android -Prof
 
 **Security rule:** Only public, non-secret variables (`ANTIC_ENV`, `ANTIC_API_BASE_URL`, `ANTIC_BASE_HREF`) are passed to frontend `--dart-define` flags. Server secrets (`ANTIC_ADMIN_PASSWORD`, `ANTIC_ACCESS_TOKEN`, provider API keys) must **never** be embedded in frontend artifacts.
 
+**Mandatory First-Deploy Server Credentials:** Headless/Docker/Dokploy/VPS deployments (`bin/antic_server.dart`, `docker-compose.yml`, `scripts/install-server.sh`) **require** `ANTIC_ADMIN_EMAIL` and `ANTIC_ADMIN_PASSWORD` (minimum 8 characters) to be configured in the server environment before first boot. Without them, `antic-server` exits with code `2` and refuses to bind port `8420` so no unauthenticated setup page can ever be exposed on the internet.
+
 ---
 
 ## 4. Provider Deployment Adapters

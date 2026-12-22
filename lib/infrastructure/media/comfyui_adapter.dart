@@ -34,8 +34,9 @@ class ComfyUiMediaAdapter {
   /// Verifies ComfyUI connectivity (`/system_stats`) and discovers installed
   /// checkpoints (`/object_info/CheckpointLoaderSimple`).
   Future<ComfyUiHealthResult> checkHealthAndCheckpoints(
-    String endpointUrl,
-  ) async {
+    String endpointUrl, {
+    Map<String, String> headers = const {},
+  }) async {
     final base = _cleanBase(endpointUrl);
     if (base.isEmpty) {
       return const ComfyUiHealthResult(
@@ -46,13 +47,19 @@ class ComfyUiMediaAdapter {
     try {
       await _dio.get<dynamic>(
         '$base/system_stats',
-        options: Options(receiveTimeout: const Duration(seconds: 6)),
+        options: Options(
+          receiveTimeout: const Duration(seconds: 6),
+          headers: headers.isEmpty ? null : headers,
+        ),
       );
       final checkpoints = <String>[];
       try {
         final info = await _dio.get<Map<String, dynamic>>(
           '$base/object_info/CheckpointLoaderSimple',
-          options: Options(receiveTimeout: const Duration(seconds: 8)),
+          options: Options(
+            receiveTimeout: const Duration(seconds: 8),
+            headers: headers.isEmpty ? null : headers,
+          ),
         );
         final loader = info.data?['CheckpointLoaderSimple'];
         if (loader is Map) {

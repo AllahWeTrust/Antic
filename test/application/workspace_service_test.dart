@@ -151,6 +151,8 @@ void main() {
       const CreateWorkspaceRequest(name: 'DropFiles', deployment: DeploymentType.local),
     );
 
+    // Add a user file to KeepFiles so it is not treated as empty boilerplate.
+    File(p.join(a.location, 'user_notes.txt')).writeAsStringSync('keep');
     await svc.delete(a.id, deleteLocalFiles: false);
     expect(await svc.findById(a.id), isNull);
     expect(Directory(a.location).existsSync(), isTrue);
@@ -192,6 +194,53 @@ void main() {
       File(p.join(newDir, WorkspaceManifest.fileName)).readAsStringSync(),
       contains('Movable Moved'),
     );
+    await db.close();
+  });
+
+  test('connecting multiple workspaces on the same server preserves all of them without overwriting', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final svc = service(db);
+    final endpoint = Uri.parse('https://antic.nex-wise.com');
+
+    final ws1 = await svc.connectSelectedWorkspace(
+      RemoteWorkspaceInfo(
+        id: 'ws-alpha',
+        name: 'test on server',
+        endpoint: endpoint,
+      ),
+    );
+    final ws2 = await svc.connectSelectedWorkspace(
+      RemoteWorkspaceInfo(
+        id: 'ws-beta',
+        name: 'Testing',
+        endpoint: endpoint,
+      ),
+    );
+
+    expect(ws1.id, 'ws-alpha');
+    expect(ws2.id, 'ws-beta');
+    final page = await svc.fetchPage(limit: 20);
+    expect(page.items.length, 2);
+    expect(page.items.map((w) => w.id).toSet(), {'ws-alpha', 'ws-beta'});
+    expect(page.items.map((w) => w.name).toSet(), {'test on server', 'Testing'});
+
+    // Updating both workspaces to a new server URL must also succeed without conflict
+    final next1 = await svc.update(
+      UpdateWorkspaceRequest(
+        id: ws1.id,
+        name: ws1.name,
+        serverAddress: 'https://new.nex-wise.com',
+      ),
+    );
+    final next2 = await svc.update(
+      UpdateWorkspaceRequest(
+        id: ws2.id,
+        name: ws2.name,
+        serverAddress: 'https://new.nex-wise.com',
+      ),
+    );
+    expect(next1.location, 'new.nex-wise.com');
+    expect(next2.location, 'new.nex-wise.com');
     await db.close();
   });
 }

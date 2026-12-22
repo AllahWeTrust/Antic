@@ -811,6 +811,22 @@ class AnticChatConversationView extends StatelessWidget {
                 ),
               ),
             ),
+            const SizedBox(width: 6),
+            Tooltip(
+              message: 'Copy error',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => Clipboard.setData(ClipboardData(text: m.content)),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.copy_rounded,
+                    size: 13.5,
+                    color: AnticColors.danger.withValues(alpha: 0.85),
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -909,6 +925,88 @@ class AnticChatConversationView extends StatelessWidget {
                 onAction: onAction,
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared DRY "Copy Chat" button used by both Agent Chat and Model Playground.
+class AnticCopyChatButton extends StatefulWidget {
+  const AnticCopyChatButton({
+    super.key,
+    required this.buildTranscript,
+    this.enabled = true,
+  });
+
+  final String Function() buildTranscript;
+  final bool enabled;
+
+  @override
+  State<AnticCopyChatButton> createState() => _AnticCopyChatButtonState();
+}
+
+class _AnticCopyChatButtonState extends State<AnticCopyChatButton> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    final text = widget.buildTranscript().trim();
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return Tooltip(
+      message: _copied ? 'Copied chat!' : 'Copy full chat',
+      child: InkWell(
+        key: const ValueKey('antic-copy-chat-btn'),
+        onTap: widget.enabled ? _copy : null,
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: _copied ? AnticColors.emerald : AnticColors.hairline,
+            ),
+            color: _copied
+                ? AnticColors.emerald.withValues(alpha: 0.14)
+                : AnticColors.surfaceRaised,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _copied ? Icons.check_rounded : Icons.copy_all_rounded,
+                size: 13,
+                color: _copied
+                    ? AnticColors.emerald
+                    : (widget.enabled
+                          ? AnticColors.textSecondary
+                          : AnticColors.textMuted),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                _copied ? 'Copied' : 'Copy Chat',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: _copied
+                      ? AnticColors.emerald
+                      : (widget.enabled
+                            ? AnticColors.textSecondary
+                            : AnticColors.textMuted),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -24,15 +24,19 @@ import '../../domain/playground/playground_tools.dart';
 import '../../domain/runtime/managed_runtime.dart';
 import '../../domain/runtime/model_compatibility_registry.dart';
 import '../../domain/workspace/deployment.dart';
+import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
 import '../../infrastructure/media/comfyui_adapter.dart';
 import '../../infrastructure/model/attachment_processor.dart';
 import '../../infrastructure/model/model_acquisition_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
 import '../../infrastructure/playground/playground_tool_executor.dart';
+import '../app_prefs_provider.dart';
 import '../chat/chat_title_generator.dart';
 import '../chat/runtime_prompt_builder.dart';
 import '../providers.dart';
+import '../server/remote_proxy_resolver.dart';
+import '../server/workspace_sync_bus.dart';
 
 /// Image-generation parameters supplied from Model Playground chat controls
 /// when an image-generation model is active.
@@ -265,8 +269,55 @@ class ModelHubController extends Notifier<ModelHubState> {
   CancelToken? _mediaCancel;
   final Map<String, CancelToken> _activeInferenceTests = {};
   static const String _downloadsPrefKey = 'model_downloads_v1';
+  static const String _activePlaygroundConvsPrefKey = 'playground_active_convs';
   bool _downloadsRestored = false;
   DateTime _lastDownloadsPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+  StreamSubscription<String>? _remoteSyncSub;
+
+  Future<ResolvedProxyEndpoint> _resolveProxyEndpoint(
+    String rawEndpoint, {
+    ProviderKind? kind,
+  }) async {
+    Workspace? ws;
+    try {
+      ws = await ref.read(workspaceRepositoryProvider).findById(workspaceId);
+    } catch (_) {}
+    var origin = '';
+    if (ws != null && ws.location.trim().isNotEmpty) {
+      try {
+        origin = parseServerAddress(ws.location).origin;
+      } catch (_) {}
+    }
+    var token = '';
+    try {
+      token = await RemoteProxyResolver.resolveAuthToken(
+        prefsStore: ref.read(appPrefsStoreProvider),
+        workspace: ws,
+        serverOrigin: origin,
+      );
+    } catch (_) {}
+    return RemoteProxyResolver.resolveUrl(
+      rawEndpoint,
+      kind: kind,
+      workspace: ws,
+      authToken: token,
+    );
+  }
+
+  void _persistActivePlaygroundConvs(Set<String> localSendingIds) {
+    try {
+      final agentRepo = ref.read(agentRepositoryProvider);
+      unawaited(
+        agentRepo
+            .writeStudioPref(
+              workspaceId,
+              _activePlaygroundConvsPrefKey,
+              jsonEncode(localSendingIds.toList(growable: false)),
+            )
+            .catchError((_) {}),
+      );
+    } catch (_) {}
+  }
 
   void _persistDownloads({bool force = false}) {
     if (!ref.mounted) return;
@@ -318,6 +369,13 @@ class ModelHubController extends Notifier<ModelHubState> {
 
   @override
   ModelHubState build() {
+    _remoteSyncSub = WorkspaceSyncBus.instance.remoteAppliedStream.listen((wsId) {
+      if (!ref.mounted || wsId != workspaceId) return;
+      unawaited(_load());
+    });
+    ref.onDispose(() {
+      unawaited(_remoteSyncSub?.cancel());
+    });
     Future.microtask(_load);
     return ModelHubState(workspaceId: workspaceId);
   }
@@ -349,9 +407,14 @@ class ModelHubController extends Notifier<ModelHubState> {
           m.providerConnectionId == null) {
         final ep = _extractOllamaEndpoint(m.localPath);
         final conn = await _ensureOllamaConnection(ep, existing: providers);
-        final info = await _acq.fetchOllamaInstalledModelInfo(
+        final resolvedEp = await _resolveProxyEndpoint(
           ep,
+          kind: ProviderKind.ollama,
+        );
+        final info = await _acq.fetchOllamaInstalledModelInfo(
+          resolvedEp.endpointUrl,
           m.modelIdentifier,
+          headers: resolvedEp.headers,
         );
         final realSize =
             info.sizeBytes ??
@@ -450,6 +513,22 @@ class ModelHubController extends Notifier<ModelHubState> {
     final msgs = activeId == null
         ? const <ModelPlaygroundMessage>[]
         : await _repo.listPlaygroundMessages(activeId);
+    Set<String> remoteSending = const {};
+    try {
+      final rawActive = await ref
+          .read(agentRepositoryProvider)
+          .readStudioPref(workspaceId, _activePlaygroundConvsPrefKey);
+      if (rawActive != null && rawActive.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawActive);
+        if (decoded is List) {
+          remoteSending = decoded.map((e) => e.toString()).toSet();
+        }
+      }
+    } catch (_) {}
+    final mergedSending = <String>{
+      ..._playgroundCancels.keys,
+      ...remoteSending,
+    };
     if (!ref.mounted) return;
     state = state.copyWith(
       providers: providers,
@@ -458,6 +537,7 @@ class ModelHubController extends Notifier<ModelHubState> {
       playgroundConversations: convs,
       activePlaygroundConvId: () => activeId,
       activePlaygroundMessages: msgs,
+      sendingPlaygroundConvIds: mergedSending,
       generatedMedia: media,
       toolPolicy: policy,
       isLoading: false,
@@ -954,7 +1034,14 @@ class ModelHubController extends Notifier<ModelHubState> {
     // ── Stage 1 & 2 (Ollama): verify connectivity & model tag independently ──
     var engineVerifiedReachable = false;
     if (conn.kind == ProviderKind.ollama) {
-      final health = await _acq.checkOllamaHealthAndModels(conn.endpointUrl);
+      final resolvedOllama = await _resolveProxyEndpoint(
+        conn.endpointUrl,
+        kind: ProviderKind.ollama,
+      );
+      final health = await _acq.checkOllamaHealthAndModels(
+        resolvedOllama.endpointUrl,
+        headers: resolvedOllama.headers,
+      );
       if (!health.reachable) {
         final err = health.error ?? 'Ollama service unreachable.';
         await _repo.saveProvider(
@@ -1669,11 +1756,16 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
     state = state.copyWith(downloads: [task, ...state.downloads]);
 
+    final resolvedPull = await _resolveProxyEndpoint(
+      endpointUrl,
+      kind: ProviderKind.ollama,
+    );
     await _acq.pullOllamaModel(
       workspace: workspace,
-      endpointUrl: endpointUrl,
+      endpointUrl: resolvedPull.endpointUrl,
       modelIdentifier: modelIdentifier,
       taskId: taskId,
+      headers: resolvedPull.headers,
       onUpdate: (fn) => _updateTask(taskId, fn),
     );
     final done = state.downloads.where((t) => t.id == taskId).firstOrNull;
@@ -1682,8 +1774,9 @@ class ModelHubController extends Notifier<ModelHubState> {
       final storageRef = 'ollama://$cleanBase/$modelIdentifier';
       final ollamaConn = await _ensureOllamaConnection(cleanBase);
       final liveInfo = await _acq.fetchOllamaInstalledModelInfo(
-        cleanBase,
+        resolvedPull.endpointUrl,
         modelIdentifier,
+        headers: resolvedPull.headers,
       );
       final resolvedSize =
           liveInfo.sizeBytes ??
@@ -2993,6 +3086,7 @@ class ModelHubController extends Notifier<ModelHubState> {
       },
       playgroundError: () => null,
     );
+    _persistActivePlaygroundConvs(_playgroundCancels.keys.toSet());
 
     final caps = ModelCapabilitiesResolver.resolve(model, connection: provider);
     final reasoningCfg =
@@ -3224,7 +3318,31 @@ class ModelHubController extends Notifier<ModelHubState> {
       if (!ref.mounted) return;
       final isCancelled = cancelToken.isCancelled;
       if (isCancelled) {
-        _clearConvStreamState(convId, playgroundError: () => null);
+        final partialText = (state.streamingTextByConv[convId] ?? '').trim();
+        final partialReason =
+            (state.streamingReasoningByConv[convId] ?? '').trim();
+        if (partialText.isNotEmpty || partialReason.isNotEmpty) {
+          await _repo.addPlaygroundMessage(
+            ModelPlaygroundMessage(
+              id: _uuid.v4(),
+              conversationId: convId,
+              role: 'assistant',
+              content: partialText,
+              reasoningText: partialReason,
+              modelRef: model.modelIdentifier,
+              createdAt: DateTime.now(),
+            ),
+          );
+          final after = await _repo.listPlaygroundMessages(convId);
+          _clearConvStreamState(
+            convId,
+            activeMessages:
+                state.activePlaygroundConvId == convId ? after : null,
+            playgroundError: () => null,
+          );
+        } else {
+          _clearConvStreamState(convId, playgroundError: () => null);
+        }
       } else {
         await recordErrorReply(e.toString().replaceFirst('Exception: ', ''));
       }
@@ -3232,6 +3350,7 @@ class ModelHubController extends Notifier<ModelHubState> {
       if (_playgroundCancels[convId] == cancelToken) {
         _playgroundCancels.remove(convId);
       }
+      _persistActivePlaygroundConvs(_playgroundCancels.keys.toSet());
       final activeCid = convId;
       final wasSteered = _steeringConvIds.remove(activeCid);
       final shouldAutoDrain = !cancelToken.isCancelled || wasSteered;
@@ -3455,9 +3574,16 @@ class ModelHubController extends Notifier<ModelHubState> {
 
   // ── Unified Media Generation (ComfyUI Image & Video) ──────────────────────
 
-  Future<ComfyUiHealthResult> checkComfyUiHealth(String endpointUrl) => ref
-      .read(comfyUiMediaAdapterProvider)
-      .checkHealthAndCheckpoints(endpointUrl);
+  Future<ComfyUiHealthResult> checkComfyUiHealth(String endpointUrl) async {
+    final resolved = await _resolveProxyEndpoint(
+      endpointUrl,
+      kind: ProviderKind.comfyUi,
+    );
+    return ref.read(comfyUiMediaAdapterProvider).checkHealthAndCheckpoints(
+      resolved.endpointUrl,
+      headers: resolved.headers,
+    );
+  }
 
   Future<GeneratedMediaItem?> generateMedia({
     required Workspace workspace,
@@ -3478,7 +3604,7 @@ class ModelHubController extends Notifier<ModelHubState> {
           workspace.location.trim().isNotEmpty &&
               workspace.deployment == DeploymentType.local
           ? workspace.location.trim()
-          : Directory.systemTemp.path;
+          : (!kIsWeb ? Directory.systemTemp.path : '');
       final List<GeneratedMediaItem> items;
       if (request.backend == MediaGenerationBackendKind.anticManagedDiffusers) {
         items = await ref

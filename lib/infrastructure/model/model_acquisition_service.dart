@@ -1026,14 +1026,18 @@ class ModelAcquisitionService {
   Future<({int? sizeBytes, String architecture, String parameterCount, String quantization})>
   fetchOllamaInstalledModelInfo(
     String endpointUrl,
-    String modelIdentifier,
-  ) async {
+    String modelIdentifier, {
+    Map<String, String> headers = const {},
+  }) async {
     final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
     final target = modelIdentifier.trim();
     try {
       final res = await _dio.get<Map<String, dynamic>>(
         '$base/api/tags',
-        options: Options(receiveTimeout: const Duration(seconds: 6)),
+        options: Options(
+          receiveTimeout: const Duration(seconds: 6),
+          headers: headers.isEmpty ? null : headers,
+        ),
       );
       final models = res.data?['models'] as List<dynamic>? ?? const [];
       for (final raw in models.whereType<Map<String, dynamic>>()) {
@@ -1064,7 +1068,10 @@ class ModelAcquisitionService {
   /// `/api/version`) and returns the list of installed model tags without
   /// triggering model loading or generation.
   Future<({bool reachable, String version, List<String> installedTags, String? error})>
-  checkOllamaHealthAndModels(String endpointUrl) async {
+  checkOllamaHealthAndModels(
+    String endpointUrl, {
+    Map<String, String> headers = const {},
+  }) async {
     final base = endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
     try {
       final tagsRes = await _dio.get<Map<String, dynamic>>(
@@ -1072,6 +1079,7 @@ class ModelAcquisitionService {
         options: Options(
           connectTimeout: const Duration(seconds: 6),
           receiveTimeout: const Duration(seconds: 10),
+          headers: headers.isEmpty ? null : headers,
         ),
       );
       final rawModels = tagsRes.data?['models'] as List<dynamic>? ?? const [];
@@ -1086,6 +1094,7 @@ class ModelAcquisitionService {
           options: Options(
             connectTimeout: const Duration(seconds: 3),
             receiveTimeout: const Duration(seconds: 4),
+            headers: headers.isEmpty ? null : headers,
           ),
         );
         version = vRes.data?['version']?.toString() ?? '';
@@ -1131,6 +1140,7 @@ class ModelAcquisitionService {
     required String taskId,
     required void Function(ModelDownloadTask Function(ModelDownloadTask) update)
         onUpdate,
+    Map<String, String> headers = const {},
   }) async {
     final cancel = CancelToken();
     _cancelTokens[taskId] = cancel;
@@ -1151,6 +1161,7 @@ class ModelAcquisitionService {
         options: Options(
           responseType: ResponseType.stream,
           receiveTimeout: const Duration(hours: 6),
+          headers: headers.isEmpty ? null : headers,
         ),
       );
 

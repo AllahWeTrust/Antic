@@ -337,15 +337,8 @@ class WorkspaceService {
       final parsed = parseServerAddress(request.serverAddress!);
       final formatted = displayServerAddress(parsed);
       if (formatted != existing.location || deployment != existing.deployment) {
-        final conflict = await _repository.findByLocation(
-          deployment,
-          formatted,
-        );
-        if (conflict != null && conflict.id != existing.id) {
-          throw const WorkspaceValidationException(
-            'Another workspace is already registered at this address.',
-          );
-        }
+        // Multiple remote workspaces can live on the same ANTIC server (each
+        // has its own unique workspace ID); do not reject shared server URLs.
         location = formatted;
         status = ConnectionStatus.notVerified;
       }
@@ -400,8 +393,10 @@ class WorkspaceService {
     DateTime now,
   ) async {
     final location = displayServerAddress(info.endpoint);
-    final existing = await _repository.findById(info.id) ??
-        await _repository.findByLocation(deployment, location);
+    // Match strictly by workspace ID — one ANTIC server hosts multiple
+    // distinct workspaces sharing the same server URL. Matching by location
+    // would overwrite an already-connected workspace on the same host.
+    final existing = await _repository.findById(info.id);
     final ws = Workspace(
       id: existing?.id ?? info.id,
       name: info.name,

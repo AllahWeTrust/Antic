@@ -91,10 +91,15 @@ See [docs/BUILD_AND_RELEASE.md](docs/BUILD_AND_RELEASE.md) for the unified cross
 ANTIC ships with a standalone, zero-dependency headless server ([bin/antic_server.dart](bin/antic_server.dart)) that serves the compiled **Flutter Web Panel** on `/` and exposes authenticated REST/proxy APIs (`/api/v1/*`) on port `8420`.
 
 ### Option 1: Docker Compose (Recommended)
+
+> **Security Requirement (First Deploy):** Headless server deployments (`docker compose`, Dokploy, bare-metal) **require** `ANTIC_ADMIN_EMAIL` and `ANTIC_ADMIN_PASSWORD` (min 8 chars) before first boot. `antic-server` refuses to bind port `8420` without them so first-run setup is never exposed to unauthenticated takeover.
+
 ```bash
 git clone https://github.com/AllahWeTrust/Antic.git
 cd Antic
-ANTIC_ACCESS_TOKEN=change-me-strong-token docker compose up -d --build
+cp .env.example .env
+# Edit .env and set REQUIRED ANTIC_ADMIN_EMAIL, ANTIC_ADMIN_PASSWORD (min 8 chars), and ANTIC_ACCESS_TOKEN
+docker compose up -d --build
 ```
 - Data (workspaces, models, media) persists in the `antic-data` volume (`/data`).
 - To run **Ollama** alongside ANTIC on the same server (with optional NVIDIA GPU), uncomment the `ollama` service in [docker-compose.yml](docker-compose.yml) and set `OLLAMA_HOST=http://ollama:11434`.
@@ -102,13 +107,18 @@ ANTIC_ACCESS_TOKEN=change-me-strong-token docker compose up -d --build
 ### Option 2: Dokploy (One-Click VPS Deployment)
 1. In **Dokploy**, click **Create Service → Compose** (or **Application → Dockerfile**) and connect your ANTIC Git repository.
 2. Add a persistent volume mount to `/data`.
-3. In the **Environment** tab, set:
+3. In the **Environment** tab, set the **required** admin credentials and token **before deploying**:
    ```env
+   # REQUIRED on first deploy (server refuses to start without these):
+   ANTIC_ADMIN_NAME=Admin
+   ANTIC_ADMIN_EMAIL=you@example.com
+   ANTIC_ADMIN_PASSWORD=your-strong-password-min-8-chars
    ANTIC_ACCESS_TOKEN=your-strong-secret-token
    ANTIC_PORT=8420
-   # Optional:
+   # Optional local inference proxies:
    OLLAMA_HOST=http://ollama:11434
    COMFYUI_HOST=http://comfyui:8188
+   ANTIC_DIFFUSERS_HOST=http://127.0.0.1:18420
    ```
 4. In the **Domains** tab, bind `antic.yourdomain.com` → container port `8420` with **HTTPS** enabled.
 5. Click **Deploy**. Dokploy automatically monitors `/api/v1/health`.
@@ -118,9 +128,9 @@ ANTIC_ACCESS_TOKEN=change-me-strong-token docker compose up -d --build
 git clone https://github.com/AllahWeTrust/Antic.git
 cd Antic
 chmod +x scripts/install-server.sh
-./scripts/install-server.sh
+ANTIC_ADMIN_EMAIL=you@example.com ANTIC_ADMIN_PASSWORD=your-strong-password ./scripts/install-server.sh
 ```
-This compiles the native `antic-server` AOT binary + Flutter Web bundle, generates `/etc/antic-server.env`, and installs/starts `antic-server.service`.
+This compiles the native `antic-server` AOT binary + Flutter Web bundle, prompts for required admin credentials if not supplied via env, writes `chmod 600 /etc/antic-server.env`, and installs/starts `antic-server.service`.
 
 Put **Caddy** (automatic HTTPS) in front of port `8420`:
 ```caddy
@@ -141,13 +151,14 @@ antic.yourdomain.com {
 | `ANTIC_DATA_DIR` | `/data` | Persistent storage for SQLite DB, models, and media |
 | `DATABASE_URL` | *(SQLite default)* | Empty/`sqlite://...` → SQLite WAL; `postgres://...` → PostgreSQL; `mysql://...` / `mariadb://...` → MySQL/MariaDB |
 | `ANTIC_WEB_DIR` | `/app/web` | Compiled Flutter Web static assets (`build/web`) |
-| `ANTIC_ADMIN_NAME` | *(optional)* | Pre-seed admin display name on first boot |
-| `ANTIC_ADMIN_EMAIL` | *(optional)* | Pre-seed admin email (with `ANTIC_ADMIN_PASSWORD`, skips first-run setup) |
-| `ANTIC_ADMIN_PASSWORD` | *(optional)* | Pre-seed admin password (min 8 chars, stored salted+hashed in `/data/auth.json`) |
-| `ANTIC_ACCESS_TOKEN` | *(optional)* | Static Bearer token for ANTIC Desktop / automation |
-| `ANTIC_ALLOW_UNAUTHENTICATED` | `false` | Set `true` only on a private LAN/VPN |
+| `ANTIC_ADMIN_NAME` | `Admin` | Pre-seeded admin display name on first boot |
+| `ANTIC_ADMIN_EMAIL` | **REQUIRED** | **Mandatory on first deploy.** Pre-seeded admin email (server refuses to bind port `8420` without it) |
+| `ANTIC_ADMIN_PASSWORD` | **REQUIRED** | **Mandatory on first deploy.** Pre-seeded admin password (min 8 chars, salted+hashed in SQL DB; never exposed to open setup) |
+| `ANTIC_ACCESS_TOKEN` | *(recommended)* | Static Bearer / `X-Antic-Token` secret for ANTIC Desktop / remote sync & automation |
+| `ANTIC_ALLOW_UNAUTHENTICATED` | `false` | Set `true` only on an isolated private LAN/VPN (never on public internet) |
 | `OLLAMA_HOST` | *(empty)* | Upstream Ollama URL proxied at `/api/v1/proxy/ollama` |
 | `COMFYUI_HOST` | *(empty)* | Upstream ComfyUI URL proxied at `/api/v1/proxy/comfyui` |
+| `ANTIC_DIFFUSERS_HOST` | *(empty)* | Upstream ANTIC Managed Diffusers Runtime URL proxied at `/api/v1/proxy/diffusers` |
 
 ---
 

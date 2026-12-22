@@ -255,10 +255,11 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
               : '';
           if (isAuth) {
             if (serverName.isNotEmpty) {
-              unawaited(
-                ref.read(appPrefsProvider.notifier).setProfileName(serverName),
-              );
+              await ref
+                  .read(appPrefsProvider.notifier)
+                  .setProfileName(serverName);
             }
+            if (!mounted) return;
             ref
                 .read(webAuthSessionProvider.notifier)
                 .setAuthenticated(serverBacked: true, email: serverEmail);

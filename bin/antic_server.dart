@@ -50,6 +50,7 @@ Future<void> main(List<String> args) async {
   final seedPassword = (env['ANTIC_ADMIN_PASSWORD'] ?? '').trim();
   final ollamaHost = (env['OLLAMA_HOST'] ?? '').trim();
   final comfyUiHost = (env['COMFYUI_HOST'] ?? '').trim();
+  final diffusersHost = (env['ANTIC_DIFFUSERS_HOST'] ?? '').trim();
   final corsOrigins = (env['ANTIC_CORS_ORIGINS'] ?? '')
       .split(',')
       .map((s) => s.trim())
@@ -81,6 +82,7 @@ Future<void> main(List<String> args) async {
     seedAdminPassword: seedPassword,
     ollamaHost: ollamaHost,
     comfyUiHost: comfyUiHost,
+    diffusersHost: diffusersHost,
     corsOrigins: corsOrigins,
     publicUrl: publicUrl,
     googleClientId: googleClientId,

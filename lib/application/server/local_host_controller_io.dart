@@ -12,7 +12,6 @@ import '../../domain/workspace/deployment.dart';
 import '../../server/antic_http_server.dart';
 import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
-import '../model/model_hub_controller.dart';
 import '../providers.dart';
 import '../speech/workspace_speech_controller.dart';
 import '../workspace/workspace_list_controller.dart';
@@ -150,7 +149,12 @@ class _IoLocalHostController extends LocalHostControllerBase {
         ollamaHost: (env['OLLAMA_HOST'] ?? '').trim().isNotEmpty
             ? env['OLLAMA_HOST']!.trim()
             : 'http://127.0.0.1:11434',
-        comfyUiHost: (env['COMFYUI_HOST'] ?? '').trim(),
+        comfyUiHost: (env['COMFYUI_HOST'] ?? '').trim().isNotEmpty
+            ? env['COMFYUI_HOST']!.trim()
+            : 'http://127.0.0.1:8188',
+        diffusersHost: (env['ANTIC_DIFFUSERS_HOST'] ?? '').trim().isNotEmpty
+            ? env['ANTIC_DIFFUSERS_HOST']!.trim()
+            : 'http://127.0.0.1:18420',
         corsOrigins: (env['ANTIC_CORS_ORIGINS'] ?? '')
             .split(',')
             .map((s) => s.trim())
@@ -304,7 +308,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
               );
             }
           }
-          ref.invalidate(studioControllerProvider(wsId));
+          WorkspaceSyncBus.instance.notifyRemoteApplied(wsId);
         },
         onExportWorkspaceSync: (wsId) async {
           final sync = WorkspaceSyncService(
@@ -323,8 +327,6 @@ class _IoLocalHostController extends LocalHostControllerBase {
             speechRepo: ref.read(speechRepositoryProvider),
           );
           await sync.importSnapshot(wsId, snapshot);
-          ref.invalidate(studioControllerProvider(wsId));
-          ref.invalidate(modelHubControllerProvider(wsId));
           ref.invalidate(workspaceSpeechControllerProvider(wsId));
           final importedAgents =
               await ref.read(agentRepositoryProvider).listByWorkspace(wsId);
@@ -788,7 +790,17 @@ class _IoLocalHostController extends LocalHostControllerBase {
         .replaceFirst(RegExp(r'/.*$'), '');
     if (cleanHost.isEmpty || !cleanHost.contains('.')) {
       state = state.copyWith(
-        lastError: () => 'Enter a valid domain/subdomain (e.g. antic.yourdomain.com).',
+        lastError: () =>
+            'Enter a valid subdomain (e.g. antic.yourdomain.com).',
+      );
+      return;
+    }
+    // Safety guard: never allow binding the bare apex domain (e.g. example.com)
+    // so the user's main website DNS record can never be touched.
+    if (cleanHost.split('.').where((s) => s.isNotEmpty).length < 3) {
+      state = state.copyWith(
+        lastError: () =>
+            'Use a dedicated subdomain (e.g. antic.$cleanHost), not your root domain ($cleanHost), so your main site is never affected.',
       );
       return;
     }
@@ -837,7 +849,8 @@ class _IoLocalHostController extends LocalHostControllerBase {
         throw Exception('Could not locate tunnel ID for $_cfNamedTunnelName.');
       }
 
-      // 3. Route DNS CNAME for cleanHost -> tunnel
+      // 3. Route DNS CNAME for cleanHost -> tunnel (never --overwrite-dns so
+      //    existing live site DNS records are never clobbered).
       final dnsRes = await Process.run(
         bin,
         [
@@ -845,7 +858,6 @@ class _IoLocalHostController extends LocalHostControllerBase {
           '--no-autoupdate',
           'route',
           'dns',
-          '--overwrite-dns',
           _cfNamedTunnelName,
           cleanHost,
         ],
