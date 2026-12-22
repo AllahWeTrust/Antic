@@ -1492,9 +1492,15 @@ class AnticServer {
 
     socket.listen(
       (raw) async {
-        if (authed) return;
         try {
           final decoded = jsonDecode(raw.toString());
+          if (decoded is Map && decoded['type'] == 'ping') {
+            try {
+              socket.add(jsonEncode({'type': 'pong'}));
+            } catch (_) {}
+            return;
+          }
+          if (authed) return;
           if (decoded is Map && decoded['type'] == 'auth') {
             final tok = decoded['token']?.toString().trim() ?? '';
             if (tok.isNotEmpty) {
@@ -1512,9 +1518,11 @@ class AnticServer {
             }
           }
         } catch (_) {}
-        try {
-          await socket.close(WebSocketStatus.policyViolation, 'Unauthorized');
-        } catch (_) {}
+        if (!authed) {
+          try {
+            await socket.close(WebSocketStatus.policyViolation, 'Unauthorized');
+          } catch (_) {}
+        }
       },
       onDone: () {
         _workspaceSockets[workspaceId]?.remove(socket);

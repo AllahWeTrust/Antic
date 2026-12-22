@@ -621,11 +621,15 @@ class WorkspaceSyncService {
           );
         }
 
+        final existingBundle = await agentRepo.loadResources(agentId);
+
         final mems = res['memories'];
         if (mems is List) {
+          final incomingIds = <String>{};
           for (final m in mems.whereType<Map>()) {
             final id = m['id']?.toString() ?? '';
             if (id.isEmpty) continue;
+            incomingIds.add(id);
             await agentRepo.saveMemory(
               AgentMemoryItem(
                 id: id,
@@ -644,13 +648,20 @@ class WorkspaceSyncService {
               ),
             );
           }
+          for (final ex in existingBundle.memories) {
+            if (!incomingIds.contains(ex.id)) {
+              await agentRepo.deleteMemory(ex.id);
+            }
+          }
         }
 
         final convs = res['conversations'];
         if (convs is List) {
+          final incomingConvIds = <String>{};
           for (final c in convs.whereType<Map>()) {
             final cid = c['id']?.toString() ?? '';
             if (cid.isEmpty) continue;
+            incomingConvIds.add(cid);
             await agentRepo.saveConversation(
               AgentConversation(
                 id: cid,
@@ -686,10 +697,14 @@ class WorkspaceSyncService {
               }
             }
           }
+          for (final ex in existingBundle.conversations) {
+            if (!incomingConvIds.contains(ex.id)) {
+              await agentRepo.deleteConversation(ex.id);
+            }
+          }
         }
 
         final skills = res['skills'];
-        final existingBundle = await agentRepo.loadResources(agentId);
 
         if (skills is List) {
           final incomingIds = <String>{};

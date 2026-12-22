@@ -358,7 +358,9 @@ void main() {
     });
     addTearDown(wsSub.cancel);
     wsClient.add(jsonEncode({'type': 'auth', 'token': token}));
+    wsClient.add(jsonEncode({'type': 'ping'}));
     await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(wsEvents.any((e) => e['type'] == 'pong'), isTrue);
 
     final busEvents = <String>[];
     final busSub = WorkspaceSyncBus.instance.stream.listen(busEvents.add);
@@ -383,6 +385,7 @@ void main() {
       ]),
     );
     await remoteAgents.deleteTool('tl-1');
+    await remoteAgents.deleteMemory('mem-1');
     await remoteModels.deleteModel('mod-temp');
     await remoteModels.addPlaygroundMessage(
       ModelPlaygroundMessage(
@@ -423,6 +426,7 @@ void main() {
       contains('Remote Trigger'),
     );
     expect((await hostAgents.loadResources('ag-root')).tools, isEmpty);
+    expect((await hostAgents.loadResources('ag-root')).memories, isEmpty);
     expect((await hostModels.listModels(wsId)).map((m) => m.id), ['mod-qwen']);
     expect((await hostModels.listPlaygroundMessages('pg-1')).length, 2);
     expect((await hostSpeech.getSettings(wsId)).ttsSpeed, 1.35);

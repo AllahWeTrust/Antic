@@ -393,6 +393,7 @@ class StudioController extends Notifier<StudioState> {
   final List<Timer> _pulseTimers = [];
   Timer? _remotePushDebounce;
   Timer? _wsReconnectTimer;
+  Timer? _wsPingTimer;
   WebSocketChannel? _syncSocket;
   StreamSubscription<dynamic>? _syncSocketSub;
   StreamSubscription<String>? _syncBusSub;
@@ -414,6 +415,7 @@ class StudioController extends Notifier<StudioState> {
       }
       _remotePushDebounce?.cancel();
       _wsReconnectTimer?.cancel();
+      _wsPingTimer?.cancel();
       unawaited(_syncBusSub?.cancel());
       unawaited(_syncSocketSub?.cancel());
       unawaited(_syncSocket?.sink.close());
@@ -502,7 +504,11 @@ class StudioController extends Notifier<StudioState> {
   }
 
   Future<void> _connectRemoteWebSocket(Workspace ws) async {
-    if (!ref.mounted || ws.deployment != DeploymentType.custom) return;
+    if (!ref.mounted ||
+        (ws.deployment != DeploymentType.custom &&
+            ws.deployment != DeploymentType.cloud)) {
+      return;
+    }
     final loc = ws.location.trim();
     if (loc.isEmpty) return;
     Uri httpOrigin;
@@ -518,6 +524,7 @@ class StudioController extends Notifier<StudioState> {
       port: httpOrigin.hasPort ? httpOrigin.port : null,
       path: '/api/v1/workspaces/${Uri.encodeComponent(workspaceId)}/ws',
     );
+    _wsPingTimer?.cancel();
     await _syncSocketSub?.cancel();
     try {
       await _syncSocket?.sink.close();
@@ -527,9 +534,27 @@ class StudioController extends Notifier<StudioState> {
       final token = await _syncService.resolveToken(ws, httpOrigin.origin);
       final channel = WebSocketChannel.connect(wsUri);
       _syncSocket = channel;
+      await channel.ready;
+      if (!ref.mounted || _syncSocket != channel) {
+        try {
+          await channel.sink.close();
+        } catch (_) {}
+        return;
+      }
       if (token.isNotEmpty) {
         channel.sink.add(jsonEncode({'type': 'auth', 'token': token}));
       }
+      // Keep Cloudflare Tunnel wss:// connections alive (Cloudflare drops idle
+      // sockets after ~100s without traffic).
+      _wsPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        if (!ref.mounted || _syncSocket != channel) {
+          _wsPingTimer?.cancel();
+          return;
+        }
+        try {
+          channel.sink.add(jsonEncode({'type': 'ping'}));
+        } catch (_) {}
+      });
       _syncSocketSub = channel.stream.listen(
         (raw) async {
           if (!ref.mounted) return;
