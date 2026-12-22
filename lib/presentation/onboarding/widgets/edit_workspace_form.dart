@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
 import '../../../application/workspace/workspace_service.dart';
 import '../../../core/theme/antic_colors.dart';
@@ -8,6 +9,7 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/deployment.dart';
+import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
 import 'onboarding_form.dart';
 
@@ -89,6 +91,27 @@ class _EditWorkspaceFormState extends ConsumerState<EditWorkspaceForm> {
           serverAddress: _isLocal ? null : _serverUrl.text,
         ),
       );
+      if (!_isLocal) {
+        final prefs = ref.read(appPrefsStoreProvider);
+        var tok = _serverApiKey.text.trim();
+        if (tok.isEmpty) {
+          // Preserve existing workspace/origin token when only the URL changed
+          tok = (await prefs.read('remote_token_ws_${updated.id}'))?.trim() ?? '';
+          if (tok.isEmpty) {
+            try {
+              final oldOrigin = parseServerAddress(widget.workspace.location).origin;
+              tok = (await prefs.read('remote_token_$oldOrigin'))?.trim() ?? '';
+            } catch (_) {}
+          }
+        }
+        if (tok.isNotEmpty) {
+          await prefs.write('remote_token_ws_${updated.id}', tok);
+          try {
+            final newOrigin = parseServerAddress(updated.location).origin;
+            await prefs.write('remote_token_$newOrigin', tok);
+          } catch (_) {}
+        }
+      }
       if (mounted) widget.onSaved(updated);
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
