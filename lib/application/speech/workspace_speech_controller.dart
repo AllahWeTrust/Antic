@@ -11,6 +11,7 @@ import '../../domain/platform/tts_service.dart';
 import '../../domain/speech/speech_entities.dart';
 import '../../domain/speech/speech_repository.dart';
 import '../../domain/speech/speech_types.dart';
+import '../../infrastructure/platform/web_speech_bridge.dart';
 import '../../infrastructure/speech/audio_io_services.dart';
 import '../../infrastructure/speech/speech_gateway.dart';
 import '../providers.dart';
@@ -655,8 +656,8 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
 
     try {
       if (sttConn.kind == SpeechProviderKind.osNative &&
-          !kIsWeb &&
-          Platform.isWindows) {
+          ((!kIsWeb && Platform.isWindows) ||
+              (kIsWeb && WebSpeechBridge.isSttSupported))) {
         // Real-time streaming transcription + live mic amplitude!
         await _liveStt.start(
           languageHint: state.settings.sttAutoDetect

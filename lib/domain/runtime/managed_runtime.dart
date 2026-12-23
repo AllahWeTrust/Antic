@@ -223,6 +223,91 @@ class ManagedRuntimeState {
     'hardwareProfile': hardwareProfile?.toJson(),
   };
 
+  /// Full live wire snapshot sent over `/api/v1/runtime/status` and
+  /// `/api/v1/runtime/action` so Web & Desktop render the exact same DRY UI.
+  Map<String, dynamic> toLiveWireJson() => {
+    ...toPersistedJson(),
+    'status': status.wireName,
+    'statusLabel': status.label,
+    'activeEndpointUrl': activeEndpointUrl,
+    'availableUpdates': availableUpdates,
+    'availableVersions': availableVersions,
+    'checkingUpdates': checkingUpdates,
+    'lastUpdateCheckAt': lastUpdateCheckAt?.toIso8601String(),
+    'progress': progress == null
+        ? null
+        : {
+            'stage': progress!.stage,
+            'fraction': progress!.fraction,
+            'detail': progress!.detail,
+            'downloadedBytes': progress!.downloadedBytes,
+            'totalBytes': progress!.totalBytes,
+          },
+    'lastHealth': lastHealth == null
+        ? null
+        : {
+            'healthy': lastHealth!.healthy,
+            'message': lastHealth!.message,
+            'torchVersion': lastHealth!.torchVersion,
+            'diffusersVersion': lastHealth!.diffusersVersion,
+            'device': lastHealth!.device,
+            'cudaAvailable': lastHealth!.cudaAvailable,
+            'loadedModelPath': lastHealth!.loadedModelPath,
+          },
+    'logs': logs.reversed.take(40).toList().reversed.toList(),
+  };
+
+  factory ManagedRuntimeState.fromLiveWireJson(Map<String, dynamic> j) {
+    final base = ManagedRuntimeState.fromPersistedJson(j);
+    final rawUpdates = j['availableUpdates'];
+    final rawVersions = j['availableVersions'];
+    final rawProg = j['progress'];
+    final rawHealth = j['lastHealth'];
+    final rawLogs = j['logs'];
+    return base.copyWith(
+      availableUpdates: rawUpdates is Map
+          ? {
+              for (final e in rawUpdates.entries)
+                e.key.toString(): e.value.toString(),
+            }
+          : const {},
+      availableVersions: rawVersions is Map
+          ? {
+              for (final e in rawVersions.entries)
+                e.key.toString(): e.value is List
+                    ? (e.value as List).map((v) => v.toString()).toList()
+                    : const <String>[],
+            }
+          : const {},
+      checkingUpdates: j['checkingUpdates'] == true,
+      lastUpdateCheckAt: () =>
+          DateTime.tryParse(j['lastUpdateCheckAt']?.toString() ?? ''),
+      progress: () => rawProg is Map
+          ? ManagedRuntimeProgress(
+              stage: rawProg['stage']?.toString() ?? '',
+              fraction: (rawProg['fraction'] as num?)?.toDouble() ?? 0.0,
+              detail: rawProg['detail']?.toString() ?? '',
+              downloadedBytes: (rawProg['downloadedBytes'] as num?)?.toInt() ?? 0,
+              totalBytes: (rawProg['totalBytes'] as num?)?.toInt() ?? 0,
+            )
+          : null,
+      lastHealth: () => rawHealth is Map
+          ? ManagedRuntimeHealth(
+              healthy: rawHealth['healthy'] == true,
+              message: rawHealth['message']?.toString() ?? '',
+              torchVersion: rawHealth['torchVersion']?.toString() ?? '',
+              diffusersVersion: rawHealth['diffusersVersion']?.toString() ?? '',
+              device: rawHealth['device']?.toString() ?? '',
+              cudaAvailable: rawHealth['cudaAvailable'] == true,
+              loadedModelPath: rawHealth['loadedModelPath']?.toString() ?? '',
+            )
+          : null,
+      logs: rawLogs is List
+          ? rawLogs.map((e) => e.toString()).toList()
+          : const [],
+    );
+  }
+
   factory ManagedRuntimeState.fromPersistedJson(Map<String, dynamic> j) {
     final hwRaw = j['hardwareProfile'];
     final hw = hwRaw is Map<String, dynamic>

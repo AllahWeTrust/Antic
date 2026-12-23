@@ -354,6 +354,55 @@ Future<void> main(List<String> args) async {
 
   // 2. Real Host AnticServer (owner synced identically to Desktop Local Server)
   const adminSalt = 'e2e_test_salt_1234';
+  final hostWorkspaces = <Map<String, dynamic>>[
+    {
+      'id': wsAlphaId,
+      'name': 'Alpha Host WS',
+      'description': 'Primary host workspace',
+      'deployment': 'local',
+      'location': tempDir.path,
+      'createdAt': nowIso,
+    },
+    {
+      'id': wsBetaId,
+      'name': 'Beta Host WS',
+      'description': 'Secondary host workspace',
+      'deployment': 'local',
+      'location': tempDir.path,
+      'createdAt': nowIso,
+    },
+  ];
+  final hostPrefs = <String, String>{
+    'profile_name': 'Youssef',
+    'theme_mode': 'dark',
+  };
+  var hostRuntimeStatus = 'installed_stopped';
+  Map<String, dynamic> runtimePayload() => {
+    'status': hostRuntimeStatus,
+    'statusLabel': hostRuntimeStatus == 'running_healthy'
+        ? 'Running (Healthy)'
+        : 'Installed (Stopped)',
+    'isInstalled': true,
+    'isBusy': false,
+    'backend': 'cuda',
+    'activeEndpointUrl': hostRuntimeStatus == 'running_healthy'
+        ? 'http://127.0.0.1:18420'
+        : '',
+    'remoteWorkerUrl': '',
+    'installedPackages': {'torch': '2.6.0', 'diffusers': '0.32.2'},
+    'hardware': {
+      'osName': 'windows',
+      'osVersion': 'Windows 11',
+      'cpuArch': 'x86_64',
+      'cpuCores': 16,
+      'totalRamMb': 32768,
+      'gpus': [
+        {'name': 'NVIDIA RTX 4070', 'vendor': 'nvidia', 'vramMb': 12288},
+      ],
+    },
+    'logs': ['[host] Managed runtime initialized'],
+    'canManage': true,
+  };
   final hostServer = AnticServer(
     host: '127.0.0.1',
     port: 0,
@@ -367,24 +416,59 @@ Future<void> main(List<String> args) async {
       'passwordHash': AnticServer.hashPassword('AnticPassword123!', adminSalt),
     },
     ollamaHost: 'http://127.0.0.1:${mockOllama.port}',
+    onGetRuntimeStatus: () async => runtimePayload(),
+    onRunRuntimeAction: (action, params) async {
+      if (action == 'start' || action == 'install') {
+        hostRuntimeStatus = 'running_healthy';
+      } else if (action == 'stop') {
+        hostRuntimeStatus = 'installed_stopped';
+      }
+      return runtimePayload();
+    },
     onListWorkspaces: () async => [
-      {
-        'id': wsAlphaId,
-        'name': 'Alpha Host WS',
-        'description': 'Primary host workspace',
-        'deployment': 'local',
-        'location': tempDir.path,
-        'createdAt': nowIso,
-      },
-      {
-        'id': wsBetaId,
-        'name': 'Beta Host WS',
-        'description': 'Secondary host workspace',
-        'deployment': 'local',
-        'location': tempDir.path,
-        'createdAt': nowIso,
-      },
+      for (final w in hostWorkspaces) Map<String, dynamic>.from(w),
     ],
+    onCreateWorkspace: ({required String name, String? description}) async {
+      final created = {
+        'id': 'ws-web-${DateTime.now().millisecondsSinceEpoch}',
+        'name': name,
+        'description': description,
+        'deployment': 'local',
+        'location': tempDir.path,
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+      };
+      hostWorkspaces.insert(0, created);
+      snapshots[created['id'] as String] = {
+        'workspaceId': created['id'],
+        'agents': <Map<String, dynamic>>[],
+        'relationships': <Map<String, dynamic>>[],
+        'agentResources': <String, dynamic>{},
+        'providers': <Map<String, dynamic>>[],
+        'models': <Map<String, dynamic>>[],
+        'playgroundConversations': <Map<String, dynamic>>[],
+        'generatedMedia': <Map<String, dynamic>>[],
+        'studioPrefs': <String, dynamic>{},
+        'speechConnections': <Map<String, dynamic>>[],
+      };
+      return created;
+    },
+    onUpdateWorkspace: (id, {required String name, String? description}) async {
+      final idx = hostWorkspaces.indexWhere((w) => w['id'] == id);
+      if (idx < 0) return null;
+      hostWorkspaces[idx]['name'] = name;
+      hostWorkspaces[idx]['description'] = description;
+      return Map<String, dynamic>.from(hostWorkspaces[idx]);
+    },
+    onDeleteWorkspace: (id, {bool deleteLocalFiles = false}) async {
+      final before = hostWorkspaces.length;
+      hostWorkspaces.removeWhere((w) => w['id'] == id);
+      return hostWorkspaces.length != before;
+    },
+    onGetHostPrefs: () async => Map<String, String>.from(hostPrefs),
+    onSaveHostPrefs: (incoming) async {
+      hostPrefs.addAll(incoming);
+      return Map<String, String>.from(hostPrefs);
+    },
     onExportWorkspaceSync: (id) async =>
         jsonDecode(jsonEncode(snapshots[id] ?? {'workspaceId': id}))
             as Map<String, dynamic>,
@@ -560,13 +644,18 @@ Future<void> main(List<String> args) async {
         continue;
       }
       if (req.uri.path == '/host/update-speech' && req.method == 'POST') {
+        final rawBody = await utf8.decoder.bind(req).join();
+        final body = rawBody.trim().isEmpty
+            ? <String, dynamic>{}
+            : (jsonDecode(rawBody) as Map<String, dynamic>);
+        final nextSpeed = (body['ttsSpeed'] as num?)?.toDouble() ?? 1.5;
         snapshots[wsAlphaId]!['speechSettings'] = {
           'workspaceId': wsAlphaId,
           'defaultTtsConnectionId': 'os-native-$wsAlphaId',
           'defaultSttConnectionId': 'os-native-$wsAlphaId',
           'ttsVoiceId': 'Microsoft Zira Desktop',
           'ttsLanguage': 'en-US',
-          'ttsSpeed': 1.5,
+          'ttsSpeed': nextSpeed,
           'ttsPitch': 1.0,
           'ttsVolume': 1.0,
           'sttLanguage': 'en',
@@ -581,12 +670,51 @@ Future<void> main(List<String> args) async {
         await req.response.close();
         continue;
       }
+      if (req.uri.path == '/host/update-prefs' && req.method == 'POST') {
+        final rawBody = await utf8.decoder.bind(req).join();
+        final body = rawBody.trim().isEmpty
+            ? <String, dynamic>{}
+            : (jsonDecode(rawBody) as Map<String, dynamic>);
+        for (final e in body.entries) {
+          hostPrefs[e.key] = e.value.toString();
+        }
+        hostServer.broadcastHostPrefsChanged(Map<String, String>.from(hostPrefs));
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true, 'prefs': hostPrefs}));
+        await req.response.close();
+        continue;
+      }
+      if (req.uri.path == '/host/add-workspace' && req.method == 'POST') {
+        hostWorkspaces.insert(0, {
+          'id': 'ws-gamma-host',
+          'name': 'Gamma Host WS',
+          'description': 'Added live from Desktop Host',
+          'deployment': 'local',
+          'location': tempDir.path,
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        hostServer.broadcastHostWorkspacesChanged();
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true}));
+        await req.response.close();
+        continue;
+      }
+      if (req.uri.path == '/host/delete-gamma' && req.method == 'POST') {
+        hostWorkspaces.removeWhere((w) => w['id'] == 'ws-gamma-host');
+        hostServer.broadcastHostWorkspacesChanged();
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true}));
+        await req.response.close();
+        continue;
+      }
       if (req.uri.path == '/host/state' && req.method == 'GET') {
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({
           'ollamaCalls': ollamaCalls,
           'messages': msgs,
           'speechSettings': snapshots[wsAlphaId]!['speechSettings'],
+          'hostPrefs': hostPrefs,
+          'workspaces': hostWorkspaces,
         }));
         await req.response.close();
         continue;

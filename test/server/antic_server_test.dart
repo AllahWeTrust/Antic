@@ -1035,6 +1035,96 @@ void main() {
     expect(fileRes.statusCode, 200);
     expect(fileRes.data, const [137, 80, 78, 71, 13, 10, 26, 10]);
   });
+
+  test(
+    'RFC-7230 WebSocket 101 omits Content-Length (Cloudflare Tunnel safe) + Host prefs & workspace CRUD broadcast',
+    () async {
+      final server = AnticServer(
+        host: '127.0.0.1',
+        port: 0,
+        dataDir: dataDir,
+        webDir: webDir,
+        accessToken: 'rfc-ws-tok',
+      );
+      await server.start();
+      addTearDown(server.stop);
+
+      // 1. Raw TCP WebSocket handshake MUST NOT emit Content-Length: 0 on 101
+      final rawSock = await Socket.connect('127.0.0.1', server.boundPort);
+      addTearDown(rawSock.destroy);
+      rawSock.write(
+        'GET /api/v1/workspaces/ws-rfc/ws HTTP/1.1\r\n'
+        'Host: 127.0.0.1\r\n'
+        'Upgrade: websocket\r\n'
+        'Connection: Upgrade\r\n'
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+        'Sec-WebSocket-Version: 13\r\n'
+        'Authorization: Bearer rfc-ws-tok\r\n'
+        '\r\n',
+      );
+      await rawSock.flush();
+      final firstChunk = await rawSock.first;
+      final headerEnd = String.fromCharCodes(
+        firstChunk.takeWhile((b) => b < 128),
+      );
+      expect(headerEnd, startsWith('HTTP/1.1 101 Switching Protocols\r\n'));
+      expect(headerEnd.toLowerCase(), isNot(contains('content-length')));
+      expect(headerEnd.toLowerCase(), isNot(contains('content-type')));
+
+      // 2. Host WS receives host_prefs_changed & host_workspaces_changed live
+      final hostWs = await WebSocket.connect(
+        'ws://127.0.0.1:${server.boundPort}/api/v1/host/ws',
+        headers: {'Authorization': 'Bearer rfc-ws-tok'},
+      );
+      addTearDown(hostWs.close);
+      final received = <Map<String, dynamic>>[];
+      final sub = hostWs.listen((raw) {
+        final d = jsonDecode(raw.toString());
+        if (d is Map) received.add(Map<String, dynamic>.from(d));
+      });
+      addTearDown(sub.cancel);
+
+      final dio = Dio(
+        BaseOptions(headers: {'Authorization': 'Bearer rfc-ws-tok'}),
+      );
+      final origin = 'http://127.0.0.1:${server.boundPort}';
+
+      // PUT /api/v1/host/prefs
+      final prefRes = await dio.put<Map<String, dynamic>>(
+        '$origin/api/v1/host/prefs',
+        data: {
+          'prefs': {'theme_mode': 'light', 'profile_name': 'Youssef'},
+        },
+      );
+      expect(prefRes.statusCode, 200);
+      expect((prefRes.data?['prefs'] as Map)['theme_mode'], 'light');
+
+      // POST / PUT / DELETE /api/v1/workspaces
+      final createRes = await dio.post<Map<String, dynamic>>(
+        '$origin/api/v1/workspaces',
+        data: {'name': 'WS One', 'description': 'Initial'},
+      );
+      expect(createRes.statusCode, 201);
+      final wsId = (createRes.data?['workspace'] as Map)['id'] as String;
+
+      final updRes = await dio.put<Map<String, dynamic>>(
+        '$origin/api/v1/workspaces/$wsId',
+        data: {'name': 'WS Renamed', 'description': 'Updated'},
+      );
+      expect(updRes.statusCode, 200);
+
+      final delRes = await dio.delete<Map<String, dynamic>>(
+        '$origin/api/v1/workspaces/$wsId',
+      );
+      expect(delRes.statusCode, 200);
+
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final types = received.map((e) => e['type']).toList();
+      expect(types, contains('ready'));
+      expect(types, contains('host_prefs_changed'));
+      expect(types, contains('host_workspaces_changed'));
+    },
+  );
 }
 
 class _NoopPrefsStore implements AppPrefsStore {

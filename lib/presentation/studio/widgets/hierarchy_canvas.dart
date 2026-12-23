@@ -296,8 +296,9 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
       }
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
+    return SelectionContainer.disabled(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
         final size = constraints.biggest;
         final center = Offset(size.width / 2, size.height / 2);
 
@@ -738,6 +739,7 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
           ),
         );
       },
+      ),
     );
   }
 }

@@ -51,20 +51,22 @@ class AnticSegmented<T> extends StatelessWidget {
           ),
         ),
     ];
-    return Semantics(
-      container: true,
-      label: semanticLabel,
-      child: Container(
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: AnticColors.obsidian.withValues(alpha: 0.6),
-          borderRadius: BorderRadius.circular(AnticRadii.pill),
-          border: Border.all(color: AnticColors.hairline),
-        ),
-        child: FocusTraversalGroup(
-          child: Row(
-            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-            children: children,
+    return SelectionContainer.disabled(
+      child: Semantics(
+        container: true,
+        label: semanticLabel,
+        child: Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: AnticColors.obsidian.withValues(alpha: 0.6),
+            borderRadius: BorderRadius.circular(AnticRadii.pill),
+            border: Border.all(color: AnticColors.hairline),
+          ),
+          child: FocusTraversalGroup(
+            child: Row(
+              mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+              children: children,
+            ),
           ),
         ),
       ),

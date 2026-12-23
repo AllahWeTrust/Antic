@@ -1,72 +1,48 @@
 <p align="center">
-  <img src="assets/brand/antic_logo.png" alt="ANTIC Logo" width="136" />
+  <img src="assets/brand/antic_logo.png" alt="ANTIC Logo" width="128" />
 </p>
 
-<h1 align="center">ANTIC — Open-Source AI Development Environment</h1>
+<h1 align="center">ANTIC</h1>
 
 <p align="center">
-  Build and manage agentic systems. Integrate, create, fine-tune, and train AI models.
+  <strong>Source-Available Local-First AI Development Environment</strong><br/>
+  Build and manage agentic systems. Run, connect, and orchestrate local & cloud AI models from Desktop or Web.
 </p>
 
 ---
 
-## Why ANTIC?
+## How ANTIC Works: Local vs. Web
 
-Building with AI today is fragmented. You bounce between one app to run local LLMs, a browser to hunt down models on Hugging Face, a separate web UI to generate images, a terminal to wire up MCP servers and tools, and scattered config files to keep track of API keys, prompts, and agent memory.
+ANTIC separates the **interface** from the **compute runtime**, so you can work locally on your machine or control the exact same workspaces from any browser:
 
-**ANTIC replaces that entire patchwork with one open-source environment you actually own.**
-
-Run it locally on your own machine or connect it to your own server—no vendor lock-in, no mandatory cloud subscriptions, and no fighting Python environments just to test a model.
-
----
-
-## What ANTIC Solves
-
-### One Home for Every AI Model
-Stop maintaining separate launchers for text, vision, image, and speech models. Discover, inspect, and pull models from Ollama, Hugging Face, GitHub, direct URLs, or local files—or connect any cloud or custom API (OpenAI, Anthropic, Gemini, OpenRouter, LM Studio, and more)—and manage them all in one place. Multiple workspaces on the same machine share downloaded weights automatically so you never waste disk space duplicating gigabytes of models.
-
-### Zero-Setup Local Execution
-Running local image and multimodal models shouldn't require manually installing Python, debugging CUDA versions, or configuring external servers. ANTIC detects your hardware, provisions an isolated local inference runtime automatically under the hood, and keeps runtimes out of your way so you focus on your models—not your dependencies.
-
-### Design Real Agentic Systems
-Go beyond single prompt boxes. Structure AI agents visually, give each agent its own identity, memory, knowledge base, skills, MCP integrations, and strict permission boundaries, and test them directly inside your workspace.
-
-### Raw Experimentation & Hands-On Execution—In One Playground
-Switch seamlessly between **Raw Model Mode** (direct, unopinionated testing with any text, vision, or image-generation model) and **Agentic Mode** (where models can read workspace files, run permitted commands, and recall past conversations). Generate images right inside chat with controls that adapt automatically to each model, and keep multiple models working in the background without losing your place.
-
-### Voice & Speech Without Lock-In
-Use offline, on-device speech or connect your preferred cloud TTS/STT providers per workspace—with live dictation and automatic language detection built in.
-
-### Built to Grow Into a Full Model Lab
-ANTIC is designed to take you from running models to building them. The next major phase brings **Model Lab** directly into the same workspace—dataset management, fine-tuning (LoRA/QLoRA/SFT), training, evaluation, and quantization—so your entire AI lifecycle lives under one roof.
+- **Desktop (Local Host):** Runs natively on Windows (macOS/Linux in progress) with a local SQLite database, local LLM/image runtimes (Ollama, Managed PyTorch/Diffusers, ComfyUI), OS Speech, and workspace file/terminal tools. Multiple workspaces on the same machine share downloaded model weights automatically.
+- **Web (Remote Panel & Static Client):** Open ANTIC in any browser — either served directly from your Desktop/VPS `antic-server` or hosted on a static CDN (Vercel, Netlify, Cloudflare Pages).
+  - **Real-Time Sync:** Workspaces, agents, settings, triggers, and live streaming responses stay in sync bidirectionally over HTTPS + WebSocket.
+  - **Host-Side Compute:** When you prompt a local model or generate images from Web, requests are routed through the connected workspace's authenticated `/api/v1/proxy/*` endpoints so **all compute runs on the host machine/server**, not in the browser.
 
 ---
 
-## What's Ready Today vs. Coming Next
+## Features & Roadmap
 
 | Area | Status |
 |---|---|
-| **Workspaces** (local & self-hosted, shared host model library) | Available |
-| **Agent Studio** (visual hierarchies, memory, knowledge, tools, MCP, permissions, chat) | Available |
-| **Model Hub & Universal API Connector** (Ollama, Hugging Face, GitHub, URL, local import, cloud/custom APIs) | Available |
-| **Model Playground** (Raw & Agentic modes, vision attachments, in-chat image generation, background runs) | Available |
-| **Managed Local Runtime** (automatic hardware detection & isolated PyTorch/Diffusers provisioning on Windows) | Available |
-| **Voice & Speech** (offline & cloud TTS/STT, live dictation, auto language detection) | Available |
-| **Model Lab** (create, fine-tune, train, evaluate, and quantize models) | Planned |
-| **Autonomous Multi-Agent Delegation** (live task handoff across agent hierarchies) | Planned |
-| **Native Managed Video Generation** (end-to-end validated local video pipelines) | In Progress |
-| **Full Cross-Platform Parity** (verified end-to-end on Windows & Web; macOS, Linux, iOS, Android in progress) | In Progress |
+| **Workspaces** (local & self-hosted, shared host model library, real-time WS sync) | Available |
+| **Agent Studio** (Radial/Tree/Graph hierarchy, Soul, Brain, Memory, Knowledge, Skills, Tools, MCP, Triggers, Permissions, Chat) | Available |
+| **Model Hub & Universal API Connector** (Ollama, Hugging Face, GitHub, URL, local import, OpenAI/Anthropic/Gemini/custom APIs) | Available |
+| **Model Playground** (Raw & Agentic modes, vision/file attachments, in-chat image generation, background runs) | Available |
+| **Managed Local Runtime** (hardware detection & isolated PyTorch/Diffusers runtime on Windows) | Available |
+| **Voice & Speech** (offline OS & cloud TTS/STT, live dictation, auto language detection) | Available |
+| **Native Managed Video Generation** | In Progress |
+| **Full Cross-Platform Parity** (Windows & Web verified; macOS, Linux, iOS, Android in progress) | In Progress |
+| **Model Lab** (datasets, LoRA/QLoRA/SFT fine-tuning, evaluation, quantization) | Planned |
+| **Autonomous Multi-Agent Delegation** | Planned |
 
 ---
 
-## Get Started
+## Quick Start (Local Development)
 
-### Prerequisites
-- [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.x (Dart `^3.14.3`)
-- **Windows**: Developer Mode enabled + Visual Studio Desktop development with C++
-- **Optional**: [Ollama](https://ollama.com/) for local LLM inference
+**Prerequisites:** [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.x (Dart `^3.14.3`), Visual Studio Desktop C++ workload on Windows, and optionally [Ollama](https://ollama.com/).
 
-### Run Locally
 ```bash
 git clone https://github.com/AllahWeTrust/Antic.git
 cd Antic
@@ -75,97 +51,90 @@ dart run build_runner build
 flutter run -d windows
 ```
 
-### Verify & Build
+### Build & Test
+
 ```bash
-flutter analyze
+flutter analyze lib test
 flutter test
+
+# Unified build engine (targets: web, windows, macos, linux, android, ios)
 bash scripts/build.sh --target web --profile production
 ```
 
-See [docs/BUILD_AND_RELEASE.md](docs/BUILD_AND_RELEASE.md) for the unified cross-platform build engine (`web`, `windows`, `macos`, `linux`, `android`, `ios`), release packager, and deployment adapters (Vercel, Netlify, Cloudflare Pages, GitHub Pages, Docker, and bare-metal Linux).
+On Windows PowerShell:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Target web -Profile production
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Target windows -Profile production
+```
+
+Outputs are written to `dist/<target>/`. Release archives with SHA-256 checksums can be built with `bash scripts/release.sh --targets web,linux --profile production`.
 
 ---
 
-## Self-Hosting & Server Deployment
+## Self-Hosting & Deployment
 
-ANTIC ships with a standalone, zero-dependency headless server ([bin/antic_server.dart](bin/antic_server.dart)) that serves the compiled **Flutter Web Panel** on `/` and exposes authenticated REST/proxy APIs (`/api/v1/*`) on port `8420`.
+ANTIC includes a standalone, zero-dependency headless server ([`bin/antic_server.dart`](bin/antic_server.dart)) that serves the Web Panel on `/` and authenticated REST/WebSocket/proxy APIs (`/api/v1/*`) on port `8420`.
 
-### Option 1: Docker Compose (Recommended)
+> **First-Deploy Security:** Headless deployments (`docker compose`, Dokploy, bare-metal) **require** `ANTIC_ADMIN_EMAIL` and `ANTIC_ADMIN_PASSWORD` (min 8 chars). `antic-server` refuses to start without them so first-run setup is never exposed on the public internet.
 
-> **Security Requirement (First Deploy):** Headless server deployments (`docker compose`, Dokploy, bare-metal) **require** `ANTIC_ADMIN_EMAIL` and `ANTIC_ADMIN_PASSWORD` (min 8 chars) before first boot. `antic-server` refuses to bind port `8420` without them so first-run setup is never exposed to unauthenticated takeover.
+### 1. Desktop + Cloudflare Tunnel (Easiest for Personal PC)
+1. Open ANTIC Desktop → **App Settings → Local Server & Remote Access**.
+2. Start the Local Server (port `8420`) and connect a Cloudflare Named Tunnel (or Quick Tunnel).
+3. Access your PC's workspaces and local GPU/Ollama from any browser at your tunnel URL.
 
+### 2. Docker Compose / Dokploy (VPS)
 ```bash
 git clone https://github.com/AllahWeTrust/Antic.git
 cd Antic
 cp .env.example .env
-# Edit .env and set REQUIRED ANTIC_ADMIN_EMAIL, ANTIC_ADMIN_PASSWORD (min 8 chars), and ANTIC_ACCESS_TOKEN
+# Set ANTIC_ADMIN_EMAIL, ANTIC_ADMIN_PASSWORD (min 8 chars), and ANTIC_ACCESS_TOKEN
 docker compose up -d --build
 ```
-- Data (workspaces, models, media) persists in the `antic-data` volume (`/data`).
-- To run **Ollama** alongside ANTIC on the same server (with optional NVIDIA GPU), uncomment the `ollama` service in [docker-compose.yml](docker-compose.yml) and set `OLLAMA_HOST=http://ollama:11434`.
+- Persistent storage mounts to `/data` (SQLite DB, models, media).
+- For **Dokploy**: create a Compose service from this repo, mount `/data`, set the env vars below, bind your HTTPS domain to port `8420`, and deploy (healthcheck: `/api/v1/health`).
+- To run Ollama in the same stack, uncomment the `ollama` service in [`docker-compose.yml`](docker-compose.yml) and set `OLLAMA_HOST=http://ollama:11434`.
 
-### Option 2: Dokploy (One-Click VPS Deployment)
-1. In **Dokploy**, click **Create Service → Compose** (or **Application → Dockerfile**) and connect your ANTIC Git repository.
-2. Add a persistent volume mount to `/data`.
-3. In the **Environment** tab, set the **required** admin credentials and token **before deploying**:
-   ```env
-   # REQUIRED on first deploy (server refuses to start without these):
-   ANTIC_ADMIN_NAME=Admin
-   ANTIC_ADMIN_EMAIL=you@example.com
-   ANTIC_ADMIN_PASSWORD=your-strong-password-min-8-chars
-   ANTIC_ACCESS_TOKEN=your-strong-secret-token
-   ANTIC_PORT=8420
-   # Optional local inference proxies:
-   OLLAMA_HOST=http://ollama:11434
-   COMFYUI_HOST=http://comfyui:8188
-   ANTIC_DIFFUSERS_HOST=http://127.0.0.1:18420
-   ```
-4. In the **Domains** tab, bind `antic.yourdomain.com` → container port `8420` with **HTTPS** enabled.
-5. Click **Deploy**. Dokploy automatically monitors `/api/v1/health`.
-
-### Option 3: Without Docker (Bare-Metal Linux + `systemd`)
+### 3. Bare-Metal Linux (`systemd`)
 ```bash
-git clone https://github.com/AllahWeTrust/Antic.git
-cd Antic
-chmod +x scripts/install-server.sh
 ANTIC_ADMIN_EMAIL=you@example.com ANTIC_ADMIN_PASSWORD=your-strong-password ./scripts/install-server.sh
 ```
-This compiles the native `antic-server` AOT binary + Flutter Web bundle, prompts for required admin credentials if not supplied via env, writes `chmod 600 /etc/antic-server.env`, and installs/starts `antic-server.service`.
+Reverse-proxy port `8420` with Caddy or Nginx for HTTPS.
 
-Put **Caddy** (automatic HTTPS) in front of port `8420`:
-```caddy
-antic.yourdomain.com {
-  reverse_proxy 127.0.0.1:8420
-}
-```
+### 4. Static Web Client (Vercel / Netlify / Cloudflare Pages / GitHub Pages)
+Static hosting adapters in [`deploy/`](deploy/) build the Web UI into `dist/web`:
+- **Vercel:** configured via [`vercel.json`](vercel.json) (`bash deploy/vercel/build.sh`)
+- **Netlify:** configured via [`netlify.toml`](netlify.toml) (`bash deploy/netlify/build.sh`)
+- **Cloudflare Pages:** `bash deploy/cloudflare/build.sh`
+- **GitHub Pages:** `GITHUB_PAGES_BASE_HREF=/Antic/ bash deploy/github-pages/build.sh`
 
-### Accessing the Panel
-- **Web Browser:** Open `https://antic.yourdomain.com` (or `http://<server-ip>:8420`).
-- **ANTIC Desktop App:** Click **Add Workspace → Self-Hosted / Remote Server**, enter `https://antic.yourdomain.com`, and supply your `ANTIC_ACCESS_TOKEN`.
-
-### Server Environment Variables
-| Variable | Default | Description |
-|---|---|---|
-| `ANTIC_HOST` | `0.0.0.0` | Bind address |
-| `ANTIC_PORT` | `8420` | HTTP port |
-| `ANTIC_DATA_DIR` | `/data` | Persistent storage for SQLite DB, models, and media |
-| `DATABASE_URL` | *(SQLite default)* | Empty/`sqlite://...` → SQLite WAL; `postgres://...` → PostgreSQL; `mysql://...` / `mariadb://...` → MySQL/MariaDB |
-| `ANTIC_WEB_DIR` | `/app/web` | Compiled Flutter Web static assets (`build/web`) |
-| `ANTIC_ADMIN_NAME` | `Admin` | Pre-seeded admin display name on first boot |
-| `ANTIC_ADMIN_EMAIL` | **REQUIRED** | **Mandatory on first deploy.** Pre-seeded admin email (server refuses to bind port `8420` without it) |
-| `ANTIC_ADMIN_PASSWORD` | **REQUIRED** | **Mandatory on first deploy.** Pre-seeded admin password (min 8 chars, salted+hashed in SQL DB; never exposed to open setup) |
-| `ANTIC_ACCESS_TOKEN` | *(recommended)* | Static Bearer / `X-Antic-Token` secret for ANTIC Desktop / remote sync & automation |
-| `ANTIC_ALLOW_UNAUTHENTICATED` | `false` | Set `true` only on an isolated private LAN/VPN (never on public internet) |
-| `OLLAMA_HOST` | *(empty)* | Upstream Ollama URL proxied at `/api/v1/proxy/ollama` |
-| `COMFYUI_HOST` | *(empty)* | Upstream ComfyUI URL proxied at `/api/v1/proxy/comfyui` |
-| `ANTIC_DIFFUSERS_HOST` | *(empty)* | Upstream ANTIC Managed Diffusers Runtime URL proxied at `/api/v1/proxy/diffusers` |
+Static web clients connect to any ANTIC Desktop or self-hosted server via **Connect to Workspace** (Server URL + Access Token).
 
 ---
 
-## Contributing
+## Server Environment Variables
 
-ANTIC is open-source and in active early development. Bug reports, architectural ideas, and pull requests are welcome at [github.com/AllahWeTrust/Antic](https://github.com/AllahWeTrust/Antic).
+| Variable | Default | Description |
+|---|---|---|
+| `ANTIC_HOST` / `ANTIC_PORT` | `0.0.0.0` / `8420` | Bind address and HTTP port |
+| `ANTIC_DATA_DIR` | `/data` | Persistent storage for SQLite DB, models, and media |
+| `DATABASE_URL` | *(SQLite WAL)* | Optional `postgres://...`, `mysql://...`, or `mariadb://...` |
+| `ANTIC_WEB_DIR` | `/app/web` | Compiled Flutter Web assets |
+| `ANTIC_ADMIN_NAME` | `Admin` | Initial admin display name |
+| `ANTIC_ADMIN_EMAIL` | **Required** | Initial admin email (mandatory on headless boot) |
+| `ANTIC_ADMIN_PASSWORD` | **Required** | Initial admin password, min 8 chars (mandatory on headless boot) |
+| `ANTIC_ACCESS_TOKEN` | *(recommended)* | Static Bearer / `X-Antic-Token` for Desktop/Web remote sync |
+| `ANTIC_ALLOW_UNAUTHENTICATED` | `false` | Isolated private LAN/VPN only — never enable on public internet |
+| `OLLAMA_HOST` | *(empty)* | Upstream Ollama URL proxied at `/api/v1/proxy/ollama` |
+| `COMFYUI_HOST` | *(empty)* | Upstream ComfyUI URL proxied at `/api/v1/proxy/comfyui` |
+| `ANTIC_DIFFUSERS_HOST` | *(empty)* | Upstream Managed Diffusers URL proxied at `/api/v1/proxy/diffusers` |
 
-Before opening a PR, please run `flutter analyze` and `flutter test`.
+> **Frontend env rule:** Never embed server secrets (`ANTIC_ADMIN_PASSWORD`, `ANTIC_ACCESS_TOKEN`, API keys) into frontend `--dart-define` builds; only public flags (`ANTIC_ENV`, `ANTIC_API_BASE_URL`, `ANTIC_BASE_HREF`) belong in web builds.
 
-> No root `LICENSE` file has been published yet. The bundled Cinzel font is licensed under the SIL Open Font License 1.1 ([assets/fonts/Cinzel-OFL.txt](assets/fonts/Cinzel-OFL.txt)).
+---
+
+## Contributing & License
+
+Pull requests and issues are welcome at [github.com/AllahWeTrust/Antic](https://github.com/AllahWeTrust/Antic). Run `flutter analyze lib test` and `flutter test` before opening a PR.
+
+- **Code:** Licensed under the [ANTIC Source-Available License](LICENSE) — free for personal and internal commercial use; redistribution, resale, and third-party hosted/SaaS offerings are not permitted without written permission.
+- **Fonts:** The bundled Cinzel font is licensed under the SIL Open Font License 1.1 ([`assets/fonts/Cinzel-OFL.txt`](assets/fonts/Cinzel-OFL.txt)).

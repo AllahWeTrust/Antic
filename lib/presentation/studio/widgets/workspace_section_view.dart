@@ -110,6 +110,7 @@ class WorkspaceSectionView extends ConsumerWidget {
               ),
               const SizedBox(height: Gap.lg),
               ManagedRuntimeSection(
+                workspaceId: workspace.id,
                 deployment: workspace.deployment,
                 remoteHostLabel: workspace.location,
               ),

@@ -6,6 +6,7 @@ import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
 import '../../domain/workspace/workspace_query.dart';
 import '../providers.dart';
+import '../server/workspace_sync_bus.dart';
 
 /// Immutable view state for the workspace list.
 class WorkspaceListState {
@@ -70,7 +71,14 @@ class WorkspaceListController extends Notifier<WorkspaceListState> {
 
   @override
   WorkspaceListState build() {
-    ref.onDispose(() => _debounce?.cancel());
+    final remoteSub =
+        WorkspaceSyncBus.instance.remoteHostWorkspacesAppliedStream.listen((_) {
+      if (ref.mounted) unawaited(_loadFirstPage());
+    });
+    ref.onDispose(() {
+      _debounce?.cancel();
+      unawaited(remoteSub.cancel());
+    });
     Future.microtask(_loadFirstPage);
     return const WorkspaceListState();
   }

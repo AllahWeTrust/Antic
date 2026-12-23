@@ -491,6 +491,7 @@ class StudioController extends Notifier<StudioState> {
     modelRepo: ref.read(modelRepositoryProvider),
     prefsStore: ref.read(appPrefsStoreProvider),
     speechRepo: ref.read(speechRepositoryProvider),
+    workspaceRepo: ref.read(workspaceRepositoryProvider),
   );
 
   String? _initialRemoteSyncError;
@@ -613,6 +614,9 @@ class StudioController extends Notifier<StudioState> {
                     msg['type'] == 'ready')) {
               _awaitingWsPong = false;
               unawaited(_pullRemoteChangeCoalesced(ws));
+            } else if (msg is Map && msg['type'] == 'runtime_changed') {
+              _awaitingWsPong = false;
+              WorkspaceSyncBus.instance.notifyRemoteRuntimeChanged();
             } else if (msg is Map && msg['type'] == 'agent_stream_delta') {
               _awaitingWsPong = false;
               final snap = LiveAgentStreamSnapshot.tryFromJson(

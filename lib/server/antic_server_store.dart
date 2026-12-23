@@ -40,6 +40,11 @@ abstract interface class AnticServerStore {
 
   Future<List<Map<String, dynamic>>> listWorkspaces();
   Future<void> insertWorkspace(Map<String, dynamic> ws);
+  Future<bool> updateWorkspace(String id, {required String name, String? description});
+  Future<bool> deleteWorkspace(String id);
+
+  Future<Map<String, String>> getHostPrefs();
+  Future<void> saveHostPrefs(Map<String, String> prefs);
 
   Future<void> insertPasskey(Map<String, dynamic> passkey);
   Future<Map<String, dynamic>?> findPasskeyById(String credentialId);
@@ -126,9 +131,14 @@ class SqliteServerStore implements AnticServerStore {
       CREATE TABLE IF NOT EXISTS server_workspaces (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        description TEXT,
         deployment TEXT NOT NULL,
         location TEXT NOT NULL,
         created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS server_host_prefs (
+        pref_key TEXT PRIMARY KEY,
+        pref_value TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS server_passkeys (
         id TEXT PRIMARY KEY,
@@ -146,6 +156,9 @@ class SqliteServerStore implements AnticServerStore {
       db.execute(
         'ALTER TABLE server_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;',
       );
+    } catch (_) {}
+    try {
+      db.execute('ALTER TABLE server_workspaces ADD COLUMN description TEXT;');
     } catch (_) {}
     return SqliteServerStore._(db);
   }
@@ -361,13 +374,14 @@ class SqliteServerStore implements AnticServerStore {
   @override
   Future<List<Map<String, dynamic>>> listWorkspaces() async {
     final rows = _db.select(
-      'SELECT id, name, deployment, location, created_at FROM server_workspaces ORDER BY created_at DESC',
+      'SELECT id, name, description, deployment, location, created_at FROM server_workspaces ORDER BY created_at DESC',
     );
     return [
       for (final r in rows)
         {
           'id': r['id'],
           'name': r['name'],
+          'description': r['description'],
           'deployment': r['deployment'],
           'location': r['location'],
           'createdAt': r['created_at'],
@@ -379,11 +393,58 @@ class SqliteServerStore implements AnticServerStore {
   Future<void> insertWorkspace(Map<String, dynamic> ws) async {
     _db.execute(
       '''
-      INSERT INTO server_workspaces (id, name, deployment, location, created_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO server_workspaces (id, name, description, deployment, location, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
       ''',
-      [ws['id'], ws['name'], ws['deployment'], ws['location'], ws['createdAt']],
+      [
+        ws['id'],
+        ws['name'],
+        ws['description'],
+        ws['deployment'],
+        ws['location'],
+        ws['createdAt'],
+      ],
     );
+  }
+
+  @override
+  Future<bool> updateWorkspace(
+    String id, {
+    required String name,
+    String? description,
+  }) async {
+    _db.execute(
+      'UPDATE server_workspaces SET name = ?, description = ? WHERE id = ?',
+      [name, description, id],
+    );
+    return _db.updatedRows > 0;
+  }
+
+  @override
+  Future<bool> deleteWorkspace(String id) async {
+    _db.execute('DELETE FROM server_workspaces WHERE id = ?', [id]);
+    return _db.updatedRows > 0;
+  }
+
+  @override
+  Future<Map<String, String>> getHostPrefs() async {
+    final rows = _db.select(
+      'SELECT pref_key, pref_value FROM server_host_prefs',
+    );
+    return {
+      for (final r in rows)
+        r['pref_key'].toString(): r['pref_value'].toString(),
+    };
+  }
+
+  @override
+  Future<void> saveHostPrefs(Map<String, String> prefs) async {
+    for (final e in prefs.entries) {
+      _db.execute(
+        'INSERT OR REPLACE INTO server_host_prefs (pref_key, pref_value) VALUES (?, ?)',
+        [e.key, e.value],
+      );
+    }
   }
 
   @override
@@ -561,11 +622,23 @@ class PostgresServerStore implements AnticServerStore {
       CREATE TABLE IF NOT EXISTS server_workspaces (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        description TEXT,
         deployment TEXT NOT NULL,
         location TEXT NOT NULL,
         created_at TEXT NOT NULL
       )
     ''');
+    await pool.execute('''
+      CREATE TABLE IF NOT EXISTS server_host_prefs (
+        pref_key TEXT PRIMARY KEY,
+        pref_value TEXT NOT NULL
+      )
+    ''');
+    try {
+      await pool.execute(
+        'ALTER TABLE server_workspaces ADD COLUMN IF NOT EXISTS description TEXT',
+      );
+    } catch (_) {}
     await pool.execute('''
       CREATE TABLE IF NOT EXISTS server_passkeys (
         id TEXT PRIMARY KEY,
@@ -808,16 +881,17 @@ class PostgresServerStore implements AnticServerStore {
   @override
   Future<List<Map<String, dynamic>>> listWorkspaces() async {
     final res = await _pool.execute(
-      'SELECT id, name, deployment, location, created_at FROM server_workspaces ORDER BY created_at DESC',
+      'SELECT id, name, description, deployment, location, created_at FROM server_workspaces ORDER BY created_at DESC',
     );
     return [
       for (final r in res)
         {
           'id': r[0],
           'name': r[1],
-          'deployment': r[2],
-          'location': r[3],
-          'createdAt': r[4],
+          'description': r[2],
+          'deployment': r[3],
+          'location': r[4],
+          'createdAt': r[5],
         },
     ];
   }
@@ -826,17 +900,64 @@ class PostgresServerStore implements AnticServerStore {
   Future<void> insertWorkspace(Map<String, dynamic> ws) async {
     await _pool.execute(
       pg.Sql.named('''
-        INSERT INTO server_workspaces (id, name, deployment, location, created_at)
-        VALUES (@id, @name, @deployment, @location, @createdAt)
+        INSERT INTO server_workspaces (id, name, description, deployment, location, created_at)
+        VALUES (@id, @name, @description, @deployment, @location, @createdAt)
       '''),
       parameters: {
         'id': ws['id'],
         'name': ws['name'],
+        'description': ws['description'],
         'deployment': ws['deployment'],
         'location': ws['location'],
         'createdAt': ws['createdAt'],
       },
     );
+  }
+
+  @override
+  Future<bool> updateWorkspace(
+    String id, {
+    required String name,
+    String? description,
+  }) async {
+    final res = await _pool.execute(
+      pg.Sql.named(
+        'UPDATE server_workspaces SET name = @name, description = @description WHERE id = @id',
+      ),
+      parameters: {'id': id, 'name': name, 'description': description},
+    );
+    return res.affectedRows > 0;
+  }
+
+  @override
+  Future<bool> deleteWorkspace(String id) async {
+    final res = await _pool.execute(
+      pg.Sql.named('DELETE FROM server_workspaces WHERE id = @id'),
+      parameters: {'id': id},
+    );
+    return res.affectedRows > 0;
+  }
+
+  @override
+  Future<Map<String, String>> getHostPrefs() async {
+    final res = await _pool.execute(
+      'SELECT pref_key, pref_value FROM server_host_prefs',
+    );
+    return {for (final r in res) '${r[0]}': '${r[1]}'};
+  }
+
+  @override
+  Future<void> saveHostPrefs(Map<String, String> prefs) async {
+    for (final e in prefs.entries) {
+      await _pool.execute(
+        pg.Sql.named('''
+          INSERT INTO server_host_prefs (pref_key, pref_value)
+          VALUES (@k, @v)
+          ON CONFLICT (pref_key) DO UPDATE SET pref_value = EXCLUDED.pref_value
+        '''),
+        parameters: {'k': e.key, 'v': e.value},
+      );
+    }
   }
 
   @override
@@ -1018,11 +1139,23 @@ class MysqlServerStore implements AnticServerStore {
       CREATE TABLE IF NOT EXISTS server_workspaces (
         id VARCHAR(128) PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
+        description TEXT NULL,
         deployment VARCHAR(64) NOT NULL,
         location TEXT NOT NULL,
         created_at VARCHAR(64) NOT NULL
       )
     ''');
+    await pool.execute('''
+      CREATE TABLE IF NOT EXISTS server_host_prefs (
+        pref_key VARCHAR(128) PRIMARY KEY,
+        pref_value TEXT NOT NULL
+      )
+    ''');
+    try {
+      await pool.execute(
+        'ALTER TABLE server_workspaces ADD COLUMN description TEXT NULL',
+      );
+    } catch (_) {}
     await pool.execute('''
       CREATE TABLE IF NOT EXISTS server_passkeys (
         id VARCHAR(255) PRIMARY KEY,
@@ -1262,13 +1395,14 @@ class MysqlServerStore implements AnticServerStore {
   @override
   Future<List<Map<String, dynamic>>> listWorkspaces() async {
     final res = await _pool.execute(
-      'SELECT id, name, deployment, location, created_at FROM server_workspaces ORDER BY created_at DESC',
+      'SELECT id, name, description, deployment, location, created_at FROM server_workspaces ORDER BY created_at DESC',
     );
     return [
       for (final r in res.rows)
         {
           'id': r.colByName('id'),
           'name': r.colByName('name'),
+          'description': r.colByName('description'),
           'deployment': r.colByName('deployment'),
           'location': r.colByName('location'),
           'createdAt': r.colByName('created_at'),
@@ -1280,17 +1414,65 @@ class MysqlServerStore implements AnticServerStore {
   Future<void> insertWorkspace(Map<String, dynamic> ws) async {
     await _pool.execute(
       '''
-      INSERT INTO server_workspaces (id, name, deployment, location, created_at)
-      VALUES (:id, :name, :deployment, :location, :createdAt)
+      INSERT INTO server_workspaces (id, name, description, deployment, location, created_at)
+      VALUES (:id, :name, :description, :deployment, :location, :createdAt)
       ''',
       {
         'id': ws['id'],
         'name': ws['name'],
+        'description': ws['description'],
         'deployment': ws['deployment'],
         'location': ws['location'],
         'createdAt': ws['createdAt'],
       },
     );
+  }
+
+  @override
+  Future<bool> updateWorkspace(
+    String id, {
+    required String name,
+    String? description,
+  }) async {
+    final res = await _pool.execute(
+      'UPDATE server_workspaces SET name = :name, description = :description WHERE id = :id',
+      {'id': id, 'name': name, 'description': description},
+    );
+    return res.affectedRows.toInt() > 0;
+  }
+
+  @override
+  Future<bool> deleteWorkspace(String id) async {
+    final res = await _pool.execute(
+      'DELETE FROM server_workspaces WHERE id = :id',
+      {'id': id},
+    );
+    return res.affectedRows.toInt() > 0;
+  }
+
+  @override
+  Future<Map<String, String>> getHostPrefs() async {
+    final res = await _pool.execute(
+      'SELECT pref_key, pref_value FROM server_host_prefs',
+    );
+    return {
+      for (final r in res.rows)
+        '${r.colByName('pref_key')}': '${r.colByName('pref_value')}',
+    };
+  }
+
+  @override
+  Future<void> saveHostPrefs(Map<String, String> prefs) async {
+    for (final e in prefs.entries) {
+      await _pool.execute(
+        '''
+        INSERT INTO server_host_prefs (pref_key, pref_value)
+        VALUES (:k, :v)
+        ON DUPLICATE KEY UPDATE pref_value = VALUES(pref_value)
+        ''',
+        {'k': e.key, 'v': e.value},
+      );
+    }
   }
 
   @override

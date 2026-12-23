@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/routes.dart';
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
+import '../../../application/server/host_panel_sync_controller.dart';
 import '../../../application/workspace/workspace_list_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
@@ -19,6 +20,7 @@ import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/remote_workspace_gateway.dart';
 import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
+import '../../auth/web_auth_gate.dart';
 import 'connect_workspace_form.dart';
 import 'create_workspace_form.dart';
 import 'delete_workspace_dialog.dart';
@@ -156,7 +158,16 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
     );
     if (choice == null || !mounted) return;
     try {
-      await service.delete(ws.id, deleteLocalFiles: choice.deleteLocalFiles);
+      final auth = ref.read(webAuthSessionProvider);
+      final hostSync = ref.read(hostPanelSyncProvider);
+      if (kIsWeb && auth.serverBacked && hostSync.isHostOriginWorkspace(ws)) {
+        await hostSync.deleteHostWorkspace(
+          ws.id,
+          deleteLocalFiles: choice.deleteLocalFiles,
+        );
+      } else {
+        await service.delete(ws.id, deleteLocalFiles: choice.deleteLocalFiles);
+      }
       if (!mounted) return;
       if (_editingWorkspace?.id == ws.id) _closeOverlay();
       await ref.read(workspaceListControllerProvider.notifier).refresh();
@@ -252,12 +263,21 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
     );
     if (confirmed != true || !mounted) return;
     try {
+      final auth = ref.read(webAuthSessionProvider);
+      final hostSync = ref.read(hostPanelSyncProvider);
       for (final ws in workspaces) {
         final removeDisk =
             deleteLocalFiles &&
             ws.deployment == DeploymentType.local &&
             !ws.isDemo;
-        await service.delete(ws.id, deleteLocalFiles: removeDisk);
+        if (kIsWeb && auth.serverBacked && hostSync.isHostOriginWorkspace(ws)) {
+          await hostSync.deleteHostWorkspace(
+            ws.id,
+            deleteLocalFiles: removeDisk,
+          );
+        } else {
+          await service.delete(ws.id, deleteLocalFiles: removeDisk);
+        }
         if (_editingWorkspace?.id == ws.id) _closeOverlay();
       }
       if (!mounted) return;

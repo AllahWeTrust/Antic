@@ -21,7 +21,7 @@ import '../infrastructure/workspace/ssh_workspace_provisioner_stub.dart';
 /// This is the only place that knows about Drift, Dio or platform storage.
 Future<List<Override>> bootstrap() async {
   final db = AppDatabase.open();
-  final repository = DriftWorkspaceRepository(db);
+  final repository = SyncingWorkspaceRepository(DriftWorkspaceRepository(db));
   final agentRepository = SyncingAgentRepository(DriftAgentRepository(db));
   final modelRepository = SyncingModelRepository(DriftModelRepository(db));
   final speechRepository = SyncingSpeechRepository(DriftSpeechRepository(db));

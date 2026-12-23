@@ -1,0 +1,44 @@
+ANTIC Source-Available License (v1.0)
+
+Copyright (c) 2026 ANTIC Contributors. All rights reserved.
+
+1. Grant of Rights (Personal & Internal Commercial Use)
+Permission is hereby granted, free of charge, to any individual or organization
+obtaining a copy of this software and associated documentation files (the
+"Software"), to use, copy, modify, and run the Software solely for:
+  (a) Personal, educational, or non-commercial use; and
+  (b) Internal commercial or business operations (including building products,
+      running workflows, or using the Software internally within your company).
+
+2. Restrictions (No Redistribution, Resale, or Competing Hosted Service)
+You may NOT, without prior written commercial permission from the copyright
+holders:
+  (a) Redistribute, sublicense, publish, or distribute unmodified or modified
+      copies of the Software (in source or binary form) to third parties;
+  (b) Sell, resell, rent, lease, or otherwise commercially transfer the
+      Software or any derivative work based on it;
+  (c) Offer the Software (or a modified version of it) as a hosted, managed,
+      SaaS, or cloud service to third parties, or embed it in a competing
+      commercial product.
+
+3. Contributions
+Any pull request, patch, or contribution intentionally submitted for inclusion
+in the Software is licensed to the copyright holders under these terms and may
+be used, modified, and distributed by the copyright holders without restriction.
+
+4. Third-Party Components
+Third-party libraries and assets remain subject to their respective licenses
+(including the bundled Cinzel font under the SIL Open Font License 1.1 in
+assets/fonts/Cinzel-OFL.txt).
+
+5. No Warranty & Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+For commercial redistribution, white-labeling, or hosted-service licensing,
+contact the repository maintainers at https://github.com/AllahWeTrust/Antic.

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../../domain/platform/tts_service.dart';
+import 'web_speech_bridge.dart';
 
 /// Native desktop TTS implementation backed by:
 /// - Windows: built-in `System.Speech.Synthesis.SpeechSynthesizer` (PowerShell)
@@ -20,8 +21,9 @@ class PlatformTtsService implements TtsService {
   List<TtsVoice>? _cachedVoices;
 
   @override
-  bool get isSupported =>
-      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+  bool get isSupported => kIsWeb
+      ? WebSpeechBridge.isTtsSupported
+      : (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
 
   @override
   TtsPlaybackState get state => _state;
@@ -37,6 +39,11 @@ class PlatformTtsService implements TtsService {
   @override
   Future<List<TtsVoice>> listVoices() async {
     if (!isSupported) return const [];
+    if (kIsWeb) {
+      final voices = await WebSpeechBridge.listVoices();
+      if (voices.isNotEmpty) _cachedVoices = voices;
+      return voices;
+    }
     if (_cachedVoices != null) return _cachedVoices!;
 
     try {
@@ -262,7 +269,32 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     );
 
     try {
-      if (Platform.isWindows) {
+      if (kIsWeb) {
+        await WebSpeechBridge.speak(
+          text: cleaned,
+          voiceId: voiceId ?? _state.selectedVoiceId ?? '',
+          rate: clampedRate,
+          onDone: () {
+            if (_state.activeMessageId == messageId) {
+              _emit(
+                _state.copyWith(
+                  status: TtsPlaybackStatus.idle,
+                  activeMessageId: () => null,
+                ),
+              );
+            }
+          },
+          onError: (err) {
+            _emit(
+              _state.copyWith(
+                status: TtsPlaybackStatus.error,
+                activeMessageId: () => null,
+                errorMessage: () => err,
+              ),
+            );
+          },
+        );
+      } else if (Platform.isWindows) {
         final worker = await _ensureWindowsWorker();
         // Map 0.5x..2.0x to Windows SpeechSynthesizer Rate -5..+5
         final winRate = ((clampedRate - 1.0) * 5).round().clamp(-5, 5);
@@ -330,6 +362,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
   @override
   Future<void> pause() async {
     if (_state.status != TtsPlaybackStatus.playing) return;
+    if (kIsWeb) {
+      await WebSpeechBridge.pauseTts();
+      _emit(_state.copyWith(status: TtsPlaybackStatus.paused));
+      return;
+    }
     if (!kIsWeb && Platform.isWindows && _winWorker != null) {
       _winWorker!.stdin.writeln(jsonEncode({'cmd': 'pause'}));
       await _winWorker!.stdin.flush();
@@ -342,6 +379,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
   @override
   Future<void> resume() async {
     if (_state.status != TtsPlaybackStatus.paused) return;
+    if (kIsWeb) {
+      await WebSpeechBridge.resumeTts();
+      _emit(_state.copyWith(status: TtsPlaybackStatus.playing));
+      return;
+    }
     if (!kIsWeb && Platform.isWindows && _winWorker != null) {
       _winWorker!.stdin.writeln(jsonEncode({'cmd': 'resume'}));
       await _winWorker!.stdin.flush();
@@ -351,7 +393,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
   @override
   Future<void> stop() async {
-    if (!kIsWeb && Platform.isWindows && _winWorker != null) {
+    if (kIsWeb) {
+      await WebSpeechBridge.stopTts();
+    } else if (Platform.isWindows && _winWorker != null) {
       _winWorker!.stdin.writeln(jsonEncode({'cmd': 'stop'}));
       await _winWorker!.stdin.flush();
     }

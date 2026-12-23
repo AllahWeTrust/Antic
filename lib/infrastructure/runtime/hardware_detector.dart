@@ -74,7 +74,7 @@ class HardwareDetector {
 
   Future<HardwareProfile> detect({String? targetDirectoryPath}) async {
     if (kIsWeb) {
-      return const HardwareProfile(
+      return HardwareProfile(
         osName: 'web',
         osVersion: 'browser',
         cpuArch: 'wasm',
@@ -82,8 +82,9 @@ class HardwareDetector {
         totalRamMb: 0,
         availableRamMb: 0,
         availableDiskBytes: 0,
-        gpus: [],
-        detectionNotes: ['Browser runtime — local hardware runs on host server.'],
+        gpus: const [],
+        detectedAt: DateTime.now(),
+        notes: const ['Browser runtime — local hardware runs on host server.'],
       );
     }
     final notes = <String>[];

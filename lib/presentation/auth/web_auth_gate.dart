@@ -9,12 +9,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../application/app_prefs_provider.dart';
-import '../../application/providers.dart';
+import '../../application/server/host_panel_sync_controller.dart';
+import '../../application/server/workspace_sync_bus.dart';
 import '../../application/workspace/workspace_list_controller.dart';
 import '../../core/theme/antic_colors.dart';
 import '../../core/widgets/antic_button.dart';
-import '../../domain/workspace/deployment.dart';
-import '../../domain/workspace/workspace.dart';
 import '../../infrastructure/platform/local_env_loader.dart';
 
 String _hashPasswordSync(({String password, String salt}) args) {
@@ -69,6 +68,7 @@ class WebAuthSessionController extends Notifier<WebAuthSessionState> {
   }
 
   Future<void> signOut() async {
+    await ref.read(hostPanelSyncProvider).deactivate();
     if (state.serverBacked) {
       try {
         final root = _apiBase.trim().replaceAll(RegExp(r'/+$'), '');
@@ -180,58 +180,14 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
 
   String get _serverRoot => _apiBase.trim().replaceAll(RegExp(r'/+$'), '');
 
-  /// When running against an `antic-server` (e.g., PC Cloudflare Tunnel or
-  /// Dokploy/Docker), pulls the server's real workspaces into the local
-  /// [workspaceRepositoryProvider] so the user sees their actual workspaces
-  /// immediately upon login instead of an empty browser IndexedDB.
+  /// Activates bidirectional Host Web Panel sync (global prefs + workspace
+  /// list + `/api/v1/host/ws`) strictly for server-backed Web Panels.
   Future<void> _syncServerWorkspaces() async {
     if (!_serverBacked) return;
-    try {
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 5),
-          receiveTimeout: const Duration(seconds: 5),
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-      final res = await dio.get<dynamic>('$_serverRoot/api/v1/workspaces');
-      if (res.statusCode != 200 || res.data is! Map) return;
-      final list = (res.data as Map)['workspaces'];
-      if (list is! List) return;
-      final repo = ref.read(workspaceRepositoryProvider);
-      final origin = _serverRoot.isNotEmpty
-          ? _serverRoot
-          : (kIsWeb ? Uri.base.origin : '');
-      final now = DateTime.now().toUtc();
-      var synced = 0;
-      for (final raw in list) {
-        if (raw is! Map) continue;
-        final id = raw['id']?.toString() ?? '';
-        final name = raw['name']?.toString() ?? '';
-        if (id.isEmpty || name.isEmpty) continue;
-        final existing = await repo.findById(id);
-        final createdAt =
-            DateTime.tryParse(raw['createdAt']?.toString() ?? '') ?? now;
-        await repo.save(
-          Workspace(
-            id: id,
-            name: name,
-            description: raw['description']?.toString(),
-            deployment: DeploymentType.custom,
-            location: origin.isNotEmpty
-                ? origin
-                : (raw['location']?.toString() ?? ''),
-            status: ConnectionStatus.ready,
-            createdAt: existing?.createdAt ?? createdAt,
-            lastUsedAt: existing?.lastUsedAt ?? now,
-          ),
-        );
-        synced++;
-      }
-      if (synced > 0 && mounted) {
-        ref.invalidate(workspaceListControllerProvider);
-      }
-    } catch (_) {}
+    await ref.read(hostPanelSyncProvider).activate();
+    if (mounted) {
+      ref.invalidate(workspaceListControllerProvider);
+    }
   }
 
   Future<void> _checkAuthStatus() async {
@@ -273,9 +229,11 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                 : '';
             if (isAuth) {
               if (serverName.isNotEmpty) {
-                await ref
-                    .read(appPrefsProvider.notifier)
-                    .setProfileName(serverName);
+                await WorkspaceSyncBus.instance.runHostSuppressed(
+                  () => ref
+                      .read(appPrefsProvider.notifier)
+                      .setProfileName(serverName),
+                );
               }
               if (!mounted) return;
               ref

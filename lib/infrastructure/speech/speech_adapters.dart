@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../../domain/platform/tts_service.dart';
@@ -211,7 +211,12 @@ while (\$true) {
   Future<SpeechCapabilitiesDiscovery> discoverCapabilities(
     SpeechProviderConnection connection,
   ) async {
-    if (kIsWeb || !Platform.isWindows) {
+    if (kIsWeb) {
+      return const SpeechCapabilitiesDiscovery(
+        discoveryNote: 'Browser Web SpeechRecognition (Chrome / Edge).',
+      );
+    }
+    if (!Platform.isWindows) {
       return const SpeechCapabilitiesDiscovery(
         discoveryNote: 'Use whisper.cpp or cloud STT on non-Windows hosts.',
       );

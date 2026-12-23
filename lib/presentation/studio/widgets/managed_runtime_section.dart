@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
+import '../../../application/server/remote_proxy_resolver.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
@@ -11,6 +13,7 @@ import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../domain/runtime/hardware_profile.dart';
 import '../../../domain/runtime/managed_runtime.dart';
 import '../../../domain/workspace/deployment.dart';
+import '../../../domain/workspace/server_address.dart';
 import '../../../infrastructure/runtime/managed_runtime_worker_script.dart';
 
 /// Infrastructure-only ANTIC Managed Inference Runtime management panel
@@ -21,10 +24,12 @@ import '../../../infrastructure/runtime/managed_runtime_worker_script.dart';
 class ManagedRuntimeSection extends ConsumerStatefulWidget {
   const ManagedRuntimeSection({
     super.key,
+    this.workspaceId,
     this.deployment = DeploymentType.local,
     this.remoteHostLabel = '',
   });
 
+  final String? workspaceId;
   final DeploymentType deployment;
   final String remoteHostLabel;
 
@@ -204,36 +209,9 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   Widget build(BuildContext context) {
     AnticColors.of(context);
     if (widget.deployment != DeploymentType.local) {
-      return Container(
-        key: const ValueKey('managed-runtime-panel'),
-        padding: const EdgeInsets.all(Gap.md),
-        decoration: BoxDecoration(
-          color: AnticColors.surfaceInput,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AnticColors.hairline),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.dns_outlined, size: 16, color: AnticColors.emerald),
-                const SizedBox(width: 6),
-                const Text(
-                  'Self-Hosted Server Inference Runtimes',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Inference runtimes for this workspace execute on the workspace host '
-              '${widget.remoteHostLabel.isNotEmpty ? "(${widget.remoteHostLabel})" : "server"}, '
-              'not on this local client machine.',
-              style: TextStyle(fontSize: 11.5, color: AnticColors.textSecondary),
-            ),
-          ],
-        ),
+      return _RemoteHostRuntimePanel(
+        workspaceId: widget.workspaceId,
+        remoteHostLabel: widget.remoteHostLabel,
       );
     }
     final asyncState = ref.watch(managedRuntimeStateProvider);
@@ -1028,6 +1006,491 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                     rt.logs.reversed.take(30).toList().reversed.join('\n'),
                     style: TextStyle(
                       fontSize: 10,
+                      fontFamily: 'monospace',
+                      color: AnticColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Interactive Host Inference Runtime controller for Web & remote workspaces.
+/// Queries `/api/v1/runtime/status` and executes install/start/stop/update/
+/// repair/remote-GPU actions directly on the connected workspace host via
+/// `/api/v1/runtime/action`.
+class _RemoteHostRuntimePanel extends ConsumerStatefulWidget {
+  const _RemoteHostRuntimePanel({
+    required this.workspaceId,
+    required this.remoteHostLabel,
+  });
+
+  final String? workspaceId;
+  final String remoteHostLabel;
+
+  @override
+  ConsumerState<_RemoteHostRuntimePanel> createState() =>
+      _RemoteHostRuntimePanelState();
+}
+
+class _RemoteHostRuntimePanelState
+    extends ConsumerState<_RemoteHostRuntimePanel> {
+  bool _loading = true;
+  bool _busy = false;
+  bool _showRemoteGpu = false;
+  bool _showLogs = false;
+  String? _error;
+  Map<String, dynamic>? _data;
+  final _remoteUrlCtrl = TextEditingController();
+  final _remoteKeyCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_refresh);
+  }
+
+  @override
+  void dispose() {
+    _remoteUrlCtrl.dispose();
+    _remoteKeyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<({String origin, String token})?> _resolveHost() async {
+    final loc = widget.remoteHostLabel.trim();
+    if (loc.isEmpty) return null;
+    String origin;
+    try {
+      origin = parseServerAddress(loc).origin;
+    } catch (_) {
+      return null;
+    }
+    final ws = widget.workspaceId != null
+        ? await ref
+            .read(workspaceRepositoryProvider)
+            .findById(widget.workspaceId!)
+        : null;
+    final token = await RemoteProxyResolver.resolveAuthToken(
+      prefsStore: ref.read(appPrefsStoreProvider),
+      workspace: ws,
+      serverOrigin: origin,
+    );
+    return (origin: origin, token: token);
+  }
+
+  Future<void> _refresh() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = _data == null;
+      _error = null;
+    });
+    final host = await _resolveHost();
+    if (host == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Invalid host address (${widget.remoteHostLabel}).';
+        });
+      }
+      return;
+    }
+    try {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 15),
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final res = await dio.get<dynamic>(
+        '${host.origin}/api/v1/runtime/status?_ts=${DateTime.now().millisecondsSinceEpoch}',
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+          },
+        ),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200 && res.data is Map) {
+        setState(() {
+          _data = Map<String, dynamic>.from(res.data as Map);
+          _loading = false;
+          _error = null;
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _error = (res.data is Map ? (res.data as Map)['error']?.toString() : null) ??
+              'Host returned HTTP ${res.statusCode}';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not query host runtime: ${e.toString().replaceFirst('Exception: ', '')}';
+      });
+    }
+  }
+
+  Future<void> _runAction(
+    String action, {
+    Map<String, dynamic> extra = const {},
+  }) async {
+    final host = await _resolveHost();
+    if (host == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(minutes: 10),
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final res = await dio.post<dynamic>(
+        '${host.origin}/api/v1/runtime/action',
+        data: {'action': action, ...extra},
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+          },
+        ),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200 && res.data is Map) {
+        setState(() {
+          _data = Map<String, dynamic>.from(res.data as Map);
+          _busy = false;
+          _error = null;
+        });
+      } else {
+        setState(() {
+          _busy = false;
+          _error = (res.data is Map ? (res.data as Map)['error']?.toString() : null) ??
+              'Action "$action" failed (HTTP ${res.statusCode}).';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final statusWire = _data?['status']?.toString() ?? 'not_installed';
+    final status = ManagedRuntimeStatus.fromWire(statusWire);
+    final statusLabel = _data?['statusLabel']?.toString() ?? status.label;
+    final canManage = _data?['canManage'] == true;
+    final activeEndpoint = _data?['activeEndpointUrl']?.toString() ?? '';
+    final remoteWorkerUrl = _data?['remoteWorkerUrl']?.toString() ?? '';
+    final hostLastError = _data?['lastError']?.toString();
+    final hw = _data?['hardware'] is Map
+        ? Map<String, dynamic>.from(_data!['hardware'] as Map)
+        : null;
+    final pkgs = _data?['installedPackages'] is Map
+        ? Map<String, dynamic>.from(_data!['installedPackages'] as Map)
+        : const <String, dynamic>{};
+    final logs = _data?['logs'] is List
+        ? (_data!['logs'] as List).map((e) => e.toString()).toList()
+        : const <String>[];
+
+    final statusCol = switch (status) {
+      ManagedRuntimeStatus.runningHealthy => AnticColors.emerald,
+      ManagedRuntimeStatus.installedStopped => AnticColors.softEmerald,
+      ManagedRuntimeStatus.installing ||
+      ManagedRuntimeStatus.starting ||
+      ManagedRuntimeStatus.updating ||
+      ManagedRuntimeStatus.repairing => AnticColors.heritageGold,
+      ManagedRuntimeStatus.degraded ||
+      ManagedRuntimeStatus.error ||
+      ManagedRuntimeStatus.unsupportedHardware => AnticColors.danger,
+      _ => AnticColors.textMuted,
+    };
+
+    final gpus = hw?['gpus'] is List
+        ? (hw!['gpus'] as List).whereType<Map>().toList()
+        : const <Map>[];
+    final hwSummary = hw == null
+        ? null
+        : [
+            if ((hw['osName']?.toString() ?? '').isNotEmpty)
+              hw['osName'].toString().toUpperCase(),
+            if ((hw['cpuCores'] as num? ?? 0) > 0) '${hw['cpuCores']} CPU cores',
+            if ((hw['totalRamMb'] as num? ?? 0) > 0)
+              '${((hw['totalRamMb'] as num) / 1024).toStringAsFixed(0)} GB RAM',
+            if (gpus.isNotEmpty)
+              gpus
+                  .map(
+                    (g) =>
+                        '${g['name'] ?? 'GPU'}${(g['vramMb'] as num? ?? 0) > 0 ? ' (${((g['vramMb'] as num) / 1024).toStringAsFixed(0)} GB)' : ''}',
+                  )
+                  .join(', '),
+          ].join(' · ');
+
+    return Container(
+      key: const ValueKey('managed-runtime-panel'),
+      padding: const EdgeInsets.all(Gap.md),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceInput,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.dns_outlined, size: 16, color: AnticColors.emerald),
+                  const SizedBox(width: 6),
+                  const Text(
+                    'Host Inference Runtimes',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: statusCol.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AnticRadii.pill),
+                      border: Border.all(
+                        color: statusCol.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Text(
+                      _loading ? 'Checking…' : statusLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: statusCol,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: 'Refresh host runtime status',
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    onPressed: _busy ? null : _refresh,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Runs on workspace host (${widget.remoteHostLabel}) — configurable directly from Web.',
+            style: TextStyle(fontSize: 11.5, color: AnticColors.textSecondary),
+          ),
+          if (hwSummary != null && hwSummary.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Host Hardware: $hwSummary',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: AnticColors.textPrimary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+          if (activeEndpoint.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Active Runtime Endpoint: $activeEndpoint',
+              style: TextStyle(
+                fontSize: 11,
+                fontFamily: 'monospace',
+                color: AnticColors.textMuted,
+              ),
+            ),
+          ],
+          if (pkgs.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Packages: ${pkgs.entries.map((e) => '${e.key} ${e.value}').join(' · ')}',
+              style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
+            ),
+          ],
+          if (_error != null || (hostLastError != null && hostLastError.isNotEmpty)) ...[
+            const SizedBox(height: Gap.sm),
+            InlineMessage.error(_error ?? hostLastError!),
+          ],
+          if (canManage) ...[
+            const SizedBox(height: Gap.md),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (!status.isInstalled)
+                  AnticButton(
+                    key: const ValueKey('remote-runtime-install'),
+                    label: 'Install Runtime on Host',
+                    icon: Icons.download_rounded,
+                    busy: _busy,
+                    onPressed: _busy ? null : () => _runAction('install'),
+                  )
+                else if (status != ManagedRuntimeStatus.runningHealthy)
+                  AnticButton(
+                    key: const ValueKey('remote-runtime-start'),
+                    label: 'Start Runtime',
+                    icon: Icons.play_arrow_rounded,
+                    busy: _busy,
+                    onPressed: _busy ? null : () => _runAction('start'),
+                  )
+                else
+                  AnticButton(
+                    key: const ValueKey('remote-runtime-stop'),
+                    label: 'Stop Runtime',
+                    icon: Icons.stop_rounded,
+                    variant: AnticButtonVariant.outline,
+                    busy: _busy,
+                    onPressed: _busy ? null : () => _runAction('stop'),
+                  ),
+                if (status.isInstalled) ...[
+                  AnticButton(
+                    label: 'Update',
+                    icon: Icons.system_update_alt_rounded,
+                    variant: AnticButtonVariant.outline,
+                    onPressed: _busy ? null : () => _runAction('update'),
+                  ),
+                  AnticButton(
+                    label: 'Repair',
+                    icon: Icons.build_outlined,
+                    variant: AnticButtonVariant.outline,
+                    onPressed: _busy ? null : () => _runAction('repair'),
+                  ),
+                ],
+                AnticButton(
+                  label: _showRemoteGpu ? 'Hide Remote GPU' : 'Remote GPU Worker',
+                  icon: Icons.cloud_outlined,
+                  variant: AnticButtonVariant.ghost,
+                  onPressed: () =>
+                      setState(() => _showRemoteGpu = !_showRemoteGpu),
+                ),
+                if (logs.isNotEmpty)
+                  AnticButton(
+                    label: _showLogs ? 'Hide Logs' : 'Host Logs',
+                    icon: Icons.terminal_rounded,
+                    variant: AnticButtonVariant.ghost,
+                    onPressed: () => setState(() => _showLogs = !_showLogs),
+                  ),
+              ],
+            ),
+            if (_showRemoteGpu) ...[
+              const SizedBox(height: Gap.sm),
+              Container(
+                padding: const EdgeInsets.all(Gap.sm),
+                decoration: BoxDecoration(
+                  color: AnticColors.obsidian.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AnticColors.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (remoteWorkerUrl.isNotEmpty) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Connected Remote GPU: $remoteWorkerUrl',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AnticColors.emerald,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _runAction('disconnect_remote'),
+                            child: const Text('Disconnect'),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      TextField(
+                        controller: _remoteUrlCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Remote GPU Worker URL',
+                          hintText: 'https://gpu-worker.yourdomain.com',
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _remoteKeyCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Worker API Key (optional)',
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: AnticButton(
+                          label: 'Connect Remote GPU',
+                          icon: Icons.link_rounded,
+                          busy: _busy,
+                          onPressed: _busy
+                              ? null
+                              : () => _runAction(
+                                    'connect_remote',
+                                    extra: {
+                                      'url': _remoteUrlCtrl.text.trim(),
+                                      'apiKey': _remoteKeyCtrl.text.trim(),
+                                    },
+                                  ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            if (_showLogs && logs.isNotEmpty) ...[
+              const SizedBox(height: Gap.sm),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 140),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AnticColors.obsidian,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AnticColors.hairline),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    logs.join('\n'),
+                    style: TextStyle(
+                      fontSize: 10.5,
                       fontFamily: 'monospace',
                       color: AnticColors.textSecondary,
                     ),

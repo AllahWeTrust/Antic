@@ -158,6 +158,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
             oldConv.temperature != newConv.temperature ||
             oldConv.topP != newConv.topP ||
             oldConv.maxTokens != newConv.maxTokens ||
+            oldConv.reasoningEffort != newConv.reasoningEffort ||
             oldConv.mode != newConv.mode ||
             oldConv.systemPrompt != newConv.systemPrompt);
     if (oldWidget.hub.activePlaygroundConvId !=

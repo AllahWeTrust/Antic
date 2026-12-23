@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +17,7 @@ import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../domain/workspace/deployment.dart';
+import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../domain/workspace/workspace_manifest.dart';
 import '../../auth/web_auth_gate.dart';
@@ -59,6 +61,13 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
     AnticColors.of(context);
     final prefs = ref.watch(appPrefsProvider);
     final prefsCtrl = ref.read(appPrefsProvider.notifier);
+    if (_nameCtrl.text != prefs.displayName &&
+        !FocusScope.of(context).hasFocus) {
+      _nameCtrl.value = TextEditingValue(
+        text: prefs.displayName,
+        selection: TextSelection.collapsed(offset: prefs.displayName.length),
+      );
+    }
 
     return AnticKeyboardScrollScope(
       builder: (context, scrollCtrl) => SingleChildScrollView(
@@ -187,8 +196,9 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
               ),
               const SizedBox(height: Gap.lg),
 
-              // 2. Remote Access & System Tray (Desktop only)
+              // 2. Remote Access & System Tray (Desktop) OR Connected Server & API Keys (Web)
               const _RemoteAccessAndTrayCard(),
+              if (kIsWeb) const _WebRemoteAccessCard(),
 
               // 3. Active Theme Mode
               AnticPanel(
@@ -1516,6 +1526,396 @@ class _CopyableFieldRow extends StatelessWidget {
             onPressed: onCopy,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Web-only Remote Access & API Keys card shown in App Settings:
+/// - On a server-backed Web Panel (e.g. Cloudflare Tunnel / Dokploy): displays
+///   the active Server URL and lets the user create, copy, and revoke Personal
+///   Access Tokens via `/api/v1/auth/tokens`.
+/// - On a static Web Client (e.g. Vercel): displays connected remote server
+///   URLs and their saved Access Tokens (masked with reveal & copy).
+class _WebRemoteAccessCard extends ConsumerStatefulWidget {
+  const _WebRemoteAccessCard();
+
+  @override
+  ConsumerState<_WebRemoteAccessCard> createState() =>
+      _WebRemoteAccessCardState();
+}
+
+class _WebRemoteAccessCardState extends ConsumerState<_WebRemoteAccessCard> {
+  static const _apiBase = String.fromEnvironment('ANTIC_API_BASE_URL');
+
+  bool _loading = true;
+  bool _creating = false;
+  String? _error;
+  String? _newlyCreatedToken;
+  final _tokenNameCtrl = TextEditingController();
+  final Set<String> _revealedKeys = {};
+  List<Map<String, dynamic>> _serverTokens = const [];
+  List<({String name, String url, String token})> _connectedRemotes = const [];
+
+  String get _serverRoot {
+    final base = _apiBase.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isNotEmpty) return base;
+    return kIsWeb ? Uri.base.origin : '';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_load);
+  }
+
+  @override
+  void dispose() {
+    _tokenNameCtrl.dispose();
+    super.dispose();
+  }
+
+  void _copy(String label, String value) {
+    if (value.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: value));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$label copied to clipboard.')),
+    );
+  }
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final auth = ref.read(webAuthSessionProvider);
+    try {
+      if (auth.serverBacked) {
+        final dio = Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 6),
+            receiveTimeout: const Duration(seconds: 6),
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        final res = await dio.get<dynamic>('$_serverRoot/api/v1/auth/tokens');
+        if (!mounted) return;
+        if (res.statusCode == 200 && res.data is Map) {
+          final raw = (res.data as Map)['tokens'];
+          final list = raw is List
+              ? raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList()
+              : <Map<String, dynamic>>[];
+          setState(() {
+            _serverTokens = list;
+            _loading = false;
+          });
+          return;
+        }
+        setState(() {
+          _loading = false;
+          _error = 'Could not load API keys (HTTP ${res.statusCode}).';
+        });
+        return;
+      }
+
+      // Static Web Client: list connected remote workspaces & their saved tokens
+      final wsSvc = ref.read(workspaceServiceProvider);
+      final store = ref.read(appPrefsStoreProvider);
+      final page = await wsSvc.fetchPage(limit: 200);
+      final all = page.items;
+      final remotes = <({String name, String url, String token})>[];
+      for (final ws in all) {
+        if (ws.deployment != DeploymentType.custom &&
+            ws.deployment != DeploymentType.cloud) {
+          continue;
+        }
+        final loc = ws.location.trim();
+        if (loc.isEmpty) continue;
+        var origin = loc;
+        try {
+          origin = parseServerAddress(loc).origin;
+        } catch (_) {}
+        final tok = (await store.read('remote_token_ws_${ws.id}'))?.trim() ??
+            (await store.read('remote_token_$origin'))?.trim() ??
+            '';
+        remotes.add((name: ws.name, url: origin, token: tok));
+      }
+      if (!mounted) return;
+      setState(() {
+        _connectedRemotes = remotes;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _createToken() async {
+    final name = _tokenNameCtrl.text.trim().isEmpty
+        ? 'Web Key'
+        : _tokenNameCtrl.text.trim();
+    setState(() {
+      _creating = true;
+      _error = null;
+      _newlyCreatedToken = null;
+    });
+    try {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 6),
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      final res = await dio.post<dynamic>(
+        '$_serverRoot/api/v1/auth/tokens',
+        data: {'name': name},
+      );
+      if (!mounted) return;
+      if (res.statusCode == 201 && res.data is Map) {
+        final rawTok = (res.data as Map)['token']?.toString() ?? '';
+        _tokenNameCtrl.clear();
+        setState(() {
+          _newlyCreatedToken = rawTok;
+          _creating = false;
+        });
+        await _load();
+      } else {
+        setState(() {
+          _creating = false;
+          _error = (res.data is Map ? (res.data as Map)['error']?.toString() : null) ??
+              'Failed to create API key (HTTP ${res.statusCode}).';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _creating = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _revokeToken(String id) async {
+    try {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 6),
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      await dio.delete<dynamic>('$_serverRoot/api/v1/auth/tokens/$id');
+      await _load();
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = ref.watch(webAuthSessionProvider);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Gap.lg),
+      child: AnticPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Remote Access & API Keys',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                _StatusBadge(
+                  active: auth.serverBacked || _connectedRemotes.isNotEmpty,
+                  label: auth.serverBacked
+                      ? 'Connected Server'
+                      : '${_connectedRemotes.length} Connected',
+                ),
+              ],
+            ),
+            const SizedBox(height: Gap.xs),
+            Text(
+              auth.serverBacked
+                  ? 'Use this Server URL and a Personal Access Token to connect ANTIC Desktop, Vercel Web, or external tools to this server.'
+                  : 'Connected ANTIC servers and saved Access Tokens stored in this browser.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: Gap.md),
+            if (_error != null) ...[
+              InlineMessage.error(_error!),
+              const SizedBox(height: Gap.sm),
+            ],
+            if (auth.serverBacked) ...[
+              _CopyableFieldRow(
+                label: 'Server URL',
+                value: _serverRoot,
+                highlight: true,
+                onCopy: () => _copy('Server URL', _serverRoot),
+              ),
+              const SizedBox(height: Gap.md),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const ValueKey('web-new-api-key-name'),
+                      controller: _tokenNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'New API Key Name',
+                        hintText: 'e.g. Laptop / Vercel / CLI',
+                      ),
+                      onSubmitted: (_) => _createToken(),
+                    ),
+                  ),
+                  const SizedBox(width: Gap.sm),
+                  AnticButton(
+                    key: const ValueKey('web-create-api-key'),
+                    label: 'Create Key',
+                    icon: Icons.key_rounded,
+                    busy: _creating,
+                    onPressed: _creating ? null : _createToken,
+                  ),
+                ],
+              ),
+              if (_newlyCreatedToken != null &&
+                  _newlyCreatedToken!.isNotEmpty) ...[
+                const SizedBox(height: Gap.sm),
+                _CopyableFieldRow(
+                  label: 'New API Key (copy now — shown once)',
+                  value: _newlyCreatedToken!,
+                  highlight: true,
+                  onCopy: () => _copy('API Key', _newlyCreatedToken!),
+                ),
+              ],
+              const SizedBox(height: Gap.md),
+              if (_loading)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(8),
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else if (_serverTokens.isEmpty)
+                Text(
+                  'No personal API keys created yet.',
+                  style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
+                )
+              else
+                for (final t in _serverTokens)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AnticColors.obsidian.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(AnticRadii.control),
+                        border: Border.all(color: AnticColors.hairline),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  t['name']?.toString() ?? 'API Key',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  '${t['prefix'] ?? 'antic_'}••••••••',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontFamily: 'monospace',
+                                    color: AnticColors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                _revokeToken(t['id']?.toString() ?? ''),
+                            child: Text(
+                              'Revoke',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AnticColors.danger,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+            ] else ...[
+              if (_loading)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(8),
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else if (_connectedRemotes.isEmpty)
+                Text(
+                  'No remote servers connected yet. Use "Connect to Workspace" on the home screen to link a Desktop or self-hosted ANTIC server.',
+                  style: TextStyle(fontSize: 12.5, color: AnticColors.textMuted),
+                )
+              else
+                for (var i = 0; i < _connectedRemotes.length; i++) ...[
+                  _CopyableFieldRow(
+                    label: '${_connectedRemotes[i].name} — Server URL',
+                    value: _connectedRemotes[i].url,
+                    highlight: true,
+                    onCopy: () => _copy('Server URL', _connectedRemotes[i].url),
+                  ),
+                  if (_connectedRemotes[i].token.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    _CopyableFieldRow(
+                      label: '${_connectedRemotes[i].name} — Access Token',
+                      value: _revealedKeys.contains('tok_$i')
+                          ? _connectedRemotes[i].token
+                          : '•' * 24,
+                      onCopy: () =>
+                          _copy('Access Token', _connectedRemotes[i].token),
+                      trailing: [
+                        IconButton(
+                          tooltip: _revealedKeys.contains('tok_$i')
+                              ? 'Hide'
+                              : 'Reveal',
+                          icon: Icon(
+                            _revealedKeys.contains('tok_$i')
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                            size: 16,
+                          ),
+                          onPressed: () => setState(() {
+                            if (!_revealedKeys.remove('tok_$i')) {
+                              _revealedKeys.add('tok_$i');
+                            }
+                          }),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (i < _connectedRemotes.length - 1)
+                    const SizedBox(height: Gap.sm),
+                ],
+            ],
+          ],
+        ),
       ),
     );
   }

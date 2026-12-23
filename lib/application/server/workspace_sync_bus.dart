@@ -7,6 +7,10 @@ import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
 import '../../domain/speech/speech_entities.dart';
 import '../../domain/speech/speech_repository.dart';
+import '../../domain/workspace/deployment.dart';
+import '../../domain/workspace/workspace.dart';
+import '../../domain/workspace/workspace_query.dart';
+import '../../domain/workspace/workspace_repository.dart';
 
 /// Live ephemeral streaming snapshot relayed over WebSocket between Desktop
 /// and connected Web clients so both devices render the exact same live
@@ -77,7 +81,18 @@ class WorkspaceSyncBus {
       StreamController<LiveAgentStreamSnapshot>.broadcast();
   final StreamController<LiveAgentStreamSnapshot> _remoteStreamDeltaController =
       StreamController<LiveAgentStreamSnapshot>.broadcast();
+  final StreamController<void> _hostPrefsController =
+      StreamController<void>.broadcast();
+  final StreamController<void> _remoteHostPrefsAppliedController =
+      StreamController<void>.broadcast();
+  final StreamController<void> _hostWorkspacesController =
+      StreamController<void>.broadcast();
+  final StreamController<void> _remoteHostWorkspacesAppliedController =
+      StreamController<void>.broadcast();
+  final StreamController<void> _remoteRuntimeChangedController =
+      StreamController<void>.broadcast();
   final Map<String, int> _suppressed = {};
+  int _hostSuppressed = 0;
 
   Stream<String> get stream => _controller.stream;
 
@@ -93,8 +108,27 @@ class WorkspaceSyncBus {
   Stream<LiveAgentStreamSnapshot> get remoteStreamDeltaStream =>
       _remoteStreamDeltaController.stream;
 
+  /// Fires on local Global App Settings changes (profile, theme, palettes).
+  Stream<void> get hostPrefsStream => _hostPrefsController.stream;
+
+  /// Fires when remote Global App Settings were applied from Host <-> Web Panel.
+  Stream<void> get remoteHostPrefsAppliedStream =>
+      _remoteHostPrefsAppliedController.stream;
+
+  /// Fires on local Workspace registry changes (create / edit / delete).
+  Stream<void> get hostWorkspacesStream => _hostWorkspacesController.stream;
+
+  /// Fires when remote Workspace registry changes were applied.
+  Stream<void> get remoteHostWorkspacesAppliedStream =>
+      _remoteHostWorkspacesAppliedController.stream;
+
+  /// Fires when the Host's Managed Inference Runtime state changed over WS.
+  Stream<void> get remoteRuntimeChangedStream =>
+      _remoteRuntimeChangedController.stream;
+
   bool isSuppressed(String workspaceId) => (_suppressed[workspaceId] ?? 0) > 0;
   bool get hasAnySuppression => _suppressed.isNotEmpty;
+  bool get isHostSuppressed => _hostSuppressed > 0;
 
   void emit(String workspaceId) {
     if (workspaceId.isEmpty || isSuppressed(workspaceId)) return;
@@ -117,6 +151,43 @@ class WorkspaceSyncBus {
   void notifyRemoteStreamDelta(LiveAgentStreamSnapshot snapshot) {
     if (!_remoteStreamDeltaController.isClosed) {
       _remoteStreamDeltaController.add(snapshot);
+    }
+  }
+
+  void emitHostPrefsChanged() {
+    if (isHostSuppressed) return;
+    if (!_hostPrefsController.isClosed) _hostPrefsController.add(null);
+  }
+
+  void notifyRemoteHostPrefsApplied() {
+    if (!_remoteHostPrefsAppliedController.isClosed) {
+      _remoteHostPrefsAppliedController.add(null);
+    }
+  }
+
+  void emitHostWorkspacesChanged() {
+    if (isHostSuppressed) return;
+    if (!_hostWorkspacesController.isClosed) _hostWorkspacesController.add(null);
+  }
+
+  void notifyRemoteHostWorkspacesApplied() {
+    if (!_remoteHostWorkspacesAppliedController.isClosed) {
+      _remoteHostWorkspacesAppliedController.add(null);
+    }
+  }
+
+  void notifyRemoteRuntimeChanged() {
+    if (!_remoteRuntimeChangedController.isClosed) {
+      _remoteRuntimeChangedController.add(null);
+    }
+  }
+
+  Future<T> runHostSuppressed<T>(Future<T> Function() fn) async {
+    _hostSuppressed++;
+    try {
+      return await fn();
+    } finally {
+      _hostSuppressed = _hostSuppressed > 0 ? _hostSuppressed - 1 : 0;
     }
   }
 
@@ -569,5 +640,49 @@ class SyncingSpeechRepository implements SpeechRepository {
   Future<void> saveSettings(WorkspaceSpeechSettings settings) async {
     await _inner.saveSettings(settings);
     WorkspaceSyncBus.instance.emit(settings.workspaceId);
+  }
+}
+
+/// Decorator over [WorkspaceRepository] that notifies [WorkspaceSyncBus] when
+/// workspaces are created, edited, or deleted.
+class SyncingWorkspaceRepository implements WorkspaceRepository {
+  SyncingWorkspaceRepository(this._inner);
+
+  final WorkspaceRepository _inner;
+
+  @override
+  Future<WorkspacePage> fetchPage({
+    WorkspaceQuery query = const WorkspaceQuery(),
+    String? cursor,
+    int limit = 20,
+  }) => _inner.fetchPage(query: query, cursor: cursor, limit: limit);
+
+  @override
+  Future<Workspace?> findById(String id) => _inner.findById(id);
+
+  @override
+  Future<Workspace?> findByLocation(
+    DeploymentType deployment,
+    String location,
+  ) => _inner.findByLocation(deployment, location);
+
+  @override
+  Future<void> save(Workspace workspace) async {
+    await _inner.save(workspace);
+    WorkspaceSyncBus.instance.emitHostWorkspacesChanged();
+    WorkspaceSyncBus.instance.emit(workspace.id);
+  }
+
+  @override
+  Future<void> markUsed(String id, DateTime at) => _inner.markUsed(id, at);
+
+  @override
+  Future<void> updateStatus(String id, ConnectionStatus status) =>
+      _inner.updateStatus(id, status);
+
+  @override
+  Future<void> delete(String id) async {
+    await _inner.delete(id);
+    WorkspaceSyncBus.instance.emitHostWorkspacesChanged();
   }
 }

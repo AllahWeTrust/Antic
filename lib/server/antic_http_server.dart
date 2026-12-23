@@ -45,11 +45,17 @@ class AnticServer {
     this.storeOverride,
     this.onListWorkspaces,
     this.onCreateWorkspace,
+    this.onUpdateWorkspace,
+    this.onDeleteWorkspace,
+    this.onGetHostPrefs,
+    this.onSaveHostPrefs,
     this.onGetWorkspaceAgents,
     this.onSaveWorkspaceAgents,
     this.onExportWorkspaceSync,
     this.onImportWorkspaceSync,
     this.onEnsureDiffusersRuntime,
+    this.onGetRuntimeStatus,
+    this.onRunRuntimeAction,
     this.onWorkspaceStreamDelta,
   });
 
@@ -83,6 +89,16 @@ class AnticServer {
     required String name,
     String? description,
   })? onCreateWorkspace;
+  final Future<Map<String, dynamic>?> Function(
+    String id, {
+    required String name,
+    String? description,
+  })? onUpdateWorkspace;
+  final Future<bool> Function(String id, {bool deleteLocalFiles})?
+      onDeleteWorkspace;
+  final Future<Map<String, String>> Function()? onGetHostPrefs;
+  final Future<Map<String, String>> Function(Map<String, String> prefs)?
+      onSaveHostPrefs;
   final Future<Map<String, dynamic>> Function(String workspaceId)?
       onGetWorkspaceAgents;
   final Future<void> Function(
@@ -97,6 +113,11 @@ class AnticServer {
   )? onImportWorkspaceSync;
   final Future<Map<String, dynamic>> Function(String workspaceId)?
       onEnsureDiffusersRuntime;
+  final Future<Map<String, dynamic>> Function()? onGetRuntimeStatus;
+  final Future<Map<String, dynamic>> Function(
+    String action,
+    Map<String, dynamic> params,
+  )? onRunRuntimeAction;
   final void Function(String workspaceId, Map<String, dynamic> payload)?
       onWorkspaceStreamDelta;
 
@@ -114,6 +135,88 @@ class AnticServer {
   final Map<String, ({String kind, DateTime expiresAt, String rpId, String origin})>
       _webAuthnChallenges = {};
   final Map<String, Set<WebSocket>> _workspaceSockets = {};
+  final Set<WebSocket> _hostSockets = {};
+
+  /// Broadcasts global host settings (profile name, theme mode, palettes) to
+  /// all connected same-origin Host Web Panel clients (`/api/v1/host/ws`).
+  void broadcastHostPrefsChanged(
+    Map<String, String> prefs, {
+    WebSocket? exclude,
+  }) {
+    if (_hostSockets.isEmpty) return;
+    final msg = jsonEncode({
+      'type': 'host_prefs_changed',
+      'prefs': prefs,
+      'ts': DateTime.now().toUtc().toIso8601String(),
+    });
+    final dead = <WebSocket>[];
+    for (final ws in _hostSockets) {
+      if (ws == exclude) continue;
+      try {
+        ws.add(msg);
+      } catch (_) {
+        dead.add(ws);
+      }
+    }
+    for (final d in dead) {
+      _hostSockets.remove(d);
+    }
+  }
+
+  /// Broadcasts host runtime state changes (Start/Stop/Auto-update/Hardware
+  /// Scale/Install) to all connected Web & remote workspace clients.
+  void broadcastRuntimeChanged() {
+    final msg = jsonEncode({
+      'type': 'runtime_changed',
+      'ts': DateTime.now().toUtc().toIso8601String(),
+    });
+    final deadHost = <WebSocket>[];
+    for (final ws in _hostSockets) {
+      try {
+        ws.add(msg);
+      } catch (_) {
+        deadHost.add(ws);
+      }
+    }
+    for (final d in deadHost) {
+      _hostSockets.remove(d);
+    }
+    for (final sockets in _workspaceSockets.values) {
+      final dead = <WebSocket>[];
+      for (final ws in sockets) {
+        try {
+          ws.add(msg);
+        } catch (_) {
+          dead.add(ws);
+        }
+      }
+      for (final d in dead) {
+        sockets.remove(d);
+      }
+    }
+  }
+
+  /// Broadcasts workspace list changes (create / edit / delete) to all
+  /// connected same-origin Host Web Panel clients (`/api/v1/host/ws`).
+  void broadcastHostWorkspacesChanged({WebSocket? exclude}) {
+    if (_hostSockets.isEmpty) return;
+    final msg = jsonEncode({
+      'type': 'host_workspaces_changed',
+      'ts': DateTime.now().toUtc().toIso8601String(),
+    });
+    final dead = <WebSocket>[];
+    for (final ws in _hostSockets) {
+      if (ws == exclude) continue;
+      try {
+        ws.add(msg);
+      } catch (_) {
+        dead.add(ws);
+      }
+    }
+    for (final d in dead) {
+      _hostSockets.remove(d);
+    }
+  }
 
   /// Broadcasts a real-time change notification over WebSocket to all remote
   /// clients subscribed to [workspaceId] so they pull fresh state immediately.
@@ -347,8 +450,10 @@ class AnticServer {
   Future<void> stop() async {
     final allSockets = [
       for (final set in _workspaceSockets.values) ...set,
+      ..._hostSockets,
     ];
     _workspaceSockets.clear();
+    _hostSockets.clear();
     for (final ws in allSockets) {
       try {
         await ws.close();
@@ -385,7 +490,7 @@ class AnticServer {
     );
     res.headers.set(
       'Access-Control-Allow-Headers',
-      'Accept, Authorization, Content-Type, Range, X-Antic-Token',
+      'Accept, Authorization, Cache-Control, Content-Type, Range, X-Antic-Token',
     );
     res.headers.set(
       'Access-Control-Expose-Headers',
@@ -510,7 +615,10 @@ class AnticServer {
 
   Future<void> _handleRequest(HttpRequest req) async {
     final res = req.response;
-    _applyCors(req, res);
+    final isWsUpgrade = WebSocketTransformer.isUpgradeRequest(req);
+    if (!isWsUpgrade) {
+      _applyCors(req, res);
+    }
 
     if (req.method == 'OPTIONS') {
       res.statusCode = HttpStatus.noContent;
@@ -717,7 +825,13 @@ class AnticServer {
         return;
       }
 
-      // 2d. Real-time Workspace Sync WebSocket (`/api/v1/workspaces/<id>/ws`)
+      // 2d. Real-time Host Web Panel WebSocket (`/api/v1/host/ws`)
+      if (path == '/api/v1/host/ws') {
+        await _handleHostWebSocket(req);
+        return;
+      }
+
+      // 2e. Real-time Workspace Sync WebSocket (`/api/v1/workspaces/<id>/ws`)
       if (path.startsWith('/api/v1/workspaces/') && path.endsWith('/ws')) {
         final wsId = Uri.decodeComponent(
           path.substring(
@@ -1256,6 +1370,55 @@ class AnticServer {
           return;
         }
 
+        // Global Host App Settings (`/api/v1/host/prefs`) — used strictly by
+        // the exposed Host Web Panel (never by external single-workspace clients).
+        if (path == '/api/v1/host/prefs') {
+          if (req.method == 'GET') {
+            final prefs = onGetHostPrefs != null
+                ? await onGetHostPrefs!()
+                : await _store!.getHostPrefs();
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'prefs': prefs,
+            });
+            return;
+          }
+          if (req.method == 'PUT' || req.method == 'POST') {
+            final rawBody = await utf8.decoder.bind(req).join();
+            final body = rawBody.trim().isEmpty
+                ? const <String, dynamic>{}
+                : (jsonDecode(rawBody) as Map<String, dynamic>);
+            final rawPrefs = body['prefs'] is Map ? (body['prefs'] as Map) : body;
+            const allowedKeys = {
+              'profile_name',
+              'theme_mode',
+              'dark_palette_json',
+              'light_palette_json',
+            };
+            final clean = <String, String>{};
+            for (final e in rawPrefs.entries) {
+              final k = e.key.toString();
+              if (allowedKeys.contains(k) && e.value != null) {
+                clean[k] = e.value.toString();
+              }
+            }
+            final saved = onSaveHostPrefs != null
+                ? await onSaveHostPrefs!(clean)
+                : await () async {
+                    await _store!.saveHostPrefs(clean);
+                    return _store!.getHostPrefs();
+                  }();
+            broadcastHostPrefsChanged(saved);
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'prefs': saved,
+            });
+            return;
+          }
+        }
+
         if (path == '/api/v1/workspaces' && req.method == 'GET') {
           if (onListWorkspaces != null) {
             final workspaces = await onListWorkspaces!();
@@ -1304,6 +1467,7 @@ class AnticServer {
               name: name,
               description: body['description']?.toString(),
             );
+            broadcastHostWorkspacesChanged();
             await _sendJson(res, HttpStatus.created, {
               'service': 'antic',
               'apiVersion': 1,
@@ -1333,12 +1497,101 @@ class AnticServer {
             'createdAt': DateTime.now().toUtc().toIso8601String(),
           };
           await _store!.insertWorkspace(entry);
+          broadcastHostWorkspacesChanged();
           await _sendJson(res, HttpStatus.created, {
             'service': 'antic',
             'apiVersion': 1,
             'workspace': entry,
           });
           return;
+        }
+
+        // Update / Delete a host workspace (`/api/v1/workspaces/<id>`)
+        if (path.startsWith('/api/v1/workspaces/') &&
+            !path.substring('/api/v1/workspaces/'.length).contains('/')) {
+          final wsId = Uri.decodeComponent(
+            path.substring('/api/v1/workspaces/'.length),
+          ).trim();
+          if (!RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(wsId)) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Invalid workspace ID.',
+            });
+            return;
+          }
+          if (req.method == 'PUT' || req.method == 'PATCH') {
+            final rawBody = await utf8.decoder.bind(req).join();
+            final body = rawBody.trim().isEmpty
+                ? <String, dynamic>{}
+                : (jsonDecode(rawBody) as Map<String, dynamic>);
+            final name = (body['name']?.toString() ?? '').trim();
+            if (name.isEmpty) {
+              await _sendJson(res, HttpStatus.badRequest, {
+                'error': 'Field "name" is required.',
+              });
+              return;
+            }
+            final desc = body['description']?.toString();
+            if (onUpdateWorkspace != null) {
+              final updated = await onUpdateWorkspace!(
+                wsId,
+                name: name,
+                description: desc,
+              );
+              if (updated == null) {
+                await _sendJson(res, HttpStatus.notFound, {
+                  'error': 'Workspace "$wsId" not found.',
+                });
+                return;
+              }
+              broadcastHostWorkspacesChanged();
+              broadcastWorkspaceChanged(wsId, reason: 'workspace_updated');
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'apiVersion': 1,
+                'workspace': updated,
+              });
+              return;
+            }
+            final ok = await _store!.updateWorkspace(
+              wsId,
+              name: name,
+              description: desc,
+            );
+            if (!ok) {
+              await _sendJson(res, HttpStatus.notFound, {
+                'error': 'Workspace "$wsId" not found.',
+              });
+              return;
+            }
+            broadcastHostWorkspacesChanged();
+            broadcastWorkspaceChanged(wsId, reason: 'workspace_updated');
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'workspace': {'id': wsId, 'name': name, 'description': desc},
+            });
+            return;
+          }
+          if (req.method == 'DELETE') {
+            final deleteFiles =
+                req.uri.queryParameters['deleteFiles'] == 'true';
+            final ok = onDeleteWorkspace != null
+                ? await onDeleteWorkspace!(wsId, deleteLocalFiles: deleteFiles)
+                : await _store!.deleteWorkspace(wsId);
+            if (!ok) {
+              await _sendJson(res, HttpStatus.notFound, {
+                'error': 'Workspace "$wsId" not found.',
+              });
+              return;
+            }
+            broadcastHostWorkspacesChanged();
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'deleted': wsId,
+            });
+            return;
+          }
         }
 
         if (path.startsWith('/api/v1/proxy/ollama')) {
@@ -1407,6 +1660,90 @@ class AnticServer {
                 : diffusersHost,
             'mediaDir': fallbackMedia.path,
           });
+          return;
+        }
+
+        if (path == '/api/v1/runtime/status' && req.method == 'GET') {
+          if (onGetRuntimeStatus != null) {
+            try {
+              final data = await onGetRuntimeStatus!();
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'ok': true,
+                ...data,
+              });
+            } catch (e) {
+              await _sendJson(res, HttpStatus.serviceUnavailable, {
+                'ok': false,
+                'error': e.toString().replaceFirst('Exception: ', ''),
+              });
+            }
+            return;
+          }
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'ok': true,
+            'status': diffusersHost.isNotEmpty || _dynamicDiffusersHost.isNotEmpty
+                ? 'running_healthy'
+                : 'not_installed',
+            'statusLabel':
+                diffusersHost.isNotEmpty || _dynamicDiffusersHost.isNotEmpty
+                ? 'Running (External)'
+                : 'Not Installed',
+            'activeEndpointUrl': _dynamicDiffusersHost.isNotEmpty
+                ? _dynamicDiffusersHost
+                : diffusersHost,
+            'backend': 'cpu',
+            'hardware': {
+              'osName': Platform.operatingSystem,
+              'osVersion': Platform.operatingSystemVersion,
+              'cpuCores': Platform.numberOfProcessors,
+              'totalRamMb': 0,
+              'gpus': const <Object>[],
+            },
+            'installedPackages': const <String, String>{},
+            'remoteWorkerUrl': '',
+            'canManage': false,
+          });
+          return;
+        }
+
+        if (path == '/api/v1/runtime/action' && req.method == 'POST') {
+          final rawBody = await utf8.decoder.bind(req).join();
+          final body = rawBody.trim().isEmpty
+              ? const <String, dynamic>{}
+              : (jsonDecode(rawBody) as Map<String, dynamic>);
+          final action = body['action']?.toString().trim() ?? '';
+          if (action.isEmpty) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'ok': false,
+              'error': 'Field "action" is required.',
+            });
+            return;
+          }
+          if (onRunRuntimeAction == null) {
+            await _sendJson(res, HttpStatus.notImplemented, {
+              'ok': false,
+              'error':
+                  'Headless server does not manage a local Python runtime. Configure ANTIC_DIFFUSERS_HOST or run ANTIC Desktop as host.',
+            });
+            return;
+          }
+          try {
+            final data = await onRunRuntimeAction!(action, body);
+            final ep = data['activeEndpointUrl']?.toString().trim() ?? '';
+            if (ep.isNotEmpty) _dynamicDiffusersHost = ep;
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'ok': true,
+              ...data,
+            });
+          } catch (e) {
+            await _sendJson(res, HttpStatus.serviceUnavailable, {
+              'ok': false,
+              'error': e.toString().replaceFirst('Exception: ', ''),
+            });
+          }
           return;
         }
 
@@ -1662,12 +1999,101 @@ class AnticServer {
     await res.close();
   }
 
+  /// Strictly RFC 6455 / RFC 7230 compliant WebSocket upgrade.
+  ///
+  /// Dart's built-in `WebSocketTransformer.upgrade(req)` erroneously emits
+  /// `content-length: 0` and `content-type: text/plain` on the `101 Switching
+  /// Protocols` response, causing Go-based reverse proxies like Cloudflare
+  /// Tunnel (`cloudflared`) to immediately terminate the upgraded stream with
+  /// WebSocket close code `1006`. Writing the raw 101 handshake without
+  /// `Content-Length` fixes bidirectional WebSocket streaming through
+  /// Cloudflare Tunnel, Caddy, Nginx, Traefik, and Dokploy.
+  Future<WebSocket?> _upgradeWebSocketRfc(HttpRequest req) async {
+    final wsKey = req.headers.value('sec-websocket-key')?.trim() ?? '';
+    if (!WebSocketTransformer.isUpgradeRequest(req) || wsKey.isEmpty) {
+      req.response.statusCode = HttpStatus.badRequest;
+      req.response.write('WebSocket upgrade required.');
+      await req.response.close();
+      return null;
+    }
+    const wsGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+    final accept = base64.encode(sha1.convert(utf8.encode(wsKey + wsGuid)).bytes);
+    final rawSocket = await req.response.detachSocket(writeHeaders: false);
+    rawSocket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n'
+      'Upgrade: websocket\r\n'
+      'Connection: Upgrade\r\n'
+      'Sec-WebSocket-Accept: $accept\r\n'
+      '\r\n',
+    );
+    await rawSocket.flush();
+    return WebSocket.fromUpgradedSocket(rawSocket, serverSide: true);
+  }
+
+  Future<void> _handleHostWebSocket(HttpRequest req) async {
+    final alreadyAuthed = await _isAuthorized(req);
+    final socket = await _upgradeWebSocketRfc(req);
+    if (socket == null) return;
+    var authed = alreadyAuthed;
+
+    void register() {
+      _hostSockets.add(socket);
+      try {
+        socket.add(jsonEncode({'type': 'ready', 'scope': 'host'}));
+      } catch (_) {}
+    }
+
+    if (authed) {
+      register();
+    }
+
+    socket.listen(
+      (raw) async {
+        try {
+          final decoded = jsonDecode(raw.toString());
+          if (decoded is Map && decoded['type'] == 'ping') {
+            try {
+              socket.add(jsonEncode({'type': 'pong'}));
+            } catch (_) {}
+            return;
+          }
+          if (authed) return;
+          if (decoded is Map && decoded['type'] == 'auth') {
+            final tok = decoded['token']?.toString().trim() ?? '';
+            if (tok.isNotEmpty) {
+              final hash = sha256Hex(tok);
+              final ok =
+                  (accessToken.isNotEmpty &&
+                      _constantTimeEquals(tok, accessToken)) ||
+                  await _store!.findValidSessionByHash(hash) != null ||
+                  await _store!.findApiTokenByHash(hash) != null;
+              if (ok) {
+                authed = true;
+                register();
+                return;
+              }
+            }
+          }
+        } catch (_) {}
+        if (!authed) {
+          try {
+            await socket.close(WebSocketStatus.policyViolation, 'Unauthorized');
+          } catch (_) {}
+        }
+      },
+      onDone: () => _hostSockets.remove(socket),
+      onError: (_) => _hostSockets.remove(socket),
+      cancelOnError: true,
+    );
+  }
+
   Future<void> _handleWorkspaceWebSocket(
     HttpRequest req,
     String workspaceId,
   ) async {
     final alreadyAuthed = await _isAuthorized(req);
-    final socket = await WebSocketTransformer.upgrade(req);
+    final socket = await _upgradeWebSocketRfc(req);
+    if (socket == null) return;
     var authed = alreadyAuthed;
 
     void register() {

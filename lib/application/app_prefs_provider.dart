@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'server/workspace_sync_bus.dart';
+
 /// Complete 4-color palette for a theme mode (Dark or Light).
 ///
 /// Every single color across the entire ANTIC UI — surfaces, borders, hover
@@ -291,8 +293,41 @@ class AppPrefsController extends Notifier<AppPrefsState> {
 
   @override
   AppPrefsState build() {
+    final remoteSub =
+        WorkspaceSyncBus.instance.remoteHostPrefsAppliedStream.listen((_) {
+      if (ref.mounted) {
+        _themeEdited = false;
+        _darkPaletteEdited = false;
+        _lightPaletteEdited = false;
+        _reloadFromRemote();
+      }
+    });
+    ref.onDispose(remoteSub.cancel);
     Future.microtask(_load);
     return const AppPrefsState();
+  }
+
+  Future<void> _reloadFromRemote() async {
+    final name = await _store.read('profile_name');
+    final modeRaw = await _store.read('theme_mode');
+    final darkRaw = await _store.read('dark_palette_json');
+    final lightRaw = await _store.read('light_palette_json');
+    if (!ref.mounted) return;
+    state = AppPrefsState(
+      profileName: name ?? state.profileName,
+      themeMode: modeRaw == 'light' ? ThemeMode.light : ThemeMode.dark,
+      darkPalette: AnticPaletteColors.tryFromJson(
+            darkRaw,
+            fallback: AnticPalettePresets.darkEmerald,
+          ) ??
+          AnticPalettePresets.darkEmerald,
+      lightPalette: AnticPaletteColors.tryFromJson(
+            lightRaw,
+            fallback: AnticPalettePresets.lightEmerald,
+          ) ??
+          AnticPalettePresets.lightEmerald,
+      loaded: true,
+    );
   }
 
   Future<void> _load() async {
@@ -332,6 +367,7 @@ class AppPrefsController extends Notifier<AppPrefsState> {
     final cleaned = name.trim().isEmpty ? 'Adam' : name.trim();
     state = state.copyWith(profileName: () => cleaned, loaded: true);
     await _store.write('profile_name', cleaned);
+    WorkspaceSyncBus.instance.emitHostPrefsChanged();
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -341,18 +377,21 @@ class AppPrefsController extends Notifier<AppPrefsState> {
       'theme_mode',
       mode == ThemeMode.light ? 'light' : 'dark',
     );
+    WorkspaceSyncBus.instance.emitHostPrefsChanged();
   }
 
   Future<void> setDarkPalette(AnticPaletteColors palette) async {
     _darkPaletteEdited = true;
     state = state.copyWith(darkPalette: palette);
     await _store.write('dark_palette_json', jsonEncode(palette.toJson()));
+    WorkspaceSyncBus.instance.emitHostPrefsChanged();
   }
 
   Future<void> setLightPalette(AnticPaletteColors palette) async {
     _lightPaletteEdited = true;
     state = state.copyWith(lightPalette: palette);
     await _store.write('light_palette_json', jsonEncode(palette.toJson()));
+    WorkspaceSyncBus.instance.emitHostPrefsChanged();
   }
 }
 

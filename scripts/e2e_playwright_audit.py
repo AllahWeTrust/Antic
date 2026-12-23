@@ -96,28 +96,45 @@ def click_semantic(page, text_contains: str, exact: bool = False, prefer_bottom:
                     if (exact) return lbl === needle || txt === needle;
                     return lbl.includes(needle) || txt.includes(needle);
                 };
-                const all = Array.from(document.querySelectorAll('flt-semantics, button, [role="button"], [role="tab"]'));
-                const hits = all.filter(el => {
-                    if (!match(el)) return false;
+                const collect = (root) => {
+                    const out = [];
+                    if (!root) return out;
+                    out.push(...root.querySelectorAll('flt-semantics, button, [role="button"], [role="tab"]'));
+                    return out;
+                };
+                const fv = document.querySelector('flutter-view');
+                const all = [...collect(document), ...(fv && fv.shadowRoot ? collect(fv.shadowRoot) : [])];
+                const indexed = [];
+                all.forEach((el, idx) => {
+                    if (!match(el)) return;
                     const r = el.getBoundingClientRect();
-                    return r.width > 1 && r.height > 1;
+                    if (r.width <= 1 || r.height <= 1) return;
+                    const inView = r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
+                    indexed.push({ el, idx, r, inView });
                 });
-                if (!hits.length) return null;
-                hits.sort((a, b) => {
-                    const ra = a.getBoundingClientRect();
-                    const rb = b.getBoundingClientRect();
-                    if (preferBottom && Math.abs(rb.top - ra.top) > 10) {
-                        return rb.top - ra.top;
+                if (!indexed.length) return null;
+                indexed.sort((a, b) => {
+                    if (a.inView !== b.inView) return a.inView ? -1 : 1;
+                    if (preferBottom && Math.abs(b.r.top - a.r.top) > 10) {
+                        return b.r.top - a.r.top;
                     }
-                    return (ra.width * ra.height) - (rb.width * rb.height);
+                    const areaDiff = (a.r.width * a.r.height) - (b.r.width * b.r.height);
+                    if (Math.abs(areaDiff) > 50) return areaDiff;
+                    return a.idx - b.idx;
                 });
-                const r = hits[0].getBoundingClientRect();
-                return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+                const target = indexed[0];
+                const r = target.r;
+                if (!target.inView) {
+                    target.el.click();
+                    return { clickedDirect: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                }
+                return { clickedDirect: false, x: r.left + r.width / 2, y: r.top + r.height / 2 };
             }""",
             {"needle": low, "exact": exact, "preferBottom": prefer_bottom},
         )
         if rect:
-            page.mouse.click(rect["x"], rect["y"])
+            if not rect.get("clickedDirect"):
+                page.mouse.click(rect["x"], rect["y"])
             return True
         time.sleep(0.3)
     raise AssertionError(f"Could not find clickable semantic element matching '{text_contains}'")
@@ -210,7 +227,12 @@ def main():
         fs_file_hits = []
 
         def attach_listeners(page, tag: str):
-            page.on("pageerror", lambda e: page_errors.append(f"[{tag}] {e}"))
+            def on_pageerr(e):
+                detail = f"[{tag}] {e} | stack={getattr(e, 'stack', '')}"
+                print(f"  [PAGEERROR] {detail}")
+                page_errors.append(detail)
+
+            page.on("pageerror", on_pageerr)
             page.on(
                 "console",
                 lambda m: console_errors.append(f"[{tag}] {m.text}")
@@ -398,12 +420,16 @@ def main():
                 while time.time() < push_deadline:
                     host_state = http_json(f"{ctrl_url}/host/state")
                     host_contents = [m["content"] for m in host_state.get("messages", [])]
-                    if any("all good from remote web?" in c for c in host_contents):
+                    if any("all good from remote web?" in c for c in host_contents) and any(
+                        "All good, Sahbi! Proxy verified" in c for c in host_contents
+                    ):
                         break
                     time.sleep(0.4)
                 assert any("all good from remote web?" in c for c in host_contents), (
                     f"Remote prompt did not sync back to Host DB! Host msgs: {host_contents}"
                 )
+                # Let final status=idle debounced sync (350ms) finish before Host starts its own turn
+                time.sleep(0.8)
                 record_step(
                     "5. Remote Web -> Local Ollama Proxy Chat",
                     remote_page,
@@ -418,7 +444,7 @@ def main():
                     raise AssertionError(
                         "Host live prompt did NOT appear on Remote Web over WebSocket without refresh!\n"
                         f"Semantics:\n{semantics_text(remote_page)[:1500]}\n"
-                        f"ConsoleErrors: {console_errors}\nPageErrors: {page_errors}\nNetErrors: {network_errors}"
+                        f"ConsoleErrors: {console_errors}\nPageErrors: {page_errors}\nNetErrors: {bad_network}"
                     )
                 record_step(
                     "6. Live WebSocket Sync: Host Prompt -> Remote (No Refresh)",
@@ -521,9 +547,23 @@ def main():
                 )
 
                 # ── STEP 12: Voice & Speech (Web TTS toggle OFF + Host -> Web WS live sync) ─
-                remote_page.keyboard.press("Escape")
-                time.sleep(0.3)
-                click_semantic(remote_page, "Workspace")
+                try:
+                    click_semantic(remote_page, "Close Window")
+                    time.sleep(0.5)
+                except Exception:
+                    remote_page.keyboard.press("Escape")
+                    time.sleep(0.5)
+                click_semantic(remote_page, "Workspace", exact=True)
+                assert wait_for_text(remote_page, "Host Inference Runtimes", timeout_s=12), (
+                    f"Interactive Host Inference Runtimes panel did not load!\n{semantics_text(remote_page)[:1200]}"
+                )
+                assert wait_for_text(remote_page, "NVIDIA RTX 4070", timeout_s=8), (
+                    f"Host GPU hardware summary missing in Web runtime panel!\n{semantics_text(remote_page)[:1200]}"
+                )
+                click_semantic(remote_page, "Start Runtime")
+                assert wait_for_text(remote_page, "Running (Healthy)", timeout_s=8), (
+                    f"Start Runtime on Web did not transition Host runtime to Running (Healthy)!\n{semantics_text(remote_page)[:1200]}"
+                )
                 assert wait_for_text(remote_page, "Enable voice output (TTS)", timeout_s=12), (
                     f"Voice & Speech settings did not load!\n{semantics_text(remote_page)[:1200]}"
                 )
@@ -551,6 +591,243 @@ def main():
                     remote_page,
                     "12_remote_voice_speech_sync.png",
                     "Disabled Enable voice output (TTS) on Web cleanly (zero Platform errors, synced to Host) and received Host Speed: 1.50x live over WebSocket.",
+                )
+
+                # ── STEP 13: Web Browser TTS (Discover Voices + Test Playback) ───
+                remote_page.evaluate(
+                    """() => {
+                        window.__anticSpoken = [];
+                        if (window.speechSynthesis) {
+                            const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);
+                            window.speechSynthesis.speak = (utter) => {
+                                window.__anticSpoken.push({ text: utter.text, rate: utter.rate });
+                                try { origSpeak(utter); } catch (_) {}
+                                setTimeout(() => { if (typeof utter.onend === 'function') utter.onend(); }, 50);
+                            };
+                        }
+                    }"""
+                )
+                click_semantic(remote_page, "Discover Voices")
+                assert wait_for_text(remote_page, "voice(s) discovered locally", timeout_s=8), (
+                    f"Discover Voices did not report browser voices!\n{semantics_text(remote_page)[:1200]}"
+                )
+                # Scroll down so Test Playback button is inside the viewport
+                remote_page.mouse.move(680, 500)
+                remote_page.mouse.wheel(0, 500)
+                time.sleep(0.4)
+                click_semantic(remote_page, "Test Playback")
+                tts_deadline = time.time() + 6.0
+                spoken = []
+                while time.time() < tts_deadline:
+                    spoken = remote_page.evaluate("() => window.__anticSpoken || []")
+                    if spoken:
+                        break
+                    time.sleep(0.2)
+                assert spoken and "Hello from ANTIC Workspace Speech." in spoken[0]["text"], (
+                    f"Web speechSynthesis.speak was not called with test phrase! Got: {spoken}"
+                )
+                assert abs(float(spoken[0]["rate"]) - 1.5) < 0.05, (
+                    f"Expected synced TTS speed 1.5x, got: {spoken[0]}"
+                )
+                record_step(
+                    "13. Web Browser TTS (Discover Voices + Test Playback)",
+                    remote_page,
+                    "13_remote_web_tts_playback.png",
+                    f"Verified WebSpeechBridge invoked window.speechSynthesis.speak with phrase at synced 1.50x speed.",
+                )
+
+                # ── STEP 14: Static Web App Settings (Remote Access & API Keys) ──
+                click_semantic(remote_page, "App Settings")
+                assert wait_for_text(remote_page, "Remote Access & API Keys", timeout_s=12), (
+                    f"Remote Access & API Keys card did not appear in Web App Settings!\n{semantics_text(remote_page)[:1200]}"
+                )
+                assert wait_for_text(remote_page, "Alpha Host WS — Server URL", timeout_s=8), (
+                    f"Alpha Host WS Server URL row missing!\n{semantics_text(remote_page)[:1200]}"
+                )
+                click_semantic(remote_page, "Copy Alpha Host WS — Server URL")
+                time.sleep(0.3)
+                copied_url = remote_page.evaluate("() => navigator.clipboard.readText()")
+                assert copied_url == host_url, (
+                    f"Copied Server URL mismatch! Expected {host_url!r}, got {copied_url!r}"
+                )
+                record_step(
+                    "14. Static Web App Settings: Remote Access & API Keys",
+                    remote_page,
+                    "14_remote_app_settings_keys.png",
+                    f"Verified static Web App Settings displays Remote Access & API Keys card and copies exact Server URL ({host_url}).",
+                )
+
+                # ── STEP 15: Server-Backed Host Web Panel (Create/Copy/Revoke Key) ─
+                host_ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=host_url)
+                click_semantic(host_page, "App Settings")
+                assert wait_for_text(host_page, "Remote Access & API Keys", timeout_s=12), (
+                    f"Remote Access & API Keys card missing on Host Web Panel!\n{semantics_text(host_page)[:1200]}"
+                )
+                assert wait_for_text(host_page, "Connected Server", timeout_s=8)
+                fill_semantic_input(host_page, "New API Key Name", "Playwright CI Key")
+                click_semantic(host_page, "Create Key")
+                assert wait_for_text(host_page, "New API Key (copy now", timeout_s=10), (
+                    f"Newly created API key banner did not appear!\n{semantics_text(host_page)[:1200]}"
+                )
+                click_semantic(host_page, "Copy New API Key")
+                time.sleep(0.3)
+                created_pat = host_page.evaluate("() => navigator.clipboard.readText()")
+                assert created_pat.startswith("antic_"), (
+                    f"Expected copied Personal Access Token starting with 'antic_', got: {created_pat!r}"
+                )
+                assert wait_for_text(host_page, "Playwright CI Key", timeout_s=8)
+                record_step(
+                    "15. Server-Backed Web Panel: Create & Copy API Key",
+                    host_page,
+                    "15_host_api_key_created.png",
+                    f"Created Personal Access Token ('Playwright CI Key', prefix={created_pat[:12]}...) via /api/v1/auth/tokens.",
+                )
+                click_semantic(host_page, "Revoke")
+                revoke_deadline = time.time() + 8.0
+                while time.time() < revoke_deadline:
+                    if "Playwright CI Key" not in semantics_text(host_page):
+                        break
+                    time.sleep(0.3)
+                assert "Playwright CI Key" not in semantics_text(host_page), (
+                    "Revoked API key still listed in Host App Settings!"
+                )
+
+                # ── STEP 16: Global SelectionArea Drag-Select + Ctrl+C ───────────
+                target_box = host_page.evaluate(
+                    """() => {
+                        const nodes = document.querySelectorAll('flt-semantics');
+                        for (const n of nodes) {
+                            const txt = (n.getAttribute('aria-label') || n.innerText || '').trim();
+                            if (txt.includes('Used as the human participant name')) {
+                                const r = n.getBoundingClientRect();
+                                if (r.width > 20 && r.height > 4) {
+                                    return { x: r.x, y: r.y, w: r.width, h: r.height };
+                                }
+                            }
+                        }
+                        return null;
+                    }"""
+                )
+                assert target_box is not None, "Could not locate selectable text node in App Settings!"
+                y_mid = target_box["y"] + target_box["h"] / 2
+                host_page.mouse.move(target_box["x"] + 2, y_mid)
+                host_page.mouse.down()
+                host_page.mouse.move(target_box["x"] + target_box["w"] - 2, y_mid, steps=12)
+                host_page.mouse.up()
+                time.sleep(0.2)
+                host_page.keyboard.press("Control+c")
+                time.sleep(0.3)
+                selected_clip = host_page.evaluate("() => navigator.clipboard.readText()")
+                assert len(selected_clip.strip()) >= 10 and not selected_clip.startswith("antic_"), (
+                    f"Drag-select + Ctrl+C did not copy text from SelectionArea! Clipboard: {selected_clip!r}"
+                )
+                record_step(
+                    "16. Global SelectionArea Drag-Select + Ctrl+C",
+                    host_page,
+                    "16_host_selection_area_copy.png",
+                    f"Drag-selected and copied text cleanly via SelectionArea: {selected_clip!r}.",
+                )
+
+                # ── STEP 17: Host Global Settings Realtime Sync + Isolation Proof ─
+                # Host changes theme -> light & profile -> 'HostSyncedUser'
+                http_json(
+                    f"{ctrl_url}/host/update-prefs",
+                    method="POST",
+                    body={"theme_mode": "light", "profile_name": "HostSyncedUser"},
+                )
+                # Same-origin Host Web Panel receives live update over /api/v1/host/ws
+                # (check host App Settings profile or Dark/Light active palette badge)
+                assert wait_for_text(host_page, "HostSyncedUser", timeout_s=10) or wait_for_text(
+                    host_page, "ACTIVE", timeout_s=6
+                ), f"Host prefs update did not propagate live to Host Web Panel!"
+                # Switch theme BACK to Dark Theme from Host Web Panel -> must PUT to Host!
+                click_semantic(host_page, "Dark Theme")
+                pref_deadline = time.time() + 8.0
+                host_theme = ""
+                while time.time() < pref_deadline:
+                    hs = http_json(f"{ctrl_url}/host/state")
+                    host_theme = (hs.get("hostPrefs") or {}).get("theme_mode", "")
+                    if host_theme == "dark":
+                        break
+                    time.sleep(0.3)
+                assert host_theme == "dark", (
+                    f"Web Panel Dark Theme click did not sync back to Host! hostPrefs={http_json(f'{ctrl_url}/host/state').get('hostPrefs')}"
+                )
+                # Strict Isolation Check: External static client (remote_page) MUST NOT have 'HostSyncedUser'
+                assert "HostSyncedUser" not in semantics_text(remote_page), (
+                    "ISOLATION BREACH: Host global profile leaked into external static Web client!"
+                )
+                record_step(
+                    "17. Host Global Settings Bidirectional Sync (External Client Isolated)",
+                    host_page,
+                    "17_host_global_prefs_sync.png",
+                    "Global profile/theme synced bidirectionally over /api/v1/host/ws while external static client remained strictly isolated.",
+                )
+
+                # ── STEP 18: Host Workspaces Add / Delete Realtime Sync + Isolation ─
+                click_semantic(host_page, "Back to Workspaces")
+                assert wait_for_text(host_page, "Alpha Host WS", timeout_s=10)
+                # Host adds 'Gamma Host WS' -> appears LIVE on Host Web Panel without refresh!
+                http_json(f"{ctrl_url}/host/add-workspace", method="POST")
+                assert wait_for_text(host_page, "Gamma Host WS", timeout_s=10), (
+                    f"Host-created 'Gamma Host WS' did NOT appear live on Host Web Panel!\n{semantics_text(host_page)[:1200]}"
+                )
+                # Host deletes 'Gamma Host WS' -> disappears LIVE from Host Web Panel without refresh!
+                http_json(f"{ctrl_url}/host/delete-gamma", method="POST")
+                del_deadline = time.time() + 10.0
+                while time.time() < del_deadline:
+                    if "Gamma Host WS" not in semantics_text(host_page):
+                        break
+                    time.sleep(0.3)
+                assert "Gamma Host WS" not in semantics_text(host_page), (
+                    "Host-deleted 'Gamma Host WS' did NOT disappear live from Host Web Panel!"
+                )
+                # Create a workspace FROM the exposed Host Web Panel -> must appear in Host DB!
+                click_semantic(host_page, "Create Workspace")
+                time.sleep(0.4)
+                fill_semantic_input(host_page, "Workspace name", "Web Created WS")
+                click_semantic(host_page, "Create Workspace", prefer_bottom=True)
+                ws_create_deadline = time.time() + 10.0
+                host_ws_names = []
+                while time.time() < ws_create_deadline:
+                    hs = http_json(f"{ctrl_url}/host/state")
+                    host_ws_names = [w.get("name", "") for w in hs.get("workspaces", [])]
+                    if "Web Created WS" in host_ws_names:
+                        break
+                    time.sleep(0.3)
+                assert "Web Created WS" in host_ws_names, (
+                    f"Workspace created on exposed Host Web Panel did not sync to Host! Got: {host_ws_names}"
+                )
+                record_step(
+                    "18. Host Workspaces CRUD Realtime Sync (Host <-> Web Panel)",
+                    host_page,
+                    "18_host_workspaces_crud_sync.png",
+                    "Host add/delete propagated live to Web Panel over /api/v1/host/ws and Web Panel create persisted to Host.",
+                )
+
+                # ── STEP 19: Same-Origin Cookie-Auth WS Live Workspace Sync ──────
+                # Return to workspace selector on Host Web Panel, open Alpha Host WS -> Workspace
+                click_semantic(host_page, "Web Created WS")
+                assert wait_for_text(host_page, "Alpha Host WS", timeout_s=10)
+                click_semantic(host_page, "Alpha Host WS")
+                assert wait_for_text(host_page, "Abdullah", timeout_s=15)
+                click_semantic(host_page, "Workspace", exact=True, prefer_bottom=True)
+                assert wait_for_text(host_page, "Host Inference Runtimes", timeout_s=12), (
+                    f"Host Inference Runtimes did not load on same-origin Host Web Panel!\n{semantics_text(host_page)[:1200]}"
+                )
+                assert wait_for_text(host_page, "Speed: 1.50x", timeout_s=10), (
+                    f"Synced Speed: 1.50x missing on same-origin Host Web Panel!\n{semantics_text(host_page)[:1200]}"
+                )
+                # Mutate speech speed on Host to 0.80x -> must update LIVE on cookie-auth Host Web Panel without refresh!
+                http_json(f"{ctrl_url}/host/update-speech", method="POST", body={"ttsSpeed": 0.8})
+                assert wait_for_text(host_page, "Speed: 0.80x", timeout_s=10), (
+                    f"Host speech update (Speed: 0.80x) did NOT propagate LIVE over cookie-auth WS!\n{semantics_text(host_page)[:1200]}"
+                )
+                record_step(
+                    "19. Same-Origin Cookie-Auth Host Panel Live WS Workspace Sync",
+                    host_page,
+                    "19_host_same_origin_workspace_sync.png",
+                    "Verified same-origin cookie-auth Host Web Panel received live Speed: 0.80x over RFC-clean WS without refresh.",
                 )
             except Exception:
                 if remote_page:

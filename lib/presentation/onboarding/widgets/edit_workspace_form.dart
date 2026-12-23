@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
+import '../../../application/server/host_panel_sync_controller.dart';
 import '../../../application/workspace/workspace_service.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
@@ -11,6 +13,7 @@ import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
+import '../../auth/web_auth_gate.dart';
 import 'onboarding_form.dart';
 
 /// Edits an existing workspace using only the fields matching its deployment:
@@ -80,17 +83,30 @@ class _EditWorkspaceFormState extends ConsumerState<EditWorkspaceForm> {
       _error = null;
     });
     try {
-      final updated = await _service.update(
-        UpdateWorkspaceRequest(
-          id: widget.workspace.id,
+      final auth = ref.read(webAuthSessionProvider);
+      final hostSync = ref.read(hostPanelSyncProvider);
+      final Workspace updated;
+      if (kIsWeb &&
+          auth.serverBacked &&
+          hostSync.isHostOriginWorkspace(widget.workspace)) {
+        updated = await hostSync.updateHostWorkspace(
+          existing: widget.workspace,
           name: _name.text,
           description: _description.text,
-          localLocation: _isLocal && _service.supportsCustomLocalPath
-              ? _location.text
-              : null,
-          serverAddress: _isLocal ? null : _serverUrl.text,
-        ),
-      );
+        );
+      } else {
+        updated = await _service.update(
+          UpdateWorkspaceRequest(
+            id: widget.workspace.id,
+            name: _name.text,
+            description: _description.text,
+            localLocation: _isLocal && _service.supportsCustomLocalPath
+                ? _location.text
+                : null,
+            serverAddress: _isLocal ? null : _serverUrl.text,
+          ),
+        );
+      }
       if (!_isLocal) {
         final prefs = ref.read(appPrefsStoreProvider);
         var tok = _serverApiKey.text.trim();

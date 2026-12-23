@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../platform/web_speech_bridge.dart';
+
 String _encodePsUtf16Le(String script) {
   final units = script.codeUnits;
   final bytes = Uint8List(units.length * 2);
@@ -21,8 +23,9 @@ class SpeechAudioPlayer {
   Process? _activeProc;
   File? _activeTempFile;
 
-  bool get isSupported =>
-      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+  bool get isSupported => kIsWeb
+      ? WebSpeechBridge.isAudioSupported
+      : (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
 
   Future<void> playBytes({
     required Uint8List bytes,
@@ -32,6 +35,14 @@ class SpeechAudioPlayer {
     await stop();
     if (bytes.isEmpty || !isSupported) {
       onComplete?.call();
+      return;
+    }
+    if (kIsWeb) {
+      await WebSpeechBridge.playAudioBytes(
+        bytes: bytes,
+        format: format,
+        onComplete: onComplete,
+      );
       return;
     }
 
@@ -107,6 +118,10 @@ class SpeechAudioPlayer {
   }
 
   Future<void> stop() async {
+    if (kIsWeb) {
+      await WebSpeechBridge.stopAudio();
+      return;
+    }
     _activeProc?.kill();
     _activeProc = null;
     if (_activeTempFile != null) {
@@ -337,7 +352,26 @@ class LiveWindowsSttSession {
     required ValueChanged<String> onError,
   }) async {
     await stop();
-    if (kIsWeb || !Platform.isWindows) {
+    if (kIsWeb) {
+      if (!WebSpeechBridge.isSttSupported) {
+        onError(
+          'Live browser Speech-to-Text is unavailable in this browser. Use Chrome or Edge, or add a Cloud STT provider.',
+        );
+        return;
+      }
+      _active = true;
+      await WebSpeechBridge.startLiveStt(
+        languageHint: languageHint,
+        onPartial: onPartial,
+        onFinal: onFinal,
+        onError: (err) {
+          _active = false;
+          onError(err);
+        },
+      );
+      return;
+    }
+    if (!Platform.isWindows) {
       onError('Real-time OS streaming STT is only available on Windows.');
       return;
     }
@@ -450,6 +484,10 @@ try {
 
   Future<void> stop() async {
     _active = false;
+    if (kIsWeb) {
+      await WebSpeechBridge.stopLiveStt();
+      return;
+    }
     final proc = _proc;
     _proc = null;
     if (proc != null) {

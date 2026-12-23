@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
+import '../../../application/server/host_panel_sync_controller.dart';
 import '../../../application/workspace/workspace_service.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_segmented.dart';
@@ -10,6 +12,7 @@ import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
+import '../../auth/web_auth_gate.dart';
 import 'onboarding_form.dart';
 
 class CreateWorkspaceForm extends ConsumerStatefulWidget {
@@ -74,18 +77,27 @@ class _CreateWorkspaceFormState extends ConsumerState<CreateWorkspaceForm> {
       _error = null;
     });
     try {
-      final ws = await _service.create(
-        CreateWorkspaceRequest(
-          name: _name.text,
-          deployment: _deployment,
-          description: _description.text,
-          localLocation: _service.supportsCustomLocalPath
-              ? _location.text
-              : null,
-          serverAddress: _serverUrl.text,
-          apiKey: _serverApiKey.text,
-        ),
-      );
+      final auth = ref.read(webAuthSessionProvider);
+      final Workspace ws;
+      if (kIsWeb && auth.serverBacked && _deployment == DeploymentType.local) {
+        ws = await ref.read(hostPanelSyncProvider).createHostWorkspace(
+              name: _name.text,
+              description: _description.text,
+            );
+      } else {
+        ws = await _service.create(
+          CreateWorkspaceRequest(
+            name: _name.text,
+            deployment: _deployment,
+            description: _description.text,
+            localLocation: _service.supportsCustomLocalPath
+                ? _location.text
+                : null,
+            serverAddress: _serverUrl.text,
+            apiKey: _serverApiKey.text,
+          ),
+        );
+      }
       if (_deployment == DeploymentType.custom &&
           _serverApiKey.text.trim().isNotEmpty) {
         final tok = _serverApiKey.text.trim();

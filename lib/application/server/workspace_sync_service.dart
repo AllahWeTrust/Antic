@@ -17,6 +17,7 @@ import '../../domain/speech/speech_types.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
+import '../../domain/workspace/workspace_repository.dart';
 import '../app_prefs_provider.dart';
 import 'workspace_sync_bus.dart';
 
@@ -54,12 +55,14 @@ class WorkspaceSyncService {
     required this.modelRepo,
     required this.prefsStore,
     this.speechRepo,
+    this.workspaceRepo,
   });
 
   final AgentRepository agentRepo;
   final ModelRepository modelRepo;
   final AppPrefsStore prefsStore;
   final SpeechRepository? speechRepo;
+  final WorkspaceRepository? workspaceRepo;
 
   /// Exports the complete workspace state as a JSON-serializable map.
   Future<Map<String, dynamic>> exportSnapshot(String workspaceId) async {
@@ -301,9 +304,17 @@ class WorkspaceSyncService {
     final speechSettings = speechRepo != null
         ? await speechRepo!.getSettings(workspaceId)
         : null;
+    final wsMeta = workspaceRepo != null
+        ? await workspaceRepo!.findById(workspaceId)
+        : null;
 
     return {
       'workspaceId': workspaceId,
+      if (wsMeta != null)
+        'workspaceMeta': {
+          'name': wsMeta.name,
+          'description': wsMeta.description,
+        },
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'agents': [
         for (final a in agents)
@@ -436,6 +447,30 @@ class WorkspaceSyncService {
     Map<String, dynamic> snapshot,
   ) async {
     final now = DateTime.now().toUtc();
+
+    // 0. Workspace metadata (name & description) so renames propagate even to
+    // single-workspace remote clients.
+    final rawMeta = snapshot['workspaceMeta'];
+    if (workspaceRepo != null && rawMeta is Map) {
+      final incomingName = rawMeta['name']?.toString().trim() ?? '';
+      final incomingDesc = rawMeta['description']?.toString();
+      if (incomingName.isNotEmpty) {
+        final existingWs = await workspaceRepo!.findById(workspaceId);
+        if (existingWs != null &&
+            (existingWs.name != incomingName ||
+                existingWs.description != incomingDesc)) {
+          await WorkspaceSyncBus.instance.runHostSuppressed(
+            () => workspaceRepo!.save(
+              existingWs.copyWith(
+                name: incomingName,
+                description: incomingDesc,
+              ),
+            ),
+          );
+          WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
+        }
+      }
+    }
 
     // 1. Agents (upsert + remove deleted agents when authoritative)
     final rawAgents = snapshot['agents'];
@@ -1164,7 +1199,6 @@ class WorkspaceSyncService {
         options: Options(
           headers: {
             'Accept': 'application/json',
-            'Cache-Control': 'no-cache',
             if (token.isNotEmpty) 'Authorization': 'Bearer $token',
           },
         ),

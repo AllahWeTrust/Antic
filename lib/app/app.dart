@@ -55,7 +55,7 @@ final routerProvider = Provider<GoRouter>((ref) {
 CustomTransitionPage<void> _fade(GoRouterState state, Widget child) =>
     CustomTransitionPage<void>(
       key: state.pageKey,
-      child: child,
+      child: SelectionArea(child: child),
       transitionDuration: AnticMotion.medium,
       reverseTransitionDuration: AnticMotion.fast,
       transitionsBuilder: (context, animation, _, child) => FadeTransition(

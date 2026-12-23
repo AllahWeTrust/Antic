@@ -8,11 +8,12 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_types.dart';
+import '../../domain/runtime/hardware_profile.dart';
+import '../../domain/runtime/managed_runtime.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../server/antic_http_server.dart';
 import '../app_prefs_provider.dart';
 import '../providers.dart';
-import '../workspace/workspace_list_controller.dart';
 import '../workspace/workspace_service.dart';
 import 'local_host_controller.dart';
 import 'workspace_sync_bus.dart';
@@ -30,6 +31,27 @@ class _IoLocalHostController extends LocalHostControllerBase {
   AnticServer? _server;
   Process? _tunnelProc;
   StreamSubscription<String>? _syncBusSub;
+  StreamSubscription<void>? _hostPrefsSub;
+  StreamSubscription<void>? _hostWorkspacesSub;
+  StreamSubscription<ManagedRuntimeState>? _runtimeStreamSub;
+  Timer? _runtimeBroadcastDebounce;
+
+  static const _syncedHostPrefKeys = [
+    'profile_name',
+    'theme_mode',
+    'dark_palette_json',
+    'light_palette_json',
+  ];
+
+  Future<Map<String, String>> _readHostPrefsMap() async {
+    final store = ref.read(appPrefsStoreProvider);
+    final out = <String, String>{};
+    for (final k in _syncedHostPrefKeys) {
+      final v = await store.read(k);
+      if (v != null) out[k] = v;
+    }
+    return out;
+  }
 
   @override
   LocalHostState build() {
@@ -39,9 +61,32 @@ class _IoLocalHostController extends LocalHostControllerBase {
       _syncBusSub = WorkspaceSyncBus.instance.stream.listen((wsId) {
         _server?.broadcastWorkspaceChanged(wsId, reason: 'host_mutation');
       });
+      _hostPrefsSub = WorkspaceSyncBus.instance.hostPrefsStream.listen((_) {
+        if (_server == null) return;
+        unawaited(() async {
+          final prefs = await _readHostPrefsMap();
+          _server?.broadcastHostPrefsChanged(prefs);
+        }());
+      });
+      _hostWorkspacesSub =
+          WorkspaceSyncBus.instance.hostWorkspacesStream.listen((_) {
+        _server?.broadcastHostWorkspacesChanged();
+      });
+      _runtimeStreamSub =
+          ref.read(managedRuntimeManagerProvider).stream.listen((_) {
+        if (_server == null) return;
+        _runtimeBroadcastDebounce?.cancel();
+        _runtimeBroadcastDebounce = Timer(const Duration(milliseconds: 250), () {
+          _server?.broadcastRuntimeChanged();
+        });
+      });
     }
     ref.onDispose(() {
+      _runtimeBroadcastDebounce?.cancel();
       unawaited(_syncBusSub?.cancel());
+      unawaited(_hostPrefsSub?.cancel());
+      unawaited(_hostWorkspacesSub?.cancel());
+      unawaited(_runtimeStreamSub?.cancel());
       unawaited(shutdownAll());
     });
     return LocalHostState(isSupported: supported);
@@ -187,16 +232,16 @@ class _IoLocalHostController extends LocalHostControllerBase {
           ];
         },
         onCreateWorkspace: ({required String name, String? description}) async {
-          final ws = await ref
-              .read(workspaceServiceProvider)
-              .create(
-                CreateWorkspaceRequest(
-                  name: name,
-                  deployment: DeploymentType.local,
-                  description: description,
+          final ws = await WorkspaceSyncBus.instance.runHostSuppressed(
+            () => ref.read(workspaceServiceProvider).create(
+                  CreateWorkspaceRequest(
+                    name: name,
+                    deployment: DeploymentType.local,
+                    description: description,
+                  ),
                 ),
-              );
-          ref.invalidate(workspaceListControllerProvider);
+          );
+          WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
           return {
             'id': ws.id,
             'name': ws.name,
@@ -205,6 +250,58 @@ class _IoLocalHostController extends LocalHostControllerBase {
             'location': ws.location,
             'createdAt': ws.createdAt.toIso8601String(),
           };
+        },
+        onUpdateWorkspace: (
+          id, {
+          required String name,
+          String? description,
+        }) async {
+          final existing =
+              await ref.read(workspaceRepositoryProvider).findById(id);
+          if (existing == null) return null;
+          final updated = await WorkspaceSyncBus.instance.runHostSuppressed(
+            () => ref.read(workspaceServiceProvider).update(
+                  UpdateWorkspaceRequest(
+                    id: id,
+                    name: name,
+                    description: description,
+                  ),
+                ),
+          );
+          WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
+          return {
+            'id': updated.id,
+            'name': updated.name,
+            'description': updated.description,
+            'deployment': updated.deployment.name,
+            'location': updated.location,
+            'createdAt': updated.createdAt.toIso8601String(),
+          };
+        },
+        onDeleteWorkspace: (id, {bool deleteLocalFiles = false}) async {
+          final existing =
+              await ref.read(workspaceRepositoryProvider).findById(id);
+          if (existing == null) return false;
+          await WorkspaceSyncBus.instance.runHostSuppressed(
+            () => ref
+                .read(workspaceServiceProvider)
+                .delete(id, deleteLocalFiles: deleteLocalFiles),
+          );
+          WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
+          return true;
+        },
+        onGetHostPrefs: _readHostPrefsMap,
+        onSaveHostPrefs: (incoming) async {
+          final appStore = ref.read(appPrefsStoreProvider);
+          await WorkspaceSyncBus.instance.runHostSuppressed(() async {
+            for (final e in incoming.entries) {
+              if (_syncedHostPrefKeys.contains(e.key)) {
+                await appStore.write(e.key, e.value);
+              }
+            }
+          });
+          WorkspaceSyncBus.instance.notifyRemoteHostPrefsApplied();
+          return _readHostPrefsMap();
         },
         onGetWorkspaceAgents: (wsId) async {
           final repo = ref.read(agentRepositoryProvider);
@@ -314,6 +411,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
             modelRepo: ref.read(modelRepositoryProvider),
             prefsStore: ref.read(appPrefsStoreProvider),
             speechRepo: ref.read(speechRepositoryProvider),
+            workspaceRepo: ref.read(workspaceRepositoryProvider),
           );
           return sync.exportSnapshot(wsId);
         },
@@ -323,6 +421,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
             modelRepo: ref.read(modelRepositoryProvider),
             prefsStore: ref.read(appPrefsStoreProvider),
             speechRepo: ref.read(speechRepositoryProvider),
+            workspaceRepo: ref.read(workspaceRepositoryProvider),
           );
           await sync.importSnapshot(wsId, snapshot);
         },
@@ -349,6 +448,86 @@ class _IoLocalHostController extends LocalHostControllerBase {
             'endpointUrl': mgr.state.activeEndpointUrl,
             'mediaDir': dir.path,
           };
+        },
+        onGetRuntimeStatus: () async {
+          final mgr = ref.read(managedRuntimeManagerProvider);
+          if (mgr.state.hardwareProfile == null) {
+            await mgr.initialize();
+          }
+          return _serializeRuntimeState(mgr.state);
+        },
+        onRunRuntimeAction: (action, params) async {
+          final mgr = ref.read(managedRuntimeManagerProvider);
+          switch (action) {
+            case 'install':
+              await mgr.installOrReuse();
+              if (mgr.state.status.isInstalled) {
+                await mgr.start();
+              }
+              break;
+            case 'start':
+              await mgr.start();
+              break;
+            case 'stop':
+              await mgr.stop();
+              break;
+            case 'update':
+              await mgr.update();
+              break;
+            case 'repair':
+              await mgr.repair();
+              break;
+            case 'uninstall':
+              await mgr.uninstall();
+              break;
+            case 'refresh':
+              await mgr.initialize();
+              break;
+            case 'check_updates':
+              await mgr.checkForUpdates(applyIfAutoUpdate: false);
+              break;
+            case 'set_version_prefs':
+              final rawPrefs = params['preferences'];
+              if (rawPrefs is Map) {
+                await mgr.setVersionPreferences(
+                  RuntimeVersionPreferences.fromJson(
+                    Map<String, dynamic>.from(rawPrefs),
+                  ),
+                );
+              }
+              break;
+            case 'upgrade_packages':
+              final rawPrefs = params['preferences'];
+              final prefs = rawPrefs is Map
+                  ? RuntimeVersionPreferences.fromJson(
+                      Map<String, dynamic>.from(rawPrefs),
+                    )
+                  : null;
+              await mgr.upgradePackages(preferences: prefs);
+              break;
+            case 'set_hardware_scale':
+              final rawScale = params['hardwareScale'];
+              if (rawScale is Map) {
+                await mgr.setHardwareScale(
+                  HardwareScaleConfig.fromJson(
+                    Map<String, dynamic>.from(rawScale),
+                  ),
+                );
+              }
+              break;
+            case 'connect_remote':
+              final url = params['url']?.toString().trim() ?? '';
+              final apiKey = params['apiKey']?.toString().trim() ?? '';
+              await mgr.connectRemoteGpuWorker(url: url, apiKey: apiKey);
+              break;
+            case 'disconnect_remote':
+              await mgr.disconnectRemoteGpuWorker();
+              break;
+            default:
+              throw Exception('Unsupported runtime action: "$action".');
+          }
+          _server?.broadcastRuntimeChanged();
+          return _serializeRuntimeState(mgr.state);
         },
         onWorkspaceStreamDelta: (wsId, payload) {
           final snap = LiveAgentStreamSnapshot.tryFromJson(payload);
@@ -931,6 +1110,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
       );
     }
   }
+
+  Map<String, dynamic> _serializeRuntimeState(ManagedRuntimeState rt) => {
+    'canManage': true,
+    ...rt.toLiveWireJson(),
+  };
 
   @override
   void notifyWorkspaceChanged(String workspaceId) {
