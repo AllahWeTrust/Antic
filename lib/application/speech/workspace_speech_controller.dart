@@ -14,6 +14,7 @@ import '../../domain/speech/speech_types.dart';
 import '../../infrastructure/speech/audio_io_services.dart';
 import '../../infrastructure/speech/speech_gateway.dart';
 import '../providers.dart';
+import '../server/workspace_sync_bus.dart';
 
 /// Optional per-agent voice override referencing an already-configured
 /// workspace TTS connection (no duplicated credentials).
@@ -86,22 +87,26 @@ class WorkspaceSpeechState {
     final id = settings.defaultTtsConnectionId;
     if (id != null) {
       final match = connections
-          .where((c) => c.id == id && c.kind.supportsTts)
+          .where((c) => c.enabled && c.id == id && c.kind.supportsTts)
           .firstOrNull;
       if (match != null) return match;
     }
-    return connections.where((c) => c.kind.supportsTts).firstOrNull;
+    return connections
+        .where((c) => c.enabled && c.kind.supportsTts)
+        .firstOrNull;
   }
 
   SpeechProviderConnection? get defaultSttConnection {
     final id = settings.defaultSttConnectionId;
     if (id != null) {
       final match = connections
-          .where((c) => c.id == id && c.kind.supportsStt)
+          .where((c) => c.enabled && c.id == id && c.kind.supportsStt)
           .firstOrNull;
       if (match != null) return match;
     }
-    return connections.where((c) => c.kind.supportsStt).firstOrNull;
+    return connections
+        .where((c) => c.enabled && c.kind.supportsStt)
+        .firstOrNull;
   }
 
   WorkspaceSpeechState copyWith({
@@ -183,14 +188,51 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
         );
       }
     });
+    final osTts = _osTts;
+    final player = _player;
+    final mic = _mic;
+    final remoteSyncSub = WorkspaceSyncBus.instance.remoteAppliedStream.listen((
+      wsId,
+    ) {
+      if (wsId == workspaceId && ref.mounted) {
+        unawaited(_reloadFromRemoteSync());
+      }
+    });
     ref.onDispose(() {
+      unawaited(remoteSyncSub.cancel());
       _osTtsSub?.cancel();
+      _ttsCancel?.cancel('Disposed');
+      _sttCancel?.cancel('Disposed');
       _liveStt.stop();
+      if (_ownsPlayback) {
+        _ownsPlayback = false;
+        unawaited(osTts.stop());
+        unawaited(player.stop());
+      }
+      if (_ownsRecording && mic.isRecording) {
+        _ownsRecording = false;
+        unawaited(mic.stopRecording().catchError((_) => Uint8List(0)));
+      }
     });
     Future.microtask(_load);
     return WorkspaceSpeechState(
       workspaceId: workspaceId,
       settings: WorkspaceSpeechSettings(workspaceId: workspaceId),
+    );
+  }
+
+  /// Non-disruptive live reload when a remote workspace snapshot updates
+  /// speech connections or settings (never interrupts active TTS/STT).
+  Future<void> _reloadFromRemoteSync() async {
+    final conns = await _repo.listConnections(workspaceId);
+    final settings = await _repo.getSettings(workspaceId);
+    final overrides = await _loadAgentOverrides();
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      connections: conns,
+      settings: settings,
+      agentOverrides: overrides,
+      isLoading: false,
     );
   }
 
@@ -442,6 +484,9 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
     }
   }
 
+  bool _ownsPlayback = false;
+  bool _ownsRecording = false;
+
   Future<void> speakMessage({
     required String messageId,
     required String text,
@@ -454,6 +499,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
     if (!state.isVoiceEnabled) return;
     final cleanText = sanitizeForSpeech(text);
     if (cleanText.isEmpty) return;
+    _ownsPlayback = true;
     final agentOv = agentId == null ? null : state.agentOverrides[agentId];
     final targetConnId = overrideConnectionId ?? agentOv?.ttsConnectionId;
     final conn = targetConnId != null
@@ -463,6 +509,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
               state.defaultTtsConnection)
         : state.defaultTtsConnection;
     if (conn == null) {
+      _ownsPlayback = false;
       state = state.copyWith(
         lastError: () =>
             'No TTS provider configured for this workspace. Configure one in Workspace → Voice & Speech.',
@@ -507,6 +554,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
           bytes: result.audioBytes,
           format: result.audioFormat,
           onComplete: () {
+            _ownsPlayback = false;
             if (ref.mounted && state.activeSpeakingMessageId == messageId) {
               state = state.copyWith(
                 isSpeaking: false,
@@ -518,6 +566,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
         );
       }
     } catch (e) {
+      _ownsPlayback = false;
       if (!ref.mounted) return;
       final cancelled = cancelToken.isCancelled;
       state = state.copyWith(
@@ -550,6 +599,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
   }
 
   Future<void> stopSpeaking() async {
+    _ownsPlayback = false;
     _ttsCancel?.cancel('Stopped by user');
     _ttsCancel = null;
     await _osTts.stop();
@@ -636,9 +686,11 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
           },
         );
       } else {
+        _ownsRecording = true;
         await _mic.startRecording();
       }
     } catch (e) {
+      _ownsRecording = false;
       if (ref.mounted) {
         state = state.copyWith(
           isRecording: false,
@@ -649,6 +701,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
   }
 
   Future<void> cancelRecording() async {
+    _ownsRecording = false;
     _finalChunks.clear();
     _currentPartial = '';
     if (_liveStt.isActive) {
@@ -691,6 +744,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
 
     state = state.copyWith(isRecording: false, isTranscribing: true);
     try {
+      _ownsRecording = false;
       final bytes = await _mic.stopRecording();
       if (sttConn == null || bytes.isEmpty) {
         if (ref.mounted) {

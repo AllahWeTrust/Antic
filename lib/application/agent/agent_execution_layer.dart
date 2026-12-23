@@ -8,6 +8,7 @@ import '../../domain/agent/agent_repository.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/playground/playground_tools.dart';
+import '../../infrastructure/agent/mcp_client_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
 import '../../infrastructure/playground/playground_tool_executor.dart';
 import '../chat/historical_conversation_engine.dart';
@@ -422,6 +423,8 @@ class AgentExecutionLayer {
     AnticReasoningConfig? reasoning,
     ProviderRequestTemplateKind? templateOverride,
     bool stream = false,
+    ExecutionType executionType = ExecutionType.humanChat,
+    McpClientService? mcpClient,
     void Function(AnticStreamEvent event)? onStreamEvent,
     CancelToken? cancelToken,
     PlaygroundToolExecutor? computerExecutor,
@@ -444,10 +447,34 @@ class AgentExecutionLayer {
     final events = <String>[];
     final executedTools = <String>[];
 
-    if (!resources.permissions.allowManualExecution) {
-      throw Exception(
-        'Execution blocked by Permissions: "Manual execution (Chat)" is disabled for ${agent.name}.',
-      );
+    switch (executionType) {
+      case ExecutionType.humanChat ||
+          ExecutionType.modelInvocation ||
+          ExecutionType.toolCall ||
+          ExecutionType.mcpCall:
+        if (!resources.permissions.allowManualExecution) {
+          throw Exception(
+            'Execution blocked by Permissions: "Manual execution (Chat)" is disabled for ${agent.name}.',
+          );
+        }
+      case ExecutionType.scheduled:
+        if (!resources.permissions.allowScheduledExecution) {
+          throw Exception(
+            'Execution blocked by Permissions: "Scheduled execution" is disabled for ${agent.name}.',
+          );
+        }
+      case ExecutionType.event:
+        if (!resources.permissions.allowEventExecution) {
+          throw Exception(
+            'Execution blocked by Permissions: "Event-driven execution" is disabled for ${agent.name}.',
+          );
+        }
+      case ExecutionType.agentDelegation:
+        if (!resources.permissions.allowInboundInvocation) {
+          throw Exception(
+            'Execution blocked by Permissions: "Inbound invocation" is disabled for ${agent.name}.',
+          );
+        }
     }
 
     final latestPrompt = initialMessages.isNotEmpty
@@ -626,14 +653,15 @@ class AgentExecutionLayer {
     final baseComputerPolicy = computerPolicy ??
         PlaygroundToolPermissionPolicy(
           allowFilesystemRead: true,
-          allowFilesystemWrite: resources.permissions.allowToolWrite,
+          allowFilesystemWrite: resources.permissions.writeWorkspaceFiles ||
+              resources.permissions.allowToolWrite,
           allowFilesystemDelete: resources.permissions.allowToolDelete,
           allowOutsideWorkspaceAccess: true,
           requireApprovalForOutsideWorkspace: true,
           allowTerminal: true,
           allowDevTools: true,
           allowConversationRecall: false,
-          allowWebSearch: false,
+          allowWebSearch: resources.permissions.allowExternalNetwork,
         );
     final effectiveComputerPolicy = baseComputerPolicy.copyWith(
       allowConversationRecall: false,
@@ -684,7 +712,59 @@ class AgentExecutionLayer {
         computerToolNames.add(ct.name);
       }
     }
-    if (repo != null &&
+    const reservedBuiltinToolNames = <String>{
+      'search_conversations',
+      'search_messages',
+      'get_conversation_messages',
+      'analyze_conversation_history',
+      'inspect_self_config',
+      'list_workspace_agents',
+      'delegate_to_agent',
+    };
+    final toolsAllowed =
+        resources.permissions.executeTools && brain.toolCallingEnabled;
+    final mcpToolTargets = <String, (AgentMcpServer server, String rawName)>{};
+    if (toolsAllowed) {
+      for (final srv in resources.mcpServers) {
+        if (srv.status != 'connected' || srv.discoveredToolsJson.trim().isEmpty) {
+          continue;
+        }
+        try {
+          final decoded = jsonDecode(srv.discoveredToolsJson);
+          if (decoded is! List) continue;
+          for (final item in decoded.whereType<Map<String, dynamic>>()) {
+            final rawName = item['name']?.toString().trim() ?? '';
+            if (rawName.isEmpty) continue;
+            var wireName = agentToolNames.contains(rawName) ||
+                    computerToolNames.contains(rawName) ||
+                    reservedBuiltinToolNames.contains(rawName) ||
+                    mcpToolTargets.containsKey(rawName)
+                ? 'mcp_${srv.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '')}_$rawName'
+                : rawName;
+            if (wireName.length > 64) {
+              wireName = wireName.substring(0, 64);
+            }
+            final rawSchema = item['inputSchema'];
+            final schema = rawSchema is Map<String, dynamic>
+                ? rawSchema
+                : const <String, dynamic>{'type': 'object', 'properties': {}};
+            enabledTools.add(
+              AnticToolDefinition(
+                name: wireName,
+                description:
+                    item['description']?.toString().trim().isNotEmpty == true
+                    ? '${item['description']} (MCP: ${srv.name})'
+                    : 'MCP tool $rawName from ${srv.name}',
+                parametersSchema: schema,
+              ),
+            );
+            mcpToolTargets[wireName] = (srv, rawName);
+          }
+        } catch (_) {}
+      }
+    }
+    if (toolsAllowed &&
+        repo != null &&
         resources.permissions.accessMemory &&
         !agentToolNames.contains('search_conversations')) {
       enabledTools.add(
@@ -712,7 +792,8 @@ class AgentExecutionLayer {
         ),
       );
     }
-    if (repo != null &&
+    if (toolsAllowed &&
+        repo != null &&
         resources.permissions.accessMemory &&
         !agentToolNames.contains('search_messages')) {
       enabledTools.add(
@@ -735,7 +816,8 @@ class AgentExecutionLayer {
         ),
       );
     }
-    if (repo != null &&
+    if (toolsAllowed &&
+        repo != null &&
         resources.permissions.accessMemory &&
         !agentToolNames.contains('get_conversation_messages')) {
       enabledTools.add(
@@ -758,7 +840,8 @@ class AgentExecutionLayer {
         ),
       );
     }
-    if (repo != null &&
+    if (toolsAllowed &&
+        repo != null &&
         resources.permissions.accessMemory &&
         !agentToolNames.contains('analyze_conversation_history')) {
       enabledTools.add(
@@ -775,7 +858,7 @@ class AgentExecutionLayer {
         ),
       );
     }
-    if (!agentToolNames.contains('inspect_self_config')) {
+    if (toolsAllowed && !agentToolNames.contains('inspect_self_config')) {
       enabledTools.add(
         const AnticToolDefinition(
           name: 'inspect_self_config',
@@ -785,7 +868,7 @@ class AgentExecutionLayer {
         ),
       );
     }
-    if (!agentToolNames.contains('list_workspace_agents')) {
+    if (toolsAllowed && !agentToolNames.contains('list_workspace_agents')) {
       enabledTools.add(
         const AnticToolDefinition(
           name: 'list_workspace_agents',
@@ -795,7 +878,9 @@ class AgentExecutionLayer {
         ),
       );
     }
-    if (canDelegateByPolicy && !agentToolNames.contains('delegate_to_agent')) {
+    if (toolsAllowed &&
+        canDelegateByPolicy &&
+        !agentToolNames.contains('delegate_to_agent')) {
       final rosterSummary = childAgents
           .map((c) => '${c.name} (id=${c.id})')
           .join(', ');
@@ -882,6 +967,7 @@ class AgentExecutionLayer {
               onStreamEvent: onStreamEvent,
             );
           } catch (retryErr) {
+            if (cancelToken?.isCancelled == true) rethrow;
             if (allowFallback) {
               events.add(
                 'Retry failed; switching to fallback model ${fallbackModel.modelIdentifier}…',
@@ -1240,6 +1326,14 @@ class AgentExecutionLayer {
                 throw Exception(record.output);
               }
               return record.output;
+            } else if (mcpToolTargets.containsKey(call.name)) {
+              final target = mcpToolTargets[call.name]!;
+              final client = mcpClient ?? McpClientService(Dio());
+              return client.callTool(
+                server: target.$1,
+                toolName: target.$2,
+                arguments: call.arguments,
+              );
             } else {
               return toolExecutor.execute(
                 agentId: agent.id,
@@ -1254,6 +1348,7 @@ class AgentExecutionLayer {
           try {
             out = await invokeToolOnce();
           } catch (firstErr) {
+            if (cancelToken?.isCancelled == true) rethrow;
             final allowToolRetry = brain.errorHandling == 'Retry + Fallback' ||
                 brain.errorHandling == 'Retry once';
             if (allowToolRetry && isRecoverableToolError(firstErr)) {

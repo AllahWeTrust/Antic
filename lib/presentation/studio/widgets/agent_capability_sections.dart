@@ -51,6 +51,19 @@ class _AgentSkillsSectionState extends ConsumerState<AgentSkillsSection> {
   String? _notice;
 
   @override
+  void didUpdateWidget(covariant AgentSkillsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agentId != widget.agentId) {
+      _editingId = null;
+      _nameCtrl.clear();
+      _descCtrl.clear();
+      _versionCtrl.text = '1.0.0';
+      _instructionsCtrl.clear();
+      _notice = null;
+    }
+  }
+
+  @override
   void dispose() {
     _searchCtrl.dispose();
     _nameCtrl.dispose();
@@ -97,9 +110,16 @@ class _AgentSkillsSectionState extends ConsumerState<AgentSkillsSection> {
     final files = await ref
         .read(nativeFilePickerProvider)
         .pickFiles(allowMultiple: false, allowedExtensions: ['md', 'txt', 'json']);
-    if (files.isEmpty || kIsWeb) return;
+    if (files.isEmpty) return;
     final f = files.first;
-    final content = await File(f.path).readAsString();
+    final String content;
+    if (f.bytes != null) {
+      content = utf8.decode(f.bytes!, allowMalformed: true);
+    } else if (!kIsWeb && f.path.isNotEmpty) {
+      content = await File(f.path).readAsString();
+    } else {
+      return;
+    }
     final skillName = f.name.replaceAll(RegExp(r'\.(md|txt|json)$'), '');
     await widget.onSave(
       AgentSkill(
@@ -381,6 +401,19 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
   AgentTool? _editingTool;
   String? _testOutput;
   bool _testIsError = false;
+
+  @override
+  void didUpdateWidget(covariant AgentToolsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agentId != widget.agentId) {
+      _editingTool = null;
+      _nameCtrl.clear();
+      _descCtrl.clear();
+      _schemaCtrl.text = '{"type":"object","properties":{}}';
+      _permLevel = 'Standard';
+      _testOutput = null;
+    }
+  }
 
   void _startEditing(AgentTool tool) {
     setState(() {
@@ -763,6 +796,22 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
   bool _showAuth = false;
   String? _testingId;
 
+  @override
+  void didUpdateWidget(covariant AgentMcpSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agentId != widget.agentId) {
+      _editingServer = null;
+      _nameCtrl.clear();
+      _descCtrl.clear();
+      _endpointCtrl.clear();
+      _argsCtrl.clear();
+      _authCtrl.clear();
+      _transport = 'streamable_http';
+      _showAuth = false;
+      _testingId = null;
+    }
+  }
+
   void _startEditing(AgentMcpServer s) {
     String argsText = '';
     try {
@@ -828,13 +877,21 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
   }
 
   Future<void> _exportMcpConfig() async {
+    dynamic safeDecodeArgs(String raw) {
+      try {
+        return jsonDecode(raw);
+      } catch (_) {
+        return const <dynamic>[];
+      }
+    }
+
     final payload = {
       'mcpServers': {
         for (final s in widget.servers)
           s.name: {
             'transport': s.transport,
             'endpoint': s.endpoint,
-            'args': jsonDecode(s.argsJson),
+            'args': safeDecodeArgs(s.argsJson),
             'enabled': s.enabled,
           },
       },
@@ -1216,6 +1273,15 @@ class _AgentKnowledgeSectionState extends ConsumerState<AgentKnowledgeSection> {
   String? _expandedId;
 
   @override
+  void didUpdateWidget(covariant AgentKnowledgeSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agentId != widget.agentId) {
+      _expandedId = null;
+      _searchCtrl.clear();
+    }
+  }
+
+  @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
@@ -1225,9 +1291,14 @@ class _AgentKnowledgeSectionState extends ConsumerState<AgentKnowledgeSection> {
     final picked = await ref
         .read(nativeFilePickerProvider)
         .pickFiles(allowMultiple: true);
-    if (picked.isEmpty) return;
+    if (picked.isEmpty || !mounted) return;
     for (final f in picked) {
-      final result = await KnowledgeIndexer.indexFile(f.path);
+      final result = await KnowledgeIndexer.indexFile(
+        f.path,
+        bytes: f.bytes,
+        fileName: f.name,
+      );
+      if (!mounted) return;
       await widget.onSave(
         AgentKnowledgeFile(
           id: _uuid.v4(),

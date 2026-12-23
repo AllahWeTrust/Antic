@@ -459,9 +459,13 @@ class AnthropicMessagesTemplate implements ProviderRequestTemplate {
         (req.reasoning.effort.toLowerCase() == 'extended' ||
             req.reasoning.effort.toLowerCase() == 'high');
 
+    final budgetTokens = req.reasoning.budgetTokens ?? 2048;
+    final effectiveMaxTokens = extendedThinking && req.maxTokens <= budgetTokens
+        ? budgetTokens + 1024
+        : req.maxTokens;
     final body = <String, dynamic>{
       'model': req.modelIdentifier,
-      'max_tokens': req.maxTokens,
+      'max_tokens': effectiveMaxTokens,
       if (!extendedThinking) 'temperature': req.temperature,
       if (req.topP != null && !extendedThinking) 'top_p': req.topP,
       if (sys.isNotEmpty) 'system': sys,
@@ -470,7 +474,7 @@ class AnthropicMessagesTemplate implements ProviderRequestTemplate {
       if (extendedThinking)
         'thinking': {
           'type': 'enabled',
-          'budget_tokens': req.reasoning.budgetTokens ?? 2048,
+          'budget_tokens': budgetTokens,
         },
       if (req.tools.isNotEmpty)
         'tools': [
@@ -972,6 +976,16 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
           {
             'role': m.role == AnticMessageRole.human ? 'user' : 'assistant',
             'content': m.plainText,
+            if (m.role == AnticMessageRole.agent && m.toolCalls.isNotEmpty)
+              'tool_calls': [
+                for (final tc in m.toolCalls)
+                  {
+                    'function': {
+                      'name': tc.name,
+                      'arguments': tc.arguments,
+                    },
+                  },
+              ],
             if (m.parts.any((p) => p.type == AnticContentPartType.imageBase64))
               'images': [
                 for (final p in m.parts)
@@ -1078,7 +1092,7 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
           AnticStreamEvent(
             type: AnticStreamEventType.toolCall,
             toolCall: AnticToolCall(
-              id: 'ollama_stream_call_${idx++}',
+              id: 'ollama_stream_call_${DateTime.now().microsecondsSinceEpoch}_${idx++}',
               name: (tc['function'] as Map<String, dynamic>?)?['name']
                       ?.toString() ??
                   '',

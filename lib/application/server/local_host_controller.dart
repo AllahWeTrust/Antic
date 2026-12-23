@@ -99,6 +99,7 @@ abstract class LocalHostControllerBase extends Notifier<LocalHostState> {
   Future<void> loginCloudflareAccount();
   Future<void> setupNamedTunnelForHostname(String hostname);
   void notifyWorkspaceChanged(String workspaceId);
+  void broadcastStreamDelta(String workspaceId, Map<String, dynamic> payload);
   Future<void> shutdownAll();
 }
 

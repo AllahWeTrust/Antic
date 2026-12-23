@@ -41,10 +41,12 @@ buildHierarchyIndex(List<AgentEntity> agents, Set<String> collapsedIds) {
   final visibleIds = <String>{};
   final hiddenCounts = <String, int>{};
 
-  int countDescendants(String id) {
+  int countDescendants(String id, [Set<String>? visited]) {
+    final seen = visited ?? <String>{id};
     var total = 0;
     for (final c in childrenMap[id] ?? const <AgentEntity>[]) {
-      total += 1 + countDescendants(c.id);
+      if (!seen.add(c.id)) continue;
+      total += 1 + countDescendants(c.id, seen);
     }
     return total;
   }
@@ -92,11 +94,17 @@ LayoutResult computeRadialLayout(
     );
   }
 
-  int weight(String id) {
+  int weight(String id, [Set<String>? visited]) {
     if (collapsedIds.contains(id)) return 1;
+    final seen = visited ?? <String>{id};
     final kids = idx.childrenMap[id] ?? const <AgentEntity>[];
     if (kids.isEmpty) return 1;
-    return kids.fold<int>(0, (sum, c) => sum + weight(c.id));
+    var sum = 0;
+    for (final c in kids) {
+      if (!seen.add(c.id)) continue;
+      sum += weight(c.id, seen);
+    }
+    return sum == 0 ? 1 : sum;
   }
 
   void layoutSubtree(

@@ -412,9 +412,16 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                               allowedExtensions: ['json'],
                             );
                         if (files.isEmpty) return;
-                        if (!kIsWeb && files.first.path.isNotEmpty) {
-                          final content =
-                              await File(files.first.path).readAsString();
+                        String? content;
+                        if (files.first.bytes != null) {
+                          content = utf8.decode(
+                            files.first.bytes!,
+                            allowMalformed: true,
+                          );
+                        } else if (!kIsWeb && files.first.path.isNotEmpty) {
+                          content = await File(files.first.path).readAsString();
+                        }
+                        if (content != null && ctx.mounted) {
                           ctrl.text = content;
                           setDialogState(() => error = null);
                         }
@@ -767,7 +774,7 @@ Future<Color?> _showColorPickerDialog(
   required String title,
   required Color initial,
   required bool isDarkRole,
-}) {
+}) async {
   const swatches = <Color>[
     // Brand / Accent hues
     Color(0xFF00C896),
@@ -800,98 +807,135 @@ Future<Color?> _showColorPickerDialog(
     Color(0xFF0E1713),
   ];
 
-  final hexCtrl = TextEditingController(text: _hexOf(initial));
-  Color selected = initial;
-
   return showDialog<Color>(
     context: context,
     barrierColor: AnticColors.barrier,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setLocal) => AlertDialog(
-        backgroundColor: AnticColors.surface,
-        title: Text(title, style: const TextStyle(fontSize: 15)),
-        content: SizedBox(
-          width: 340,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final s in swatches)
-                    InkWell(
-                      onTap: () => setLocal(() {
-                        selected = s;
-                        hexCtrl.text = _hexOf(s);
-                      }),
-                      borderRadius: BorderRadius.circular(6),
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: s,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: selected == s
-                                ? AnticColors.emerald
-                                : AnticColors.hairline,
-                            width: selected == s ? 2.2 : 1,
-                          ),
+    builder: (ctx) => _ColorPickerDialog(
+      title: title,
+      initial: initial,
+      swatches: swatches,
+    ),
+  );
+}
+
+class _ColorPickerDialog extends StatefulWidget {
+  const _ColorPickerDialog({
+    required this.title,
+    required this.initial,
+    required this.swatches,
+  });
+
+  final String title;
+  final Color initial;
+  final List<Color> swatches;
+
+  @override
+  State<_ColorPickerDialog> createState() => _ColorPickerDialogState();
+}
+
+class _ColorPickerDialogState extends State<_ColorPickerDialog> {
+  late final TextEditingController _hexCtrl;
+  late Color _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = widget.initial;
+    _hexCtrl = TextEditingController(text: _hexOf(widget.initial));
+  }
+
+  @override
+  void dispose() {
+    _hexCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AnticColors.surface,
+      title: Text(widget.title, style: const TextStyle(fontSize: 15)),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final s in widget.swatches)
+                  InkWell(
+                    onTap: () => setState(() {
+                      _selected = s;
+                      _hexCtrl.text = _hexOf(s);
+                    }),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: s,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: _selected == s
+                              ? AnticColors.emerald
+                              : AnticColors.hairline,
+                          width: _selected == s ? 2.2 : 1,
                         ),
                       ),
                     ),
-                ],
-              ),
-              const SizedBox(height: Gap.md),
-              Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: selected,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AnticColors.hairline),
-                    ),
                   ),
-                  const SizedBox(width: Gap.sm),
-                  Expanded(
-                    child: TextField(
-                      controller: hexCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Hex color (#RRGGBB)',
-                      ),
-                      onChanged: (v) {
-                        final cleaned = v.trim().replaceFirst('#', '');
-                        if (cleaned.length == 6) {
-                          final parsed = int.tryParse(cleaned, radix: 16);
-                          if (parsed != null) {
-                            setLocal(() => selected = Color(0xFF000000 | parsed));
-                          }
+              ],
+            ),
+            const SizedBox(height: Gap.md),
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: _selected,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AnticColors.hairline),
+                  ),
+                ),
+                const SizedBox(width: Gap.sm),
+                Expanded(
+                  child: TextField(
+                    controller: _hexCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Hex color (#RRGGBB)',
+                    ),
+                    onChanged: (v) {
+                      final cleaned = v.trim().replaceFirst('#', '');
+                      if (cleaned.length == 6) {
+                        final parsed = int.tryParse(cleaned, radix: 16);
+                        if (parsed != null) {
+                          setState(() => _selected = Color(0xFF000000 | parsed));
                         }
-                      },
-                    ),
+                      }
+                    },
                   ),
-                ],
-              ),
-            ],
-          ),
+                ),
+              ],
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          AnticButton(
-            label: 'Apply',
-            onPressed: () => Navigator.of(ctx).pop(selected),
-          ),
-        ],
       ),
-    ),
-  );
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        AnticButton(
+          label: 'Apply',
+          onPressed: () => Navigator.of(context).pop(_selected),
+        ),
+      ],
+    );
+  }
 }
 
 class _RemoteAccessAndTrayCard extends ConsumerStatefulWidget {

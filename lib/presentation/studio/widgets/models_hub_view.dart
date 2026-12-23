@@ -2916,6 +2916,14 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         label: 'Delete Files & Unregister',
                         variant: AnticButtonVariant.ghost,
                         onPressed: () async {
+                          final ok = await confirmAnticDelete(
+                            ctx,
+                            title: 'Delete Model & Files?',
+                            message:
+                                'Delete "${model.name}" from this workspace and remove its files from disk (kept only if another workspace still references them)?',
+                            confirmLabel: 'Delete',
+                          );
+                          if (!ok) return;
                           final msg = await widget.controller
                               .deleteModelAndFiles(model);
                           if (ctx.mounted) Navigator.of(ctx).pop();
@@ -3331,7 +3339,7 @@ class _RegisteredModelTile extends StatelessWidget {
               onPressed: onInspect,
             ),
             IconButton(
-              tooltip: 'Unregister model (keeps files on disk)',
+              tooltip: 'Delete model & disk files',
               icon: Icon(
                 Icons.delete_outline_rounded,
                 size: 17,

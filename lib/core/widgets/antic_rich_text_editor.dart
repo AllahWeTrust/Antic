@@ -136,15 +136,31 @@ class _AnticRichTextEditorState extends State<AnticRichTextEditor> {
     color: AnticColors.textPrimary,
   );
 
+  String? _cachedWrapText;
+  double _cachedWrapWidth = -1;
+  TextScaler? _cachedWrapScaler;
+  List<int> _cachedWrapCounts = const [1];
+
   List<int> _wrappedLineCountsPerLogicalLine(
     String text,
     double maxTextWidth,
     TextStyle style,
     TextDirection textDirection,
   ) {
+    final scaler = MediaQuery.textScalerOf(context);
+    if (_cachedWrapText == text &&
+        (_cachedWrapWidth - maxTextWidth).abs() < 0.5 &&
+        _cachedWrapScaler == scaler) {
+      return _cachedWrapCounts;
+    }
     final logicalLines = text.split('\n');
     if (maxTextWidth <= 20) {
-      return List<int>.filled(logicalLines.length, 1);
+      final res = List<int>.filled(logicalLines.length, 1);
+      _cachedWrapText = text;
+      _cachedWrapWidth = maxTextWidth;
+      _cachedWrapScaler = scaler;
+      _cachedWrapCounts = res;
+      return res;
     }
     final counts = <int>[];
     for (final line in logicalLines) {
@@ -155,10 +171,15 @@ class _AnticRichTextEditorState extends State<AnticRichTextEditor> {
       final tp = TextPainter(
         text: TextSpan(text: line, style: style),
         textDirection: textDirection,
-        textScaler: MediaQuery.textScalerOf(context),
+        textScaler: scaler,
       )..layout(maxWidth: maxTextWidth);
       counts.add(math.max(1, tp.computeLineMetrics().length));
+      tp.dispose();
     }
+    _cachedWrapText = text;
+    _cachedWrapWidth = maxTextWidth;
+    _cachedWrapScaler = scaler;
+    _cachedWrapCounts = counts;
     return counts;
   }
 
@@ -277,7 +298,6 @@ class _AnticRichTextEditorState extends State<AnticRichTextEditor> {
                 cursorWidth: 1.8,
                 onChanged: (v) {
                   widget.onChanged?.call(v);
-                  if (mounted) setState(() {});
                 },
                 style: style,
                 decoration: InputDecoration(

@@ -16,6 +16,7 @@ import '../../../application/app_prefs_provider.dart';
 import '../../../application/chat/chat_title_generator.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
+import '../../../application/server/remote_proxy_resolver.dart';
 import '../../../application/server/workspace_sync_bus.dart';
 import '../../../application/speech/workspace_speech_controller.dart';
 import '../../../core/layout/edge_dock_layout.dart';
@@ -24,6 +25,7 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/agent_icons.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_repository.dart';
@@ -33,6 +35,8 @@ import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_specification.dart';
 import '../../../domain/playground/playground_tools.dart';
 import '../../../domain/workspace/deployment.dart';
+import '../../../infrastructure/agent/knowledge_indexer.dart';
+import '../../../infrastructure/agent/mcp_client_service.dart';
 import '../../../infrastructure/platform/clipboard_image_service.dart';
 import '../../../infrastructure/playground/playground_tool_executor.dart';
 import 'agent_capability_sections.dart';
@@ -41,6 +45,7 @@ import 'agent_triggers_section.dart';
 import 'icon_picker_dialog.dart';
 import 'live_voice_bar.dart';
 import 'model_info_panel.dart';
+import 'rich_message_renderer.dart';
 import 'shared_chat_widgets.dart';
 
 /// Unified, IDE-inspector-grade Agent Panel combining:
@@ -75,6 +80,7 @@ class UnifiedAgentPanel extends ConsumerStatefulWidget {
     this.onOpenModelsHub,
     this.onSnapPreviewChanged,
     this.occupiedEdgeRects = const [],
+    this.thinkingAgentIds = const {},
   });
 
   final String workspaceId;
@@ -98,11 +104,14 @@ class UnifiedAgentPanel extends ConsumerStatefulWidget {
   }) onUpdateGeometry;
   final Future<void> Function(AgentEntity updated) onSaveAgent;
   final Future<String> Function({
+    required String fromAgentId,
     required String toAgentId,
     required String prompt,
     String? resumeConversationId,
   }) onDelegateToChild;
-  final ValueChanged<AgentStatus> onExecutionStatusChanged;
+  final void Function(String agentId, AgentStatus status)
+      onExecutionStatusChanged;
+  final Set<String> thinkingAgentIds;
   final bool Function(String agentId, String? parentId)? wouldCreateCycle;
   final ValueChanged<String>? onFocusAgentTab;
   final ValueChanged<String>? onCloseAgentTab;
@@ -269,22 +278,22 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
     var bottom = rect.bottom;
 
     if (dLeft != 0) {
-      left = (left + dLeft).clamp(12.0, right - _minW);
+      final maxL = right - _minW;
+      left = maxL <= 12.0 ? 12.0 : (left + dLeft).clamp(12.0, maxL);
     }
     if (dRight != 0) {
-      right = (right + dRight).clamp(
-        left + _minW,
-        widget.canvasSize.width - 12,
-      );
+      final minR = left + _minW;
+      final maxR = widget.canvasSize.width - 12;
+      right = maxR <= minR ? maxR : (right + dRight).clamp(minR, maxR);
     }
     if (dTop != 0) {
-      top = (top + dTop).clamp(12.0, bottom - _minH);
+      final maxT = bottom - _minH;
+      top = maxT <= 12.0 ? 12.0 : (top + dTop).clamp(12.0, maxT);
     }
     if (dBottom != 0) {
-      bottom = (bottom + dBottom).clamp(
-        top + _minH,
-        widget.canvasSize.height - 12,
-      );
+      final minB = top + _minH;
+      final maxB = widget.canvasSize.height - 12;
+      bottom = maxB <= minB ? maxB : (bottom + dBottom).clamp(minB, maxB);
     }
     setState(() {
       _liveFloatOffset = Offset(left, top);
@@ -558,11 +567,21 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
                           agent: openAgent,
                           allAgents: widget.allAgents,
                           isThinking:
-                              openAgent.id == widget.agent.id &&
-                              widget.isThinking,
-                          onDelegateToChild: widget.onDelegateToChild,
-                          onExecutionStatusChanged:
-                              widget.onExecutionStatusChanged,
+                              widget.thinkingAgentIds.contains(openAgent.id) ||
+                              (openAgent.id == widget.agent.id &&
+                                  widget.isThinking),
+                          onDelegateToChild: ({
+                            required toAgentId,
+                            required prompt,
+                            resumeConversationId,
+                          }) => widget.onDelegateToChild(
+                            fromAgentId: openAgent.id,
+                            toAgentId: toAgentId,
+                            prompt: prompt,
+                            resumeConversationId: resumeConversationId,
+                          ),
+                          onExecutionStatusChanged: (status) => widget
+                              .onExecutionStatusChanged(openAgent.id, status),
                         ),
                         _AgentPanelConfigureTab(
                           key: ValueKey('panel-configure-${openAgent.id}'),
@@ -1133,14 +1152,31 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   String? _activeConvId;
   List<AgentMessage> _messages = const [];
   final ScrollController _messagesScrollCtrl = ScrollController();
-  final Map<String, List<({String id, String prompt})>> _queuedByConv = {};
   bool _queueExpanded = true;
-  final Map<String, String> _streamingTextByConv = {};
-  final Map<String, String> _streamingReasoningByConv = {};
-  final Map<String, CancelToken> _cancelTokensByConv = {};
+  // Static across panel navigation so switching to Models & back NEVER kills
+  // an in-flight agent chat turn, drops queued messages, or resets its timer.
+  static final Map<String, List<({String id, String prompt})>> _queuedByConv = {};
+  static final Map<String, String> _streamingTextByConv = {};
+  static final Map<String, String> _streamingReasoningByConv = {};
+  static final Map<String, DateTime> _thinkingStartedAtByConv = {};
+  static final Map<String, CancelToken> _cancelTokensByConv = {};
+  static final Map<String, Set<String>> _activeConvsByAgent = {};
+  static final Set<String> _drainingConvs = {};
+  static final StreamController<String> _streamUpdates =
+      StreamController<String>.broadcast();
 
   bool get _isSending =>
       _activeConvId != null && _cancelTokensByConv.containsKey(_activeConvId);
+  bool get _isRemoteConvThinking {
+    if (_isSending || _activeConvId == null) return false;
+    if (_remoteActiveConvId != _activeConvId) return false;
+    if (_streamingText.isNotEmpty || _streamingReasoning.isNotEmpty) {
+      return true;
+    }
+    return _messages.isNotEmpty &&
+        _messages.last.role == 'user' &&
+        (widget.isThinking || widget.agent.status == AgentStatus.active);
+  }
   String get _streamingText =>
       _activeConvId != null ? (_streamingTextByConv[_activeConvId] ?? '') : '';
   String get _streamingReasoning => _activeConvId != null
@@ -1173,6 +1209,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   final _searchCtrl = TextEditingController();
   late final AgentRepository _repo;
   StreamSubscription<String>? _remoteSyncSub;
+  StreamSubscription<String>? _streamUpdateSub;
+  StreamSubscription<LiveAgentStreamSnapshot>? _remoteStreamDeltaSub;
   String? _remoteActiveConvId;
 
   List<AgentEntity> get _children => widget.allAgents
@@ -1188,6 +1226,78 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       if (!mounted || wsId != widget.workspaceId) return;
       unawaited(_reloadActiveConversationLive());
     });
+    _streamUpdateSub = _streamUpdates.stream.listen((cid) {
+      if (!mounted || cid != _activeConvId) return;
+      setState(() {});
+      _scrollToBottomIfNearEnd();
+      if (!_cancelTokensByConv.containsKey(cid)) {
+        unawaited(_reloadActiveConversationLive());
+        _drainNextQueuedFor(cid);
+      }
+    });
+    _remoteStreamDeltaSub =
+        WorkspaceSyncBus.instance.remoteStreamDeltaStream.listen((snap) {
+      if (snap.workspaceId != widget.workspaceId ||
+          snap.agentId != widget.agent.id) {
+        return;
+      }
+      // Never overwrite local sender's own authoritative streaming buffers.
+      if (_cancelTokensByConv.containsKey(snap.conversationId)) return;
+      if (snap.done) {
+        _streamingReasoningByConv.remove(snap.conversationId);
+        _streamingTextByConv.remove(snap.conversationId);
+        _thinkingStartedAtByConv.remove(snap.conversationId);
+        if (_remoteActiveConvId == snap.conversationId) {
+          _remoteActiveConvId = null;
+        }
+        if (mounted && _activeConvId == snap.conversationId) {
+          setState(() {});
+          unawaited(_reloadActiveConversationLive());
+          _drainNextQueuedFor(snap.conversationId);
+        }
+      } else {
+        _streamingReasoningByConv[snap.conversationId] = snap.reasoning;
+        _streamingTextByConv[snap.conversationId] = snap.text;
+        _thinkingStartedAtByConv[snap.conversationId] =
+            DateTime.fromMillisecondsSinceEpoch(snap.startedAtMs);
+        _remoteActiveConvId = snap.conversationId;
+        if (mounted && _activeConvId == snap.conversationId) {
+          setState(() {});
+          _scrollToBottomIfNearEnd();
+        }
+      }
+    });
+  }
+
+  void _scrollToBottomIfNearEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_messagesScrollCtrl.hasClients) return;
+      final pos = _messagesScrollCtrl.position;
+      if (pos.maxScrollExtent - pos.pixels <= 180) {
+        _messagesScrollCtrl.jumpTo(pos.maxScrollExtent);
+      }
+    });
+  }
+
+  void _drainNextQueuedFor(String convId) {
+    final qList = _queuedByConv[convId];
+    if (qList == null || qList.isEmpty) return;
+    if (_cancelTokensByConv.containsKey(convId)) return;
+    if (!_drainingConvs.add(convId)) return;
+    final next = qList.removeAt(0);
+    if (mounted) setState(() {});
+    unawaited(
+      Future.microtask(() async {
+        try {
+          await _sendMessage(
+            overridePrompt: next.prompt,
+            targetConvId: convId,
+          );
+        } finally {
+          _drainingConvs.remove(convId);
+        }
+      }),
+    );
   }
 
   Future<void> _refreshRemoteActiveConv() async {
@@ -1197,7 +1307,22 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         'agent_active_conv_${widget.agent.id}',
       );
       if (!mounted) return;
-      final next = (raw ?? '').trim().isEmpty ? null : raw!.trim();
+      final trimmed = (raw ?? '').trim();
+      String? next;
+      if (trimmed.isNotEmpty) {
+        final sep = trimmed.indexOf('|');
+        if (sep > 0) {
+          next = trimmed.substring(0, sep);
+          final ms = int.tryParse(trimmed.substring(sep + 1));
+          if (ms != null && ms > 0) {
+            _thinkingStartedAtByConv[next] =
+                DateTime.fromMillisecondsSinceEpoch(ms);
+          }
+        } else {
+          next = trimmed;
+          _thinkingStartedAtByConv.putIfAbsent(next, DateTime.now);
+        }
+      }
       if (next != _remoteActiveConvId) {
         setState(() => _remoteActiveConvId = next);
       }
@@ -1217,8 +1342,11 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       if (grew) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _messagesScrollCtrl.hasClients) {
-            _messagesScrollCtrl.jumpTo(
-              _messagesScrollCtrl.position.maxScrollExtent,
+            unawaited(
+              AnticKeyboardScrollScope.jumpToTrueEdge(
+                _messagesScrollCtrl,
+                bottom: true,
+              ),
             );
           }
         });
@@ -1230,19 +1358,13 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   void didUpdateWidget(covariant _AgentPanelChatTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.agent.id != widget.agent.id) {
-      // Strict conversation isolation when switching agents.
+      // Strict conversation isolation when switching agents (keep background
+      // runs and queued messages alive in static maps instead of cancelling them).
       setState(() {
         _activeConvId = null;
         _remoteActiveConvId = null;
         _messages = const [];
-        _queuedByConv.clear();
         _showSettingsPopup = false;
-        _streamingTextByConv.clear();
-        _streamingReasoningByConv.clear();
-        for (final token in _cancelTokensByConv.values) {
-          token.cancel('Switched agent');
-        }
-        _cancelTokensByConv.clear();
         _draftCtrl.clear();
       });
       unawaited(_refreshRemoteActiveConv());
@@ -1255,10 +1377,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   @override
   void dispose() {
     unawaited(_remoteSyncSub?.cancel());
-    for (final token in _cancelTokensByConv.values) {
-      token.cancel('Panel disposed');
-    }
-    _cancelTokensByConv.clear();
+    unawaited(_streamUpdateSub?.cancel());
+    unawaited(_remoteStreamDeltaSub?.cancel());
     _messagesScrollCtrl.dispose();
     _draftFocusNode.dispose();
     _draftCtrl.dispose();
@@ -1274,10 +1394,19 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       _messages = msgs;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_messagesScrollCtrl.hasClients) {
-        _messagesScrollCtrl.jumpTo(
-          _messagesScrollCtrl.position.maxScrollExtent,
+      if (mounted && _messagesScrollCtrl.hasClients) {
+        unawaited(
+          AnticKeyboardScrollScope.jumpToTrueEdge(
+            _messagesScrollCtrl,
+            bottom: true,
+          ),
         );
+      }
+      if (mounted &&
+          _activeConvId == id &&
+          !_isSending &&
+          !_isRemoteConvThinking) {
+        _drainNextQueuedFor(id);
       }
     });
   }
@@ -1400,7 +1529,23 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   void _stopStreaming() {
     final activeId = _activeConvId;
     if (activeId == null) return;
-    _cancelTokensByConv[activeId]?.cancel('Stopped by user');
+    final token = _cancelTokensByConv[activeId];
+    if (token != null) {
+      token.cancel('Stopped by user');
+      return;
+    }
+    // Clear remote/stale thinking indicator when cancelled from another device.
+    setState(() => _remoteActiveConvId = null);
+    unawaited(
+      _repo
+          .writeStudioPref(
+            widget.workspaceId,
+            'agent_active_conv_${widget.agent.id}',
+            '',
+          )
+          .catchError((_) {}),
+    );
+    widget.onExecutionStatusChanged(AgentStatus.idle);
   }
 
   Future<void> _sendMessage({
@@ -1410,8 +1555,24 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     final text = (overridePrompt ?? _draftCtrl.text).trim();
     if (text.isEmpty) return;
     if (overridePrompt == null) _draftCtrl.clear();
+    // Capture immutable turn context + Riverpod dependencies BEFORE any await
+    // so tab switches or unmounting never mutate the wrong agent or throw StateError.
+    final targetAgent = widget.agent;
+    final targetWsId = widget.workspaceId;
+    final allAgentsSnapshot = List<AgentEntity>.from(widget.allAgents);
+    final childrenSnapshot = List<AgentEntity>.from(_children);
+    final hubSnapshot = ref.read(modelHubControllerProvider(targetWsId));
+    final wsRepo = ref.read(workspaceRepositoryProvider);
+    final activeUserName = ref.read(appPrefsProvider).displayName;
+    final retrievalService = ref.read(conversationRetrievalServiceProvider);
+    final gateway = ref.read(modelProviderGatewayProvider);
+    final onStatusCb = widget.onExecutionStatusChanged;
+    final onDelegateCb = widget.onDelegateToChild;
+
     var convId = targetConvId ?? _activeConvId;
-    if (convId != null && _cancelTokensByConv.containsKey(convId)) {
+    if (convId != null &&
+        (_cancelTokensByConv.containsKey(convId) ||
+            (_remoteActiveConvId == convId && _isRemoteConvThinking))) {
       // Queue follow-up ONLY for this specific busy conversation.
       setState(() {
         _queueFor(convId!).add((id: _uuid.v4(), prompt: text));
@@ -1423,13 +1584,15 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       await _repo.saveConversation(
         AgentConversation(
           id: convId,
-          agentId: widget.agent.id,
+          agentId: targetAgent.id,
           title: 'New Chat',
           channel: ConversationChannel.human,
           updatedAt: DateTime.now(),
         ),
       );
-      _activeConvId = convId;
+      if (mounted && widget.agent.id == targetAgent.id) {
+        _activeConvId = convId;
+      }
     }
     await _repo.addMessage(
       AgentMessage(
@@ -1440,47 +1603,77 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         createdAt: DateTime.now(),
       ),
     );
-    ref.invalidate(agentResourcesProvider(widget.agent.id));
-    if (_activeConvId == convId) {
-      await _selectConversation(convId);
+    if (mounted) {
+      ref.invalidate(agentResourcesProvider(targetAgent.id));
+      if (_activeConvId == convId && widget.agent.id == targetAgent.id) {
+        await _selectConversation(convId);
+      }
     }
 
-    if (!mounted) return;
     final cancelToken = CancelToken();
     _cancelTokensByConv[convId] = cancelToken;
-    setState(() {
-      _showSettingsPopup = false;
-      _streamingTextByConv[convId!] = '';
-      _streamingReasoningByConv[convId] = '';
-    });
+    _activeConvsByAgent.putIfAbsent(targetAgent.id, () => <String>{}).add(convId);
+    final startedAt = DateTime.now();
+    _streamingTextByConv[convId] = '';
+    _streamingReasoningByConv[convId] = '';
+    _thinkingStartedAtByConv[convId] = startedAt;
+    if (mounted) {
+      setState(() => _showSettingsPopup = false);
+    }
+    final startedAtMs = startedAt.millisecondsSinceEpoch;
+    var lastRelayAt = DateTime.fromMillisecondsSinceEpoch(0);
+    void relayLiveStream({bool done = false, bool force = false}) {
+      final now = DateTime.now();
+      if (!done &&
+          !force &&
+          now.difference(lastRelayAt).inMilliseconds < 120) {
+        return;
+      }
+      lastRelayAt = now;
+      WorkspaceSyncBus.instance.emitLocalStreamDelta(
+        LiveAgentStreamSnapshot(
+          workspaceId: targetWsId,
+          agentId: targetAgent.id,
+          conversationId: convId!,
+          reasoning: _streamingReasoningByConv[convId] ?? '',
+          text: _streamingTextByConv[convId] ?? '',
+          startedAtMs: startedAtMs,
+          done: done,
+        ),
+      );
+    }
+
+    relayLiveStream(force: true);
     unawaited(
       _repo
           .writeStudioPref(
-            widget.workspaceId,
-            'agent_active_conv_${widget.agent.id}',
-            convId,
+            targetWsId,
+            'agent_active_conv_${targetAgent.id}',
+            '$convId|$startedAtMs',
           )
           .catchError((_) {}),
     );
-    widget.onExecutionStatusChanged(AgentStatus.active);
+    onStatusCb(AgentStatus.active);
     var failed = false;
-    final startedAt = DateTime.now();
     final events = <String>['Received manual chat prompt'];
     String? usedModelRef;
     var execStatus = ExecutionStatus.completed;
     String? execError;
+    PlaygroundToolExecutor? computerExecutor;
 
     try {
-      final res = await _repo.loadResources(widget.agent.id);
+      final res = await _repo.loadResources(targetAgent.id);
       if (!res.permissions.allowManualExecution) {
         execStatus = ExecutionStatus.blocked;
         events.add('Blocked: Manual execution disabled in Permissions');
         throw Exception(
-          'Execution blocked by Permissions: "Manual execution (Chat)" is disabled for ${widget.agent.name}.',
+          'Execution blocked by Permissions: "Manual execution (Chat)" is disabled for ${targetAgent.name}.',
         );
       }
 
-      final hub = ref.read(modelHubControllerProvider(widget.workspaceId));
+      final hub = mounted
+          ? ref.read(modelHubControllerProvider(targetWsId))
+          : hubSnapshot;
       final matchedModel = (res.brain.primaryModelId != null
               ? hub.models
                   .where((m) => m.id == res.brain.primaryModelId)
@@ -1557,25 +1750,20 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
 
       String wsRoot = !kIsWeb ? Directory.current.path : '';
       String wsName = '';
-      try {
-        final ws = await ref
-            .read(workspaceRepositoryProvider)
-            .findById(widget.workspaceId);
-        if (ws != null) {
-          wsName = ws.name.trim();
-          if (ws.deployment == DeploymentType.local &&
-              ws.location.trim().isNotEmpty) {
-            wsRoot = ws.location.trim();
-          }
+      final ws = await wsRepo.findById(targetWsId).catchError((_) => null);
+      if (ws != null) {
+        wsName = ws.name.trim();
+        if (ws.deployment == DeploymentType.local &&
+            ws.location.trim().isNotEmpty) {
+          wsRoot = ws.location.trim();
         }
-      } catch (_) {}
-      final activeUserName = ref.read(appPrefsProvider).displayName;
+      }
 
-      final computerExecutor = !kIsWeb
+      computerExecutor = !kIsWeb
           ? PlaygroundToolExecutor(
-              workspaceId: widget.workspaceId,
+              workspaceId: targetWsId,
               workspaceRootPath: wsRoot,
-              retrievalService: ref.read(conversationRetrievalServiceProvider),
+              retrievalService: retrievalService,
               onSetConversationTitle: (newTitle) =>
                   _renameConversationById(convId!, newTitle),
             )
@@ -1597,7 +1785,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               ),
             ),
             content: Text(
-              '${widget.agent.name} wants to run "${req.toolName}":\n\n${req.detail}',
+              '${targetAgent.name} wants to run "${req.toolName}":\n\n${req.detail}',
               style: TextStyle(
                 fontSize: 12.5,
                 color: AnticColors.textSecondary,
@@ -1619,13 +1807,33 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         return approved ?? false;
       }
 
+      final prefsStore = ref.read(appPrefsStoreProvider);
+      final mcpClient = McpClientService(
+        Dio(),
+        targetResolver: (rawUrl) async {
+          final origin = ws != null && ws.location.trim().isNotEmpty
+              ? (Uri.tryParse(ws.location.trim())?.origin ?? '')
+              : '';
+          final tok = await RemoteProxyResolver.resolveAuthToken(
+            prefsStore: prefsStore,
+            workspace: ws,
+            serverOrigin: origin,
+          );
+          final resolved = RemoteProxyResolver.resolveUrl(
+            rawUrl,
+            workspace: ws,
+            authToken: tok,
+          );
+          return (url: resolved.endpointUrl, headers: resolved.headers);
+        },
+      );
       final execLayer = AgentExecutionLayer(
-        gateway: ref.read(modelProviderGatewayProvider),
+        gateway: gateway,
         toolExecutor: BuiltinAgentToolExecutor(_repo),
         repo: _repo,
       );
       final turn = await execLayer.runTurn(
-        agent: widget.agent,
+        agent: targetAgent,
         model: matchedModel,
         provider: provider,
         fallbackModel: fallbackModel,
@@ -1634,19 +1842,20 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         initialMessages: interactionMessages,
         reasoning: reasoningCfg,
         stream: true,
+        mcpClient: mcpClient,
         cancelToken: cancelToken,
         onStreamEvent: (ev) {
-          if (!mounted || cancelToken.isCancelled || ev.text.isEmpty) return;
+          if (cancelToken.isCancelled || ev.text.isEmpty) return;
           if (ev.type == AnticStreamEventType.reasoningDelta) {
-            setState(() {
-              _streamingReasoningByConv[convId!] =
-                  (_streamingReasoningByConv[convId] ?? '') + ev.text;
-            });
+            _streamingReasoningByConv[convId!] =
+                (_streamingReasoningByConv[convId] ?? '') + ev.text;
+            _streamUpdates.add(convId);
+            relayLiveStream();
           } else if (ev.type == AnticStreamEventType.textDelta) {
-            setState(() {
-              _streamingTextByConv[convId!] =
-                  (_streamingTextByConv[convId] ?? '') + ev.text;
-            });
+            _streamingTextByConv[convId!] =
+                (_streamingTextByConv[convId] ?? '') + ev.text;
+            _streamUpdates.add(convId);
+            relayLiveStream();
           }
         },
         computerExecutor: computerExecutor,
@@ -1654,10 +1863,10 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         workspaceRootPath: wsRoot,
         userName: activeUserName,
         workspaceName: wsName,
-        childAgents: _children,
-        workspaceAgents: widget.allAgents,
+        childAgents: childrenSnapshot,
+        workspaceAgents: allAgentsSnapshot,
         onDelegateToChild: ({required toAgentId, required prompt}) =>
-            widget.onDelegateToChild(toAgentId: toAgentId, prompt: prompt),
+            onDelegateCb(toAgentId: toAgentId, prompt: prompt),
       );
       events.addAll(turn.timelineEvents);
 
@@ -1684,16 +1893,18 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         ),
       );
       if (mounted) {
-        ref.invalidate(agentResourcesProvider(widget.agent.id));
+        ref.invalidate(agentResourcesProvider(targetAgent.id));
       }
-      if (mounted && _activeConvId == convId) {
+      if (mounted &&
+          widget.agent.id == targetAgent.id &&
+          _activeConvId == convId) {
         await _selectConversation(convId);
       }
 
       // Generate concise 2–5 word AI title once after the first reply,
       // identically to Model Playground (shared ChatTitleGenerator).
       if (!mounted) return;
-      final freshRes = await _repo.loadResources(widget.agent.id);
+      final freshRes = await _repo.loadResources(targetAgent.id);
       final currentConv = freshRes.conversations
           .where((c) => c.id == convId)
           .firstOrNull;
@@ -1706,10 +1917,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         final recentSnapshot = [
           for (final m in _messages) (role: m.role, content: m.content),
         ];
-        final titleGateway = ref.read(modelProviderGatewayProvider);
         unawaited(() async {
           final generated = await ChatTitleGenerator.generate(
-            gateway: titleGateway,
+            gateway: gateway,
             provider: provider,
             model: matchedModel,
             recentMessages: recentSnapshot,
@@ -1740,8 +1950,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             ),
           );
           if (mounted) {
-            ref.invalidate(agentResourcesProvider(widget.agent.id));
-            if (_activeConvId == convId) {
+            ref.invalidate(agentResourcesProvider(targetAgent.id));
+            if (widget.agent.id == targetAgent.id && _activeConvId == convId) {
               await _selectConversation(convId);
             }
           }
@@ -1764,27 +1974,37 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           ),
         );
         if (mounted) {
-          ref.invalidate(agentResourcesProvider(widget.agent.id));
-          await _selectConversation(convId);
+          ref.invalidate(agentResourcesProvider(targetAgent.id));
+          if (widget.agent.id == targetAgent.id && _activeConvId == convId) {
+            await _selectConversation(convId);
+          }
         }
       }
     } finally {
+      computerExecutor?.disposeAllProcesses();
       if (_cancelTokensByConv[convId] == cancelToken) {
         _cancelTokensByConv.remove(convId);
       }
+      final agentConvs = _activeConvsByAgent[targetAgent.id];
+      agentConvs?.remove(convId);
+      final agentIdleNow = agentConvs == null || agentConvs.isEmpty;
+      if (agentIdleNow) {
+        _activeConvsByAgent.remove(targetAgent.id);
+      }
+      _streamingTextByConv.remove(convId);
+      _streamingReasoningByConv.remove(convId);
+      _thinkingStartedAtByConv.remove(convId);
+      relayLiveStream(done: true);
       if (mounted) {
-        setState(() {
-          _streamingTextByConv.remove(convId);
-          _streamingReasoningByConv.remove(convId);
-        });
+        setState(() {});
       }
       final finishedAt = DateTime.now();
       try {
         await _repo.saveExecutionLog(
           AgentExecutionLog(
             id: _uuid.v4(),
-            agentId: widget.agent.id,
-            workspaceId: widget.workspaceId,
+            agentId: targetAgent.id,
+            workspaceId: targetWsId,
             executionType: ExecutionType.humanChat,
             status: execStatus,
             summary: text.length > 64 ? '${text.substring(0, 64)}…' : text,
@@ -1797,42 +2017,42 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           ),
         );
       } catch (_) {}
-      if (_cancelTokensByConv.isEmpty) {
+      if (agentIdleNow) {
         try {
           await _repo.writeStudioPref(
-            widget.workspaceId,
-            'agent_active_conv_${widget.agent.id}',
+            targetWsId,
+            'agent_active_conv_${targetAgent.id}',
             '',
           );
         } catch (_) {}
       }
       if (mounted) {
-        ref.invalidate(agentResourcesProvider(widget.agent.id));
+        ref.invalidate(agentResourcesProvider(targetAgent.id));
       }
-      if (_cancelTokensByConv.isEmpty) {
-        widget.onExecutionStatusChanged(
-          failed ? AgentStatus.error : AgentStatus.idle,
-        );
-      }
-      if (mounted) {
-        final qList = _queuedByConv[convId];
-        if (qList != null && qList.isNotEmpty) {
-          final next = qList.removeAt(0);
-          setState(() {});
-          unawaited(
-            Future.microtask(
-              () => _sendMessage(
-                overridePrompt: next.prompt,
-                targetConvId: convId,
-              ),
-            ),
-          );
+      if (agentIdleNow) {
+        final finalStatus = failed ? AgentStatus.error : AgentStatus.idle;
+        try {
+          onStatusCb(finalStatus);
+        } catch (_) {
+          try {
+            final fresh = await _repo.findById(targetAgent.id);
+            if (fresh != null) {
+              await _repo.saveAgent(fresh.copyWith(status: finalStatus));
+            }
+          } catch (_) {}
         }
+      }
+      // Emit once AFTER cleanup so mounted or newly-mounted listeners reload
+      // and drain at most one queued message (guarded by _drainingConvs).
+      _streamUpdates.add(convId);
+      if (mounted && widget.agent.id == targetAgent.id) {
+        _drainNextQueuedFor(convId);
       }
     }
   }
 
   Future<void> _tryAttachClipboardImage() async {
+    if (kIsWeb) return;
     final path = await ClipboardImageService.readImageToTempFile();
     if (path == null || !mounted) return;
     final name = path.split(RegExp(r'[/\\]')).last;
@@ -1864,19 +2084,30 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         .read(nativeFilePickerProvider)
         .pickFiles(allowMultiple: true);
     if (files.isEmpty || !mounted) return;
+    final agentId = widget.agent.id;
     for (final f in files) {
+      final result = await KnowledgeIndexer.indexFile(
+        f.path,
+        bytes: f.bytes,
+        fileName: f.name,
+      );
+      if (!mounted) return;
       await _repo.saveKnowledgeFile(
         AgentKnowledgeFile(
           id: _uuid.v4(),
-          agentId: widget.agent.id,
+          agentId: agentId,
           name: f.name,
           sourceType: f.extension,
           sizeLabel: f.formattedSize,
-          indexed: false,
+          indexed: result.indexed,
+          filePath: f.path,
+          contentExcerpt: result.excerpt,
+          indexError: result.error,
         ),
       );
     }
-    ref.invalidate(agentResourcesProvider(widget.agent.id));
+    if (!mounted) return;
+    ref.invalidate(agentResourcesProvider(agentId));
     final tags = files.map((f) => '[Attached: ${f.name}]').join(' ');
     final prefix = _draftCtrl.text.trim();
     _draftCtrl.text = prefix.isEmpty ? '$tags ' : '$prefix $tags';
@@ -2043,8 +2274,15 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           const Spacer(),
           AnticCopyChatButton(
             enabled: _messages.isNotEmpty,
+            compact: narrow,
             buildTranscript: () => _messages
-                .map((m) => '${m.role.toUpperCase()}:\n${m.content}')
+                .where((m) => m.role != 'error')
+                .map((m) {
+                  final text = splitThinkTags(m.content).body.trim();
+                  if (text.isEmpty) return '';
+                  return '${m.role.toUpperCase()}:\n$text';
+                })
+                .where((s) => s.isNotEmpty)
                 .join('\n\n'),
           ),
           const SizedBox(width: 6),
@@ -2172,8 +2410,12 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                           child: Row(
                             children: [
                               if (_cancelTokensByConv.containsKey(c.id) ||
-                                  (widget.isThinking &&
-                                      _remoteActiveConvId == c.id)) ...[
+                                  (_remoteActiveConvId == c.id &&
+                                      (c.id == _activeConvId
+                                          ? _isRemoteConvThinking
+                                          : (widget.isThinking ||
+                                              widget.agent.status ==
+                                                  AgentStatus.active)))) ...[
                                 SizedBox(
                                   width: 11,
                                   height: 11,
@@ -2272,14 +2514,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   }
 
   Widget _buildMessagesPane(String profileName) {
-    final isRemoteConvThinking =
-        (_remoteActiveConvId != null &&
-            _remoteActiveConvId == _activeConvId &&
-            (widget.isThinking || widget.agent.status == AgentStatus.active)) ||
-        (widget.agent.status == AgentStatus.active &&
-            _messages.isNotEmpty &&
-            _messages.last.role == 'user');
-    final showThinking = _isSending || widget.isThinking || isRemoteConvThinking;
+    final showThinking = _isSending || _isRemoteConvThinking;
     final sp = ref.watch(
       workspaceSpeechControllerProvider(widget.workspaceId),
     );
@@ -2322,6 +2557,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       streamingModelLabel: modelLabel,
       streamingText: _streamingText,
       streamingThinking: _streamingReasoning,
+      streamingStartedAt: _activeConvId != null
+          ? _thinkingStartedAtByConv[_activeConvId]
+          : null,
       onAction: (ev) => _sendMessage(
         overridePrompt: ev.toFollowUpMessage(),
       ),
@@ -2521,15 +2759,35 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                   });
                 },
                 onSteer: (msgId) {
-                  if (_activeConvId == null) return;
+                  final activeId = _activeConvId;
+                  if (activeId == null) return;
+                  final qList = _queueFor(activeId);
+                  final idx = qList.indexWhere((q) => q.id == msgId);
+                  if (idx < 0) return;
+                  if (!_isSending && !_isRemoteConvThinking) {
+                    // Agent is idle — send this queued message immediately.
+                    final item = qList.removeAt(idx);
+                    setState(() {});
+                    unawaited(
+                      _sendMessage(
+                        overridePrompt: item.prompt,
+                        targetConvId: activeId,
+                      ),
+                    );
+                    return;
+                  }
+                  final wasLocalSending = _isSending;
                   setState(() {
-                    final qList = _queueFor(_activeConvId!);
-                    final idx = qList.indexWhere((q) => q.id == msgId);
                     if (idx > 0) {
                       final moved = qList.removeAt(idx);
                       qList.insert(0, moved);
                     }
                   });
+                  // Cancel the current turn so `finally` immediately runs this message next.
+                  _stopStreaming();
+                  if (!wasLocalSending) {
+                    _drainNextQueuedFor(activeId);
+                  }
                 },
                 onEdit: (item) {
                   final match = _queuedMessages
@@ -2556,7 +2814,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             controller: _draftCtrl,
             focusNode: _draftFocusNode,
             hintText: 'Ask ${widget.agent.name} anything…',
-            isSending: _isSending,
+            isSending: _isSending || _isRemoteConvThinking,
             isTranscribing: sp.isTranscribing,
             isRecording: sp.isRecording,
             attachTooltip: 'Attach file reference',
@@ -2739,6 +2997,7 @@ class _AgentPanelConfigureTabState
   String? _parentId;
 
   late final AgentRepository _repo;
+  StreamSubscription<String>? _remoteSyncSub;
 
   void _reload() {
     if (mounted) ref.invalidate(agentResourcesProvider(widget.agent.id));
@@ -2752,6 +3011,11 @@ class _AgentPanelConfigureTabState
     _descCtrl = TextEditingController(text: widget.agent.description ?? '');
     _iconKey = widget.agent.iconKey;
     _parentId = widget.agent.parentId;
+    _remoteSyncSub = WorkspaceSyncBus.instance.remoteAppliedStream.listen((wsId) {
+      if (mounted && wsId == widget.workspaceId) {
+        _reload();
+      }
+    });
   }
 
   @override
@@ -2762,11 +3026,27 @@ class _AgentPanelConfigureTabState
       _descCtrl.text = widget.agent.description ?? '';
       _iconKey = widget.agent.iconKey;
       _parentId = widget.agent.parentId;
+      return;
+    }
+    if (oldWidget.agent.name != widget.agent.name &&
+        _nameCtrl.text == oldWidget.agent.name) {
+      _nameCtrl.text = widget.agent.name;
+    }
+    if (oldWidget.agent.description != widget.agent.description &&
+        _descCtrl.text == (oldWidget.agent.description ?? '')) {
+      _descCtrl.text = widget.agent.description ?? '';
+    }
+    if (oldWidget.agent.iconKey != widget.agent.iconKey) {
+      _iconKey = widget.agent.iconKey;
+    }
+    if (oldWidget.agent.parentId != widget.agent.parentId) {
+      _parentId = widget.agent.parentId;
     }
   }
 
   @override
   void dispose() {
+    unawaited(_remoteSyncSub?.cancel());
     _nameCtrl.dispose();
     _descCtrl.dispose();
     super.dispose();
@@ -3278,6 +3558,7 @@ class _AgentPanelConfigureTabState
           ),
           const SizedBox(height: 6),
           DropdownButtonFormField<String?>(
+            key: ValueKey('agent-tts-conn-$selectedConnId-${ttsConns.length}'),
             isExpanded: true,
             initialValue: selectedConnId,
             dropdownColor: AnticColors.obsidian,
@@ -3316,6 +3597,7 @@ class _AgentPanelConfigureTabState
           const SizedBox(height: 8),
           if (voices.isNotEmpty)
             DropdownButtonFormField<String>(
+              key: ValueKey('agent-tts-voice-${ov?.voiceId ?? ''}-${voices.length}'),
               isExpanded: true,
               initialValue:
                   (ov?.voiceId.isEmpty ?? true) ||
@@ -3448,6 +3730,7 @@ class _AgentPanelConfigureTabState
         ),
         const SizedBox(height: Gap.sm),
         DropdownButtonFormField<String?>(
+          key: ValueKey('agent-parent-$safeParentId-${validParents.length}'),
           isExpanded: true,
           initialValue: safeParentId,
           dropdownColor: AnticColors.obsidian,

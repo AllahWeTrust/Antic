@@ -126,13 +126,84 @@ class DriftWorkspaceRepository implements WorkspaceRepository {
 
   @override
   Future<void> delete(String id) => _db.transaction(() async {
+    final agentRows = await (_db.select(_db.agents)
+          ..where((t) => t.workspaceId.equals(id)))
+        .get();
+    final agentIds = [for (final a in agentRows) a.id];
+    if (agentIds.isNotEmpty) {
+      final convRows = await (_db.select(_db.agentConversations)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .get();
+      final convIds = [for (final c in convRows) c.id];
+      if (convIds.isNotEmpty) {
+        await (_db.delete(_db.agentMessages)
+              ..where((t) => t.conversationId.isIn(convIds)))
+            .go();
+      }
+      await (_db.delete(_db.agentConversations)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentSouls)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentBrains)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentPermissionsTable)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentMemories)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentSkills)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentTools)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentMcpServers)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+      await (_db.delete(_db.agentKnowledgeFiles)
+            ..where((t) => t.agentId.isIn(agentIds)))
+          .go();
+    }
+    await (_db.delete(_db.agentExecutionLogs)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.agentRelationships)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.agents)..where((t) => t.workspaceId.equals(id))).go();
+
+    final pgConvs = await (_db.select(_db.modelPlaygroundConversations)
+          ..where((t) => t.workspaceId.equals(id)))
+        .get();
+    final pgConvIds = [for (final c in pgConvs) c.id];
+    if (pgConvIds.isNotEmpty) {
+      await (_db.delete(_db.modelPlaygroundMessages)
+            ..where((t) => t.conversationId.isIn(pgConvIds)))
+          .go();
+    }
+    await (_db.delete(_db.modelPlaygroundConversations)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.generatedMediaItems)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
     await (_db.delete(_db.workspaceModels)
           ..where((t) => t.workspaceId.equals(id)))
         .go();
     await (_db.delete(_db.providerConnections)
           ..where((t) => t.workspaceId.equals(id)))
         .go();
-    await (_db.delete(_db.modelPlaygroundConversations)
+    await (_db.delete(_db.speechProviderConnections)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.workspaceSpeechSettingsTable)
+          ..where((t) => t.workspaceId.equals(id)))
+        .go();
+    await (_db.delete(_db.studioPrefs)
           ..where((t) => t.workspaceId.equals(id)))
         .go();
     await (_db.delete(_db.workspaces)..where((t) => t.id.equals(id))).go();

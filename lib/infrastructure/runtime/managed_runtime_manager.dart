@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -382,6 +383,9 @@ class ManagedRuntimeManager {
   /// Initializes state on app startup: restores persisted runtime metadata,
   /// detects host hardware, and verifies on-disk installation integrity.
   Future<ManagedRuntimeState> initialize() async {
+    if (kIsWeb) {
+      return _state;
+    }
     final savedRaw = await _prefs.read(_prefsKey);
     final restored = ManagedRuntimeState.tryParsePersisted(savedRaw);
     if (restored != null) {
@@ -976,21 +980,23 @@ class ManagedRuntimeManager {
   }
 
   Future<ManagedRuntimeHealth> checkHealth() async {
-    final intact = await _verifyOnDiskIntegrity(_state);
-    if (!intact) {
-      final h = ManagedRuntimeHealth(
-        healthy: false,
-        message: 'Runtime files are missing or damaged on disk.',
-        checkedAt: DateTime.now(),
-      );
-      _emit(
-        _state.copyWith(
-          status: ManagedRuntimeStatus.degraded,
-          lastHealth: () => h,
-          lastError: () => h.message,
-        ),
-      );
-      return h;
+    if (!kIsWeb && !_state.isUsingRemoteWorker) {
+      final intact = await _verifyOnDiskIntegrity(_state);
+      if (!intact) {
+        final h = ManagedRuntimeHealth(
+          healthy: false,
+          message: 'Runtime files are missing or damaged on disk.',
+          checkedAt: DateTime.now(),
+        );
+        _emit(
+          _state.copyWith(
+            status: ManagedRuntimeStatus.degraded,
+            lastHealth: () => h,
+            lastError: () => h.message,
+          ),
+        );
+        return h;
+      }
     }
     final h = await _probeWorkerHealth();
     _emit(
@@ -1538,7 +1544,7 @@ class ManagedRuntimeManager {
   /// (e.g. left over from a hot-restart mid-install) so directory deletion
   /// never fails with `PathAccessException (errno = 5)`.
   Future<void> _killStaleRuntimePythonProcesses(String pyDir) async {
-    if (!Platform.isWindows) return;
+    if (kIsWeb || !Platform.isWindows) return;
     try {
       final escaped = pyDir.replaceAll("'", "''");
       await Process.run('powershell.exe', [
@@ -1594,26 +1600,38 @@ class ManagedRuntimeManager {
     required String modelPath,
     bool cpuOffload = false,
     bool allowAutoUpgradeRetry = true,
+    String? remoteEndpointUrl,
+    Map<String, String>? extraHeaders,
   }) async {
-    if (_state.status == ManagedRuntimeStatus.installing ||
-        _state.status == ManagedRuntimeStatus.updating ||
-        _state.status == ManagedRuntimeStatus.repairing) {
-      throw Exception(
-        'ANTIC Managed Runtime is currently ${_state.status.label.toLowerCase()}. '
-        'Wait for it to finish before loading models.',
-      );
-    }
-    if (_state.status != ManagedRuntimeStatus.runningHealthy) {
-      await start();
+    final useRemote =
+        remoteEndpointUrl != null && remoteEndpointUrl.trim().isNotEmpty;
+    final endpoint = useRemote
+        ? remoteEndpointUrl.trim().replaceAll(RegExp(r'/+$'), '')
+        : _state.activeEndpointUrl;
+    final headers = useRemote
+        ? (extraHeaders ?? const <String, String>{})
+        : remoteAuthHeaders();
+    if (!useRemote) {
+      if (_state.status == ManagedRuntimeStatus.installing ||
+          _state.status == ManagedRuntimeStatus.updating ||
+          _state.status == ManagedRuntimeStatus.repairing) {
+        throw Exception(
+          'ANTIC Managed Runtime is currently ${_state.status.label.toLowerCase()}. '
+          'Wait for it to finish before loading models.',
+        );
+      }
+      if (_state.status != ManagedRuntimeStatus.runningHealthy) {
+        await start();
+      }
     }
     _appendLog('Loading & validating model at $modelPath…');
     late final Response<Map<String, dynamic>> loadRes;
     try {
       loadRes = await _dio.post<Map<String, dynamic>>(
-        '${_state.activeEndpointUrl}/load',
+        '$endpoint/load',
         data: {'model_path': modelPath, 'cpu_offload': cpuOffload},
         options: Options(
-          headers: remoteAuthHeaders(),
+          headers: headers,
           receiveTimeout: const Duration(minutes: 20),
           validateStatus: (s) => s != null && s < 600,
         ),
@@ -1640,7 +1658,8 @@ class ManagedRuntimeManager {
           lower.contains("can't find a pipeline") ||
           lower.contains('does not recognize this architecture') ||
           lower.contains('not supported in diffusers');
-      if (allowAutoUpgradeRetry &&
+      if (!useRemote &&
+          allowAutoUpgradeRetry &&
           looksLikeOutdatedRuntime &&
           _state.versionPreferences.autoUpdate &&
           RuntimeVersionPreferences.isLatest(
@@ -1660,10 +1679,10 @@ class ManagedRuntimeManager {
       throw Exception('Failed to load model: $errMsg');
     }
     final testRes = await _dio.post<Map<String, dynamic>>(
-      '${_state.activeEndpointUrl}/health-inference',
+      '$endpoint/health-inference',
       data: {'model_path': modelPath, 'cpu_offload': cpuOffload},
       options: Options(
-        headers: remoteAuthHeaders(),
+        headers: headers,
         receiveTimeout: const Duration(minutes: 20),
         validateStatus: (s) => s != null && s < 600,
       ),

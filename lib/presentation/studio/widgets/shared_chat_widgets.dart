@@ -242,12 +242,14 @@ class AnticAssistantReplyBody extends StatelessWidget {
     required this.content,
     this.explicitThinking = '',
     this.isThinkingLive = false,
+    this.thinkingStartedAt,
     this.onAction,
   });
 
   final String content;
   final String explicitThinking;
   final bool isThinkingLive;
+  final DateTime? thinkingStartedAt;
   final AnticChatActionCallback? onAction;
 
   @override
@@ -264,6 +266,7 @@ class AnticAssistantReplyBody extends StatelessWidget {
           AnticThinkingAccordion(
             thinkingText: thinking,
             isStreaming: isThinkingLive,
+            startedAt: thinkingStartedAt,
           ),
           const SizedBox(height: 6),
         ],
@@ -663,6 +666,7 @@ class AnticChatConversationView extends StatelessWidget {
     this.streamingModelLabel = '',
     this.streamingText = '',
     this.streamingThinking = '',
+    this.streamingStartedAt,
     this.customStreamingBody,
     this.onAction,
   });
@@ -674,6 +678,7 @@ class AnticChatConversationView extends StatelessWidget {
   final String streamingModelLabel;
   final String streamingText;
   final String streamingThinking;
+  final DateTime? streamingStartedAt;
   final Widget? customStreamingBody;
   final AnticChatActionCallback? onAction;
 
@@ -685,7 +690,8 @@ class AnticChatConversationView extends StatelessWidget {
         final contentMaxW = box.maxWidth >= 900
             ? (box.maxWidth * 0.80).clamp(680.0, 960.0)
             : box.maxWidth;
-        final maxHumanW = (contentMaxW * 0.77).clamp(220.0, contentMaxW);
+        final minHumanW = contentMaxW < 220.0 ? contentMaxW : 220.0;
+        final maxHumanW = (contentMaxW * 0.77).clamp(minHumanW, contentMaxW);
 
         if (messages.isEmpty && !isStreaming) {
           return Center(
@@ -746,32 +752,61 @@ class AnticChatConversationView extends StatelessWidget {
         alignment: Alignment.centerRight,
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: maxWidth),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
-              border: Border.all(color: AnticColors.emeraldLine),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (m.content.isNotEmpty)
-                  Text(
-                    m.content,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: AnticColors.textPrimary,
-                      height: 1.45,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
+                  border: Border.all(color: AnticColors.emeraldLine),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (m.content.isNotEmpty)
+                      Text(
+                        m.content,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AnticColors.textPrimary,
+                          height: 1.45,
+                        ),
+                      ),
+                    if (m.userFooter != null) ...[
+                      if (m.content.isNotEmpty) const SizedBox(height: 6),
+                      m.userFooter!,
+                    ],
+                  ],
+                ),
+              ),
+              if (m.content.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, right: 4),
+                  child: Tooltip(
+                    message: 'Copy message',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(5),
+                      onTap: () =>
+                          Clipboard.setData(ClipboardData(text: m.content)),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.copy_rounded,
+                          size: 13,
+                          color: AnticColors.textMuted,
+                        ),
+                      ),
                     ),
                   ),
-                if (m.userFooter != null) ...[
-                  if (m.content.isNotEmpty) const SizedBox(height: 6),
-                  m.userFooter!,
-                ],
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),
@@ -856,7 +891,10 @@ class AnticChatConversationView extends StatelessWidget {
           children: [
             AnticAssistantMessageHeader(
               modelLabel: m.modelLabel,
-              onCopy: () => Clipboard.setData(ClipboardData(text: m.content)),
+              onCopy: () {
+                final clean = splitThinkTags(m.content).body.trim();
+                Clipboard.setData(ClipboardData(text: clean));
+              },
               isSpeaking: m.isSpeaking,
               ttsTooltip: m.ttsTooltip,
               onSpeak: m.onSpeak,
@@ -921,7 +959,8 @@ class AnticChatConversationView extends StatelessWidget {
               AnticAssistantReplyBody(
                 content: streamingText,
                 explicitThinking: streamingThinking,
-                isThinkingLive: streamingText.isEmpty,
+                isThinkingLive: splitThinkTags(streamingText).body.trim().isEmpty,
+                thinkingStartedAt: streamingStartedAt,
                 onAction: onAction,
               ),
           ],
@@ -937,10 +976,12 @@ class AnticCopyChatButton extends StatefulWidget {
     super.key,
     required this.buildTranscript,
     this.enabled = true,
+    this.compact = false,
   });
 
   final String Function() buildTranscript;
   final bool enabled;
+  final bool compact;
 
   @override
   State<AnticCopyChatButton> createState() => _AnticCopyChatButtonState();
@@ -992,19 +1033,21 @@ class _AnticCopyChatButtonState extends State<AnticCopyChatButton> {
                           ? AnticColors.textSecondary
                           : AnticColors.textMuted),
               ),
-              const SizedBox(width: 4),
-              Text(
-                _copied ? 'Copied' : 'Copy Chat',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  color: _copied
-                      ? AnticColors.emerald
-                      : (widget.enabled
-                            ? AnticColors.textSecondary
-                            : AnticColors.textMuted),
+              if (!widget.compact) ...[
+                const SizedBox(width: 4),
+                Text(
+                  _copied ? 'Copied' : 'Copy Chat',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: _copied
+                        ? AnticColors.emerald
+                        : (widget.enabled
+                              ? AnticColors.textSecondary
+                              : AnticColors.textMuted),
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

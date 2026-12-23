@@ -1,14 +1,18 @@
+import 'dart:typed_data';
+
 /// Cross-platform representation of a file selected via the OS native picker.
 class PickedFileRef {
   const PickedFileRef({
     required this.name,
     required this.path,
     required this.sizeBytes,
+    this.bytes,
   });
 
   final String name;
   final String path;
   final int sizeBytes;
+  final Uint8List? bytes;
 
   String get extension {
     final dot = name.lastIndexOf('.');

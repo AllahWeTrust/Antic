@@ -138,7 +138,7 @@ class OsNativeSttAdapter implements SttProviderAdapter {
     required AnticSttRequest request,
     CancelToken? cancelToken,
   }) async {
-    if (!Platform.isWindows) {
+    if (kIsWeb || !Platform.isWindows) {
       throw Exception(
         'OS Native STT is currently built-in on Windows. On macOS/Linux, add whisper.cpp, faster-whisper, OpenAI, or Deepgram.',
       );
@@ -152,7 +152,9 @@ class OsNativeSttAdapter implements SttProviderAdapter {
     await tmp.writeAsBytes(request.audioBytes, flush: true);
     try {
       final safePath = tmp.path.replaceAll("'", "''");
-      final langHint = request.autoDetectLanguage ? '' : request.language.trim();
+      final langHint = request.autoDetectLanguage
+          ? ''
+          : request.language.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
       final script = '''
 Add-Type -AssemblyName System.Speech
 \$culture = \$null
@@ -209,7 +211,7 @@ while (\$true) {
   Future<SpeechCapabilitiesDiscovery> discoverCapabilities(
     SpeechProviderConnection connection,
   ) async {
-    if (!Platform.isWindows) {
+    if (kIsWeb || !Platform.isWindows) {
       return const SpeechCapabilitiesDiscovery(
         discoveryNote: 'Use whisper.cpp or cloud STT on non-Windows hosts.',
       );
@@ -743,16 +745,19 @@ class AzureSpeechAdapter implements TtsProviderAdapter, SttProviderAdapter {
     CancelToken? cancelToken,
   }) async {
     final base = _cleanBase(connection.endpointUrl);
-    final lang = request.language.isEmpty ? 'en-US' : request.language;
-    final voice = request.voiceId.isEmpty
-        ? 'en-US-JennyNeural'
-        : request.voiceId;
-    final ratePct = ((request.speed - 1.0) * 100).round();
-    final rateStr = ratePct >= 0 ? '+$ratePct%' : '$ratePct%';
-    final escaped = request.text
+    String escapeXml(String s) => s
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;');
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&apos;');
+    final lang = escapeXml(request.language.isEmpty ? 'en-US' : request.language);
+    final voice = escapeXml(
+      request.voiceId.isEmpty ? 'en-US-JennyNeural' : request.voiceId,
+    );
+    final ratePct = ((request.speed - 1.0) * 100).round();
+    final rateStr = ratePct >= 0 ? '+$ratePct%' : '$ratePct%';
+    final escaped = escapeXml(request.text);
     final ssml =
         '<speak version="1.0" xml:lang="$lang">'
         '<voice name="$voice">'
@@ -1018,6 +1023,11 @@ class AssemblyAiSttAdapter implements SttProviderAdapter {
     }
     if (status == 'error') {
       throw Exception('AssemblyAI transcription error: ${data['error']}');
+    }
+    if (status != 'completed') {
+      throw Exception(
+        'AssemblyAI transcription timed out (last status: "$status").',
+      );
     }
     return AnticSttResult(
       text: (data['text']?.toString() ?? '').trim(),

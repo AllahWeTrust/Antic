@@ -10,10 +10,8 @@ import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_types.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../server/antic_http_server.dart';
-import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
 import '../providers.dart';
-import '../speech/workspace_speech_controller.dart';
 import '../workspace/workspace_list_controller.dart';
 import '../workspace/workspace_service.dart';
 import 'local_host_controller.dart';
@@ -327,11 +325,35 @@ class _IoLocalHostController extends LocalHostControllerBase {
             speechRepo: ref.read(speechRepositoryProvider),
           );
           await sync.importSnapshot(wsId, snapshot);
-          ref.invalidate(workspaceSpeechControllerProvider(wsId));
-          final importedAgents =
-              await ref.read(agentRepositoryProvider).listByWorkspace(wsId);
-          for (final a in importedAgents) {
-            ref.invalidate(agentResourcesProvider(a.id));
+        },
+        onEnsureDiffusersRuntime: (wsId) async {
+          final mgr = ref.read(managedRuntimeManagerProvider);
+          if (!mgr.state.status.isInstalled) {
+            await mgr.installOrReuse();
+          }
+          await mgr.start();
+          String mediaDirPath = p.join(dataDir.path, 'media');
+          if (wsId.isNotEmpty) {
+            final ws = await ref
+                .read(workspaceRepositoryProvider)
+                .findById(wsId);
+            if (ws != null &&
+                ws.deployment == DeploymentType.local &&
+                ws.location.trim().isNotEmpty) {
+              mediaDirPath = p.join(ws.location.trim(), 'media');
+            }
+          }
+          final dir = Directory(mediaDirPath);
+          if (!await dir.exists()) await dir.create(recursive: true);
+          return {
+            'endpointUrl': mgr.state.activeEndpointUrl,
+            'mediaDir': dir.path,
+          };
+        },
+        onWorkspaceStreamDelta: (wsId, payload) {
+          final snap = LiveAgentStreamSnapshot.tryFromJson(payload);
+          if (snap != null) {
+            WorkspaceSyncBus.instance.notifyRemoteStreamDelta(snap);
           }
         },
       );
@@ -913,6 +935,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
   @override
   void notifyWorkspaceChanged(String workspaceId) {
     _server?.broadcastWorkspaceChanged(workspaceId);
+  }
+
+  @override
+  void broadcastStreamDelta(String workspaceId, Map<String, dynamic> payload) {
+    _server?.broadcastWorkspaceStreamDelta(workspaceId, payload);
   }
 
   @override

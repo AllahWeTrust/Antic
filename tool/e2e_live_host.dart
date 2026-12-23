@@ -454,20 +454,61 @@ Future<void> main(List<String> args) async {
           'content': 'Live prompt sent from Windows Desktop!',
           'createdAt': DateTime.now().toUtc().toIso8601String(),
         });
-        prefs['agent_active_conv_ag-abdullah'] = 'conv-alpha-1';
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        prefs['agent_active_conv_ag-abdullah'] = 'conv-alpha-1|$nowMs';
         agents.first['status'] = 'active';
         hostServer.broadcastWorkspaceChanged(wsAlphaId, reason: 'host_chat_start');
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true, 'startedAtMs': nowMs}));
+        await req.response.close();
+        continue;
+      }
+      if (req.uri.path == '/host/stream-thinking' && req.method == 'POST') {
+        hostServer.broadcastWorkspaceStreamDelta(wsAlphaId, {
+          'workspaceId': wsAlphaId,
+          'agentId': 'ag-abdullah',
+          'conversationId': 'conv-alpha-1',
+          'reasoning': 'Live thinking trace streamed from Host',
+          'text': '',
+          'startedAtMs': DateTime.now().millisecondsSinceEpoch - 4000,
+          'done': false,
+        });
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true}));
+        await req.response.close();
+        continue;
+      }
+      if (req.uri.path == '/host/stream-delta' && req.method == 'POST') {
+        hostServer.broadcastWorkspaceStreamDelta(wsAlphaId, {
+          'workspaceId': wsAlphaId,
+          'agentId': 'ag-abdullah',
+          'conversationId': 'conv-alpha-1',
+          'reasoning': 'Live thinking trace streamed from Host',
+          'text': 'Streaming live tokens...',
+          'startedAtMs': DateTime.now().millisecondsSinceEpoch - 5000,
+          'done': false,
+        });
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({'ok': true}));
         await req.response.close();
         continue;
       }
       if (req.uri.path == '/host/finish-chat' && req.method == 'POST') {
+        hostServer.broadcastWorkspaceStreamDelta(wsAlphaId, {
+          'workspaceId': wsAlphaId,
+          'agentId': 'ag-abdullah',
+          'conversationId': 'conv-alpha-1',
+          'reasoning': '',
+          'text': '',
+          'startedAtMs': DateTime.now().millisecondsSinceEpoch,
+          'done': true,
+        });
         msgs.add({
           'id': 'msg-host-live-reply',
           'conversationId': 'conv-alpha-1',
           'role': 'assistant',
-          'content': 'Live reply synced from Windows Desktop!',
+          'content':
+              '<think>PRIVATE_THOUGHT_DO_NOT_COPY</think>\nLive reply synced from Windows Desktop!',
           'createdAt': DateTime.now().toUtc().toIso8601String(),
         });
         prefs['agent_active_conv_ag-abdullah'] = '';
@@ -478,11 +519,74 @@ Future<void> main(List<String> args) async {
         await req.response.close();
         continue;
       }
+      if (req.uri.path == '/host/update-soul' && req.method == 'POST') {
+        final soul = resMap['soul'] as Map;
+        soul['purpose'] = 'LIVE_SYNCED_SOUL_PURPOSE_999';
+        hostServer.broadcastWorkspaceChanged(wsAlphaId, reason: 'host_soul_update');
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true}));
+        await req.response.close();
+        continue;
+      }
+      if (req.uri.path == '/host/seed-long-chat' && req.method == 'POST') {
+        msgs.insert(0, {
+          'id': 'msg-scroll-top',
+          'conversationId': 'conv-alpha-1',
+          'role': 'user',
+          'content': 'SCROLL_TOP_ANCHOR_MARKER',
+          'createdAt': DateTime(2026, 1, 1).toUtc().toIso8601String(),
+        });
+        for (var i = 0; i < 14; i++) {
+          msgs.add({
+            'id': 'msg-scroll-pad-$i',
+            'conversationId': 'conv-alpha-1',
+            'role': i.isEven ? 'user' : 'assistant',
+            'content':
+                'Long filler paragraph $i.\n\nLine A of message $i.\n\nLine B of message $i.\n\nLine C of message $i.',
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+          });
+        }
+        msgs.add({
+          'id': 'msg-scroll-bottom',
+          'conversationId': 'conv-alpha-1',
+          'role': 'assistant',
+          'content': 'SCROLL_BOTTOM_ANCHOR_MARKER',
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        hostServer.broadcastWorkspaceChanged(wsAlphaId, reason: 'host_long_chat');
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true}));
+        await req.response.close();
+        continue;
+      }
+      if (req.uri.path == '/host/update-speech' && req.method == 'POST') {
+        snapshots[wsAlphaId]!['speechSettings'] = {
+          'workspaceId': wsAlphaId,
+          'defaultTtsConnectionId': 'os-native-$wsAlphaId',
+          'defaultSttConnectionId': 'os-native-$wsAlphaId',
+          'ttsVoiceId': 'Microsoft Zira Desktop',
+          'ttsLanguage': 'en-US',
+          'ttsSpeed': 1.5,
+          'ttsPitch': 1.0,
+          'ttsVolume': 1.0,
+          'sttLanguage': 'en',
+          'sttAutoDetect': true,
+          'sttMicrophoneId': '',
+          'autoSpeakResponses': false,
+          'continuousVoiceMode': false,
+        };
+        hostServer.broadcastWorkspaceChanged(wsAlphaId, reason: 'host_speech_update');
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true}));
+        await req.response.close();
+        continue;
+      }
       if (req.uri.path == '/host/state' && req.method == 'GET') {
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({
           'ollamaCalls': ollamaCalls,
           'messages': msgs,
+          'speechSettings': snapshots[wsAlphaId]!['speechSettings'],
         }));
         await req.response.close();
         continue;

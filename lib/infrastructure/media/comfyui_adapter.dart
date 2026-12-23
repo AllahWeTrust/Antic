@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
@@ -100,8 +102,15 @@ class ComfyUiMediaAdapter {
     required MediaGenerationRequest request,
     void Function(MediaGenerationProgress progress)? onProgress,
     CancelToken? cancelToken,
+    String? remoteProxyBaseUrl,
+    Map<String, String> remoteProxyHeaders = const {},
   }) async {
-    final base = _cleanBase(request.endpointUrl);
+    final base = (remoteProxyBaseUrl != null && remoteProxyBaseUrl.trim().isNotEmpty)
+        ? _cleanBase(remoteProxyBaseUrl)
+        : _cleanBase(request.endpointUrl);
+    final reqOpts = remoteProxyHeaders.isEmpty
+        ? null
+        : Options(headers: remoteProxyHeaders);
     if (base.isEmpty) {
       throw Exception('ComfyUI runtime endpoint is required.');
     }
@@ -122,23 +131,41 @@ class ComfyUiMediaAdapter {
           progress: 0.1,
         ),
       );
-      final file = File(request.inputImagePath!);
-      if (!await file.exists()) {
-        throw Exception('Input image not found: ${request.inputImagePath}');
-      }
-      final form = FormData.fromMap({
-        'image': await MultipartFile.fromFile(
+      final inputPath = request.inputImagePath!;
+      final MultipartFile uploadFile;
+      final String fallbackName;
+      if (inputPath.startsWith('data:')) {
+        final comma = inputPath.indexOf(',');
+        if (comma <= 0) {
+          throw Exception('Invalid base64 input image.');
+        }
+        final decoded = base64Decode(inputPath.substring(comma + 1));
+        fallbackName = 'input_image.png';
+        uploadFile = MultipartFile.fromBytes(decoded, filename: fallbackName);
+      } else if (kIsWeb) {
+        throw Exception(
+          'ComfyUI image upload on Web requires an in-memory image attachment.',
+        );
+      } else {
+        final file = File(inputPath);
+        if (!await file.exists()) {
+          throw Exception('Input image not found: $inputPath');
+        }
+        fallbackName = p.basename(file.path);
+        uploadFile = await MultipartFile.fromFile(
           file.path,
-          filename: p.basename(file.path),
-        ),
-      });
+          filename: fallbackName,
+        );
+      }
+      final form = FormData.fromMap({'image': uploadFile});
       final uploadRes = await _dio.post<Map<String, dynamic>>(
         '$base/upload/image',
         data: form,
+        options: reqOpts,
         cancelToken: cancelToken,
       );
       uploadedImageName =
-          uploadRes.data?['name']?.toString() ?? p.basename(file.path);
+          uploadRes.data?['name']?.toString() ?? fallbackName;
     }
 
     final seed = request.seed ?? Random().nextInt(1 << 30);
@@ -159,6 +186,7 @@ class ComfyUiMediaAdapter {
       '$base/prompt',
       data: {'prompt': workflow, 'client_id': clientId},
       cancelToken: cancelToken,
+      options: reqOpts,
     );
     final promptId = submitRes.data?['prompt_id']?.toString() ?? '';
     if (promptId.isEmpty) {
@@ -170,7 +198,7 @@ class ComfyUiMediaAdapter {
         cancelToken.whenCancel.then((_) {
           unawaited(
             _dio
-                .post<dynamic>('$base/interrupt')
+                .post<dynamic>('$base/interrupt', options: reqOpts)
                 .catchError((_) => Response(requestOptions: RequestOptions())),
           );
         }),
@@ -196,6 +224,7 @@ class ComfyUiMediaAdapter {
       final histRes = await _dio.get<Map<String, dynamic>>(
         '$base/history/$promptId',
         cancelToken: cancelToken,
+        options: reqOpts,
       );
       final entry = histRes.data?[promptId];
       if (entry is Map<String, dynamic>) {
@@ -245,25 +274,39 @@ class ComfyUiMediaAdapter {
         promptId: promptId,
       ),
     );
-    final mediaDir = Directory(p.join(workspaceRootPath, 'media'));
-    if (!await mediaDir.exists()) {
-      await mediaDir.create(recursive: true);
-    }
     final localName =
         '${DateTime.now().millisecondsSinceEpoch}_${p.basename(outFilename)}';
-    final localPath = p.join(mediaDir.path, localName);
-
-    final viewRes = await _dio.get<List<int>>(
-      '$base/view',
-      queryParameters: {
-        'filename': outFilename,
-        'subfolder': outSubfolder,
-        'type': outType,
-      },
-      cancelToken: cancelToken,
-      options: Options(responseType: ResponseType.bytes),
-    );
-    await File(localPath).writeAsBytes(viewRes.data ?? const <int>[]);
+    late final String localPath;
+    if (kIsWeb) {
+      final q = Uri(
+        queryParameters: {
+          'filename': outFilename,
+          'subfolder': outSubfolder,
+          'type': outType,
+        },
+      ).query;
+      localPath = '$base/view?$q';
+    } else {
+      final mediaDir = Directory(p.join(workspaceRootPath, 'media'));
+      if (!await mediaDir.exists()) {
+        await mediaDir.create(recursive: true);
+      }
+      localPath = p.join(mediaDir.path, localName);
+      final viewRes = await _dio.get<List<int>>(
+        '$base/view',
+        queryParameters: {
+          'filename': outFilename,
+          'subfolder': outSubfolder,
+          'type': outType,
+        },
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: remoteProxyHeaders.isEmpty ? null : remoteProxyHeaders,
+        ),
+      );
+      await File(localPath).writeAsBytes(viewRes.data ?? const <int>[]);
+    }
 
     final ext = p.extension(localName).toLowerCase();
     final mime = switch (ext) {

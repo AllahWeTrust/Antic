@@ -317,20 +317,30 @@ class _UniversalConnectorViewState
 
   Future<void> _fetchModels() async {
     final saved = await _saveConnector(registerModel: false);
-    if (saved == null) return;
+    if (saved == null || !mounted) return;
     setState(() => _discovering = true);
-    final res = await widget.controller.verifyProvider(saved);
-    if (!mounted) return;
-    setState(() {
-      _discovering = false;
-      _discoveredModels = res.discoveredModels;
-      _noticeIsError = !res.ok;
-      _notice = res.ok
-          ? (res.discoveredModels.isEmpty
-              ? 'Connected to "${saved.name}" (endpoint did not list models; type a Model ID manually).'
-              : 'Fetched ${res.discoveredModels.length} model(s) from "${saved.name}". Click any chip to add it.')
-          : res.message;
-    });
+    try {
+      final res = await widget.controller.verifyProvider(saved);
+      if (!mounted) return;
+      setState(() {
+        _discoveredModels = res.discoveredModels;
+        _noticeIsError = !res.ok;
+        _notice = res.ok
+            ? (res.discoveredModels.isEmpty
+                ? 'Connected to "${saved.name}" (endpoint did not list models; type a Model ID manually).'
+                : 'Fetched ${res.discoveredModels.length} model(s) from "${saved.name}". Click any chip to add it.')
+            : res.message;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _noticeIsError = true;
+          _notice = 'Failed to fetch models: $e';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _discovering = false);
+    }
   }
 
   Future<void> _runLiveTest() async {
@@ -355,18 +365,26 @@ class _UniversalConnectorViewState
       _diag = null;
       _notice = null;
     });
-    final res = await ref.read(modelProviderGatewayProvider).runConnectorTest(
-          connection: _previewConnection(d),
-          def: d,
-          modelIdentifier: modelId,
-          prompt: 'Reply with OK.',
-          stream: false,
-        );
-    if (!mounted) return;
-    setState(() {
-      _testing = false;
-      _diag = res;
-    });
+    try {
+      final res = await ref.read(modelProviderGatewayProvider).runConnectorTest(
+            connection: _previewConnection(d),
+            def: d,
+            modelIdentifier: modelId,
+            prompt: 'Reply with OK.',
+            stream: false,
+          );
+      if (!mounted) return;
+      setState(() => _diag = res);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _noticeIsError = true;
+          _notice = 'Test failed: $e';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
   }
 
   void _loadConnectionForEdit(ProviderConnection conn) {
@@ -772,7 +790,10 @@ class _UniversalConnectorViewState
                     SizedBox(
                       width: 100,
                       child: DropdownButtonFormField<String>(
-                        initialValue: _def.httpMethod,
+                        initialValue: const {'POST', 'PUT', 'GET'}
+                                .contains(_def.httpMethod.toUpperCase())
+                            ? _def.httpMethod.toUpperCase()
+                            : 'POST',
                         dropdownColor: AnticColors.obsidian,
                         decoration: const InputDecoration(
                           labelText: 'Method',

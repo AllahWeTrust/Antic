@@ -8,6 +8,7 @@ import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/model/universal_connector.dart';
+import '../network/web_stream_client.dart';
 import 'provider_request_templates.dart';
 import 'universal_connector_engine.dart';
 
@@ -352,59 +353,158 @@ class ModelProviderGateway {
 
     try {
       if (shouldStream) {
-        final res = await _dio.request<ResponseBody>(
-          prepared.url,
-          data: prepared.body,
-          cancelToken: cancelToken,
-          queryParameters: prepared.queryParameters.isEmpty
-              ? null
-              : prepared.queryParameters,
-          options: Options(
+        Stream<List<int>>? stream;
+        if (kIsWeb) {
+          final webRes = await openWebFetchStream(
             method: prepared.method,
+            url: prepared.url,
             headers: effectiveHeaders,
-            responseType: ResponseType.stream,
-            receiveTimeout: const Duration(minutes: 5),
-            sendTimeout: kIsWeb ? null : const Duration(minutes: 2),
-          ),
-        );
-        statusCode = res.statusCode;
+            queryParameters: prepared.queryParameters,
+            body: prepared.body,
+            cancelToken: cancelToken,
+          );
+          statusCode = webRes.statusCode;
+          stream = webRes.stream;
+        } else {
+          final res = await _dio.request<ResponseBody>(
+            prepared.url,
+            data: prepared.body,
+            cancelToken: cancelToken,
+            queryParameters: prepared.queryParameters.isEmpty
+                ? null
+                : prepared.queryParameters,
+            options: Options(
+              method: prepared.method,
+              headers: effectiveHeaders,
+              responseType: ResponseType.stream,
+              receiveTimeout: const Duration(minutes: 5),
+              sendTimeout: const Duration(minutes: 2),
+            ),
+          );
+          statusCode = res.statusCode;
+          stream = res.data?.stream;
+        }
         final textBuf = StringBuffer();
         final reasoningBuf = StringBuffer();
         final toolCalls = <AnticToolCall>[];
         var finishReason = 'completed';
 
-        final stream = res.data?.stream;
         if (stream != null) {
+          // Per-request accumulator for Anthropic streaming `tool_use` blocks
+          // (`content_block_start` sends `input: {}`, arguments stream via
+          // `input_json_delta` until `content_block_stop`).
+          final isAnthropicStream =
+              connectorDef == null &&
+              template.kind == ProviderRequestTemplateKind.anthropicMessages;
+          String? activeAnthropicToolId;
+          String? activeAnthropicToolName;
+          final activeAnthropicToolJson = StringBuffer();
+
+          void handleStreamLine(String line) {
+            if (isAnthropicStream) {
+              final t = line.trim();
+              if (t.startsWith('data:')) {
+                try {
+                  final map = jsonDecode(t.substring(5).trim());
+                  if (map is Map<String, dynamic>) {
+                    final evType = map['type']?.toString() ?? '';
+                    if (evType == 'content_block_start') {
+                      final cb = map['content_block'] as Map<String, dynamic>?;
+                      if (cb?['type'] == 'tool_use') {
+                        activeAnthropicToolId =
+                            cb?['id']?.toString() ??
+                            'anthropic_call_${DateTime.now().microsecondsSinceEpoch}';
+                        activeAnthropicToolName = cb?['name']?.toString() ?? '';
+                        activeAnthropicToolJson.clear();
+                      }
+                    } else if (evType == 'content_block_delta' &&
+                        activeAnthropicToolName != null) {
+                      final delta = map['delta'] as Map<String, dynamic>?;
+                      if (delta?['type'] == 'input_json_delta' &&
+                          delta?['partial_json'] != null) {
+                        activeAnthropicToolJson.write(
+                          delta!['partial_json'].toString(),
+                        );
+                      }
+                    } else if (evType == 'content_block_stop' &&
+                        activeAnthropicToolName != null &&
+                        activeAnthropicToolName!.isNotEmpty) {
+                      Map<String, dynamic> args = const {};
+                      final rawJson = activeAnthropicToolJson.toString().trim();
+                      if (rawJson.isNotEmpty) {
+                        try {
+                          final decoded = jsonDecode(rawJson);
+                          if (decoded is Map<String, dynamic>) args = decoded;
+                        } catch (_) {}
+                      }
+                      final call = AnticToolCall(
+                        id: activeAnthropicToolId ??
+                            'anthropic_call_${DateTime.now().microsecondsSinceEpoch}',
+                        name: activeAnthropicToolName!,
+                        arguments: args,
+                      );
+                      final ev = AnticStreamEvent(
+                        type: AnticStreamEventType.toolCall,
+                        toolCall: call,
+                      );
+                      onStreamEvent?.call(ev);
+                      toolCalls.add(call);
+                      activeAnthropicToolId = null;
+                      activeAnthropicToolName = null;
+                      activeAnthropicToolJson.clear();
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+            final events = connectorDef != null
+                ? UniversalConnectorEngine.parseStreamLine(line, connectorDef)
+                : template.parseStreamLine(line);
+            for (final ev in events) {
+              onStreamEvent?.call(ev);
+              if (streamLog.length < 120) {
+                streamLog.add('${ev.type.name}: ${ev.text}');
+              }
+              switch (ev.type) {
+                case AnticStreamEventType.textDelta:
+                  textBuf.write(ev.text);
+                case AnticStreamEventType.reasoningDelta:
+                  reasoningBuf.write(ev.text);
+                case AnticStreamEventType.toolCall:
+                  if (ev.toolCall != null) toolCalls.add(ev.toolCall!);
+                case AnticStreamEventType.done:
+                  if (ev.finishReason != null) {
+                    finishReason = ev.finishReason!;
+                  }
+                case AnticStreamEventType.error:
+                  throw Exception(ev.text);
+              }
+            }
+          }
+
           var lineBuf = '';
-          await for (final chunk in stream) {
-            lineBuf += utf8.decode(chunk, allowMalformed: true);
+          final decodedStream = const Utf8Decoder(
+            allowMalformed: true,
+          ).bind(stream);
+          await for (final textChunk in decodedStream) {
+            lineBuf += textChunk;
             final lines = lineBuf.split('\n');
             lineBuf = lines.removeLast();
             for (final line in lines) {
-              final events = connectorDef != null
-                  ? UniversalConnectorEngine.parseStreamLine(line, connectorDef)
-                  : template.parseStreamLine(line);
-              for (final ev in events) {
-                onStreamEvent?.call(ev);
-                if (streamLog.length < 120) {
-                  streamLog.add('${ev.type.name}: ${ev.text}');
-                }
-                switch (ev.type) {
-                  case AnticStreamEventType.textDelta:
-                    textBuf.write(ev.text);
-                  case AnticStreamEventType.reasoningDelta:
-                    reasoningBuf.write(ev.text);
-                  case AnticStreamEventType.toolCall:
-                    if (ev.toolCall != null) toolCalls.add(ev.toolCall!);
-                  case AnticStreamEventType.done:
-                    if (ev.finishReason != null) {
-                      finishReason = ev.finishReason!;
-                    }
-                  case AnticStreamEventType.error:
-                    throw Exception(ev.text);
-                }
-              }
+              handleStreamLine(line);
             }
+          }
+          // Preserve cancellation semantics on Web where AbortError closes the
+          // stream without throwing.
+          if (cancelToken?.isCancelled == true) {
+            throw DioException.requestCancelled(
+              requestOptions: RequestOptions(path: prepared.url),
+              reason: cancelToken!.cancelError ?? 'Cancelled',
+            );
+          }
+          // Flush any trailing line without a final newline.
+          if (lineBuf.trim().isNotEmpty) {
+            handleStreamLine(lineBuf);
           }
         }
 
@@ -648,6 +748,17 @@ class ModelProviderGateway {
                 if (ev.type == AnticStreamEventType.textDelta) {
                   textBuf.write(ev.text);
                 }
+              }
+            }
+          }
+          if (lineBuf.trim().isNotEmpty) {
+            for (final ev in UniversalConnectorEngine.parseStreamLine(
+              lineBuf,
+              def,
+            )) {
+              streamLog.add('${ev.type.name}: ${ev.text}');
+              if (ev.type == AnticStreamEventType.textDelta) {
+                textBuf.write(ev.text);
               }
             }
           }

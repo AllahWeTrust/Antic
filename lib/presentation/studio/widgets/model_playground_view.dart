@@ -69,7 +69,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         if ((event.logicalKey == LogicalKeyboardKey.enter ||
                 event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
             !HardwareKeyboard.instance.isShiftPressed) {
-          if (_activeModel != null && !widget.hub.isSendingPlayground) {
+          if (_activeModel != null) {
             unawaited(_send());
           }
           return KeyEventResult.handled;
@@ -147,9 +147,23 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   @override
   void didUpdateWidget(covariant ModelPlaygroundView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldConv = oldWidget.hub.playgroundConversations
+        .where((c) => c.id == oldWidget.hub.activePlaygroundConvId)
+        .firstOrNull;
+    final newConv = _activeConversation;
+    final convSettingsChanged = oldConv != null &&
+        newConv != null &&
+        oldConv.id == newConv.id &&
+        (oldConv.modelId != newConv.modelId ||
+            oldConv.temperature != newConv.temperature ||
+            oldConv.topP != newConv.topP ||
+            oldConv.maxTokens != newConv.maxTokens ||
+            oldConv.mode != newConv.mode ||
+            oldConv.systemPrompt != newConv.systemPrompt);
     if (oldWidget.hub.activePlaygroundConvId !=
             widget.hub.activePlaygroundConvId ||
-        (oldWidget.hub.models.isEmpty && widget.hub.models.isNotEmpty)) {
+        (oldWidget.hub.models.isEmpty && widget.hub.models.isNotEmpty) ||
+        convSettingsChanged) {
       _syncFromActiveConversation();
     }
   }
@@ -296,6 +310,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         final att = await AttachmentProcessor.processFile(
           filePath: f.path,
           fileName: f.name,
+          bytes: f.bytes,
         );
         added.add(att);
       } catch (e) {
@@ -672,6 +687,19 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ),
                 ],
               ],
+              const SizedBox(width: 6),
+              AnticCopyChatButton(
+                enabled: widget.hub.activePlaygroundMessages.isNotEmpty,
+                buildTranscript: () => widget.hub.activePlaygroundMessages
+                    .where((m) => m.role != 'error')
+                    .map((m) {
+                      final text = splitThinkTags(m.content).body.trim();
+                      if (text.isEmpty) return '';
+                      return '${m.role.toUpperCase()}:\n$text';
+                    })
+                    .where((s) => s.isNotEmpty)
+                    .join('\n\n'),
+              ),
             ],
           ),
         ),
@@ -705,13 +733,6 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                         ),
                       ),
                     ),
-                    AnticCopyChatButton(
-                      enabled: widget.hub.activePlaygroundMessages.isNotEmpty,
-                      buildTranscript: () => widget.hub.activePlaygroundMessages
-                          .map((m) => '${m.role.toUpperCase()}:\n${m.content}')
-                          .join('\n\n'),
-                    ),
-                    const SizedBox(width: 4),
                     AnticButton(
                       key: const ValueKey('playground-new-chat'),
                       label: 'New',
@@ -1065,14 +1086,21 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                           isStreaming: isStreaming,
                           streamingModelLabel: model?.name ?? '',
                           streamingText: streamingText,
-                          customStreamingBody: (isImageModel || isVideoOnlyModel)
-                              ? _buildStreamingBubble(
-                                  streamingText,
-                                  model?.name ?? '',
-                                  isImageModel: isImageModel,
-                                  isVideoModel: isVideoOnlyModel,
-                                )
-                              : null,
+                          streamingThinking:
+                              widget.hub.streamingPlaygroundReasoning,
+                          streamingStartedAt:
+                              widget.hub.activeThinkingStartedAt,
+                          customStreamingBody:
+                              (isImageModel ||
+                                      isVideoOnlyModel ||
+                                      widget.hub.liveToolTimeline.isNotEmpty)
+                                  ? _buildStreamingBubble(
+                                      streamingText,
+                                      model?.name ?? '',
+                                      isImageModel: isImageModel,
+                                      isVideoModel: isVideoOnlyModel,
+                                    )
+                                  : null,
                           onAction: (ev) => _send(
                             overridePrompt: ev.toFollowUpMessage(),
                           ),
@@ -1195,8 +1223,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       ),
                                       controller: _draftCtrl,
                                       focusNode: _draftFocusNode,
-                                      enabled: model != null &&
-                                          !widget.hub.isSendingPlayground,
+                                      enabled: model != null,
                                       isSending: widget.hub.isSendingPlayground,
                                       isTranscribing: sp.isTranscribing,
                                       isRecording: sp.isRecording,

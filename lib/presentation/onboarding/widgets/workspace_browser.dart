@@ -66,7 +66,7 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
   }
 
   void _maybeLoadMore() {
-    if (!_scroll.hasClients) return;
+    if (!mounted || !_scroll.hasClients) return;
     if (_scroll.position.extentAfter < _prefetchDistance) {
       ref.read(workspaceListControllerProvider.notifier).loadMore();
     }
@@ -185,40 +185,47 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
         SizedBox(height: widget.compact ? Gap.md : Gap.lg),
         SizedBox(height: widget.listHeight, child: _buildList(state)),
         const SizedBox(height: Gap.sm),
-        if (_selectionMode)
-          _BulkSelectionBar(
-            totalVisible: state.items.length,
-            selectedCount: _selectedIds.length,
-            onSelectAll: () => setState(() {
-              if (_selectedIds.length == state.items.length) {
-                _selectedIds.clear();
-              } else {
-                _selectedIds
-                  ..clear()
-                  ..addAll(state.items.map((w) => w.id));
-              }
-            }),
-            onCancel: () => setState(() {
-              _selectionMode = false;
-              _selectedIds.clear();
-            }),
-            onDeleteSelected: _selectedIds.isEmpty || widget.onBulkDelete == null
-                ? null
-                : () async {
-                    final targets = state.items
-                        .where((w) => _selectedIds.contains(w.id))
-                        .toList(growable: false);
-                    if (targets.isEmpty) return;
-                    await widget.onBulkDelete!(targets);
-                    if (mounted) {
-                      setState(() {
-                        _selectionMode = false;
-                        _selectedIds.clear();
-                      });
-                    }
-                  },
-          )
-        else
+        if (_selectionMode) ...[
+          Builder(
+            builder: (context) {
+              final visibleIds = {for (final w in state.items) w.id};
+              final visibleSelected = _selectedIds.intersection(visibleIds);
+              return _BulkSelectionBar(
+                totalVisible: state.items.length,
+                selectedCount: visibleSelected.length,
+                onSelectAll: () => setState(() {
+                  if (visibleSelected.length == state.items.length) {
+                    _selectedIds.removeAll(visibleIds);
+                  } else {
+                    _selectedIds
+                      ..clear()
+                      ..addAll(visibleIds);
+                  }
+                }),
+                onCancel: () => setState(() {
+                  _selectionMode = false;
+                  _selectedIds.clear();
+                }),
+                onDeleteSelected:
+                    visibleSelected.isEmpty || widget.onBulkDelete == null
+                    ? null
+                    : () async {
+                        final targets = state.items
+                            .where((w) => visibleSelected.contains(w.id))
+                            .toList(growable: false);
+                        if (targets.isEmpty) return;
+                        await widget.onBulkDelete!(targets);
+                        if (mounted) {
+                          setState(() {
+                            _selectionMode = false;
+                            _selectedIds.clear();
+                          });
+                        }
+                      },
+              );
+            },
+          ),
+        ] else
           _Footer(state: state, onRetry: controller.loadMore),
       ],
     );

@@ -429,10 +429,10 @@ class HistoricalConversationEngine {
     }).toList();
 
     candidates.sort((a, b) {
-      final cmp = a.record.earliestTimestamp.compareTo(
-        b.record.earliestTimestamp,
-      );
-      return oldestFirst ? cmp : -cmp;
+      if (oldestFirst) {
+        return a.record.earliestTimestamp.compareTo(b.record.earliestTimestamp);
+      }
+      return b.record.latestTimestamp.compareTo(a.record.latestTimestamp);
     });
 
     final safeOffset = offset.clamp(0, candidates.length);
@@ -710,14 +710,17 @@ class HistoricalConversationEngine {
           }
         }
 
-        // Extract projects from title & messages
+        // Extract projects from title & messages (case-insensitive key)
         final seenProjectsInConv = <String>{};
         void scanForProjects(String text) {
           for (final m in projectRegex.allMatches(text)) {
             final name = m.group(1)!.trim();
             final key = name.toLowerCase();
             if (seenProjectsInConv.add(key)) {
-              projectTracker.putIfAbsent(name, () => []).add(c);
+              final existingKey = projectTracker.keys
+                  .where((k) => k.toLowerCase() == key)
+                  .firstOrNull;
+              projectTracker.putIfAbsent(existingKey ?? name, () => []).add(c);
             }
           }
         }

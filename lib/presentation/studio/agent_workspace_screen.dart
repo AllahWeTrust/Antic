@@ -651,7 +651,9 @@ class _BrainSectionState extends State<_BrainSection> {
           ),
           const SizedBox(height: Gap.md),
           DropdownButtonFormField<String>(
-            initialValue: _reasoning,
+            initialValue: const {'Fast', 'Balanced', 'Deep'}.contains(_reasoning)
+                ? _reasoning
+                : 'Balanced',
             dropdownColor: AnticColors.obsidian,
             decoration: const InputDecoration(labelText: 'Reasoning mode'),
             items: const [
@@ -665,11 +667,11 @@ class _BrainSectionState extends State<_BrainSection> {
           ),
           const SizedBox(height: Gap.md),
           Text(
-            'Temperature: ${_temp.toStringAsFixed(2)}',
+            'Temperature: ${_temp.clamp(0.0, 1.5).toStringAsFixed(2)}',
             style: TextStyle(fontSize: 13, color: AnticColors.textSecondary),
           ),
           Slider(
-            value: _temp,
+            value: _temp.clamp(0.0, 1.5),
             min: 0,
             max: 1.5,
             activeColor: AnticColors.gold,

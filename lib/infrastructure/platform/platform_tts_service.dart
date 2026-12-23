@@ -134,7 +134,14 @@ public class AnticWinTts {
           if (r < -10) r = -10;
           if (r > 10) r = 10;
           _synth.Rate = r;
-          _synth.Speak(text);
+          var prompt = _synth.SpeakAsync(text);
+          while (!prompt.IsCompleted) {
+            if (Volatile.Read(ref _gen) != myGen) {
+              try { _synth.SpeakAsyncCancel(prompt); } catch {}
+              return;
+            }
+            Thread.Sleep(25);
+          }
         }
       } catch (Exception ex) {
         if (Volatile.Read(ref _gen) == myGen) {
@@ -184,6 +191,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       '-EncodedCommand',
       _encodeUtf16LeBase64(script),
     ]);
+    unawaited(proc.stderr.drain<void>());
     _winWorker = proc;
     proc.stdout
         .transform(utf8.decoder)
@@ -322,7 +330,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
   @override
   Future<void> pause() async {
     if (_state.status != TtsPlaybackStatus.playing) return;
-    if (Platform.isWindows && _winWorker != null) {
+    if (!kIsWeb && Platform.isWindows && _winWorker != null) {
       _winWorker!.stdin.writeln(jsonEncode({'cmd': 'pause'}));
       await _winWorker!.stdin.flush();
       _emit(_state.copyWith(status: TtsPlaybackStatus.paused));
@@ -334,7 +342,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
   @override
   Future<void> resume() async {
     if (_state.status != TtsPlaybackStatus.paused) return;
-    if (Platform.isWindows && _winWorker != null) {
+    if (!kIsWeb && Platform.isWindows && _winWorker != null) {
       _winWorker!.stdin.writeln(jsonEncode({'cmd': 'resume'}));
       await _winWorker!.stdin.flush();
       _emit(_state.copyWith(status: TtsPlaybackStatus.playing));
@@ -343,7 +351,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
   @override
   Future<void> stop() async {
-    if (Platform.isWindows && _winWorker != null) {
+    if (!kIsWeb && Platform.isWindows && _winWorker != null) {
       _winWorker!.stdin.writeln(jsonEncode({'cmd': 'stop'}));
       await _winWorker!.stdin.flush();
     }

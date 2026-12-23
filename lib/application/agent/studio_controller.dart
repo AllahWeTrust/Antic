@@ -19,7 +19,6 @@ import '../providers.dart';
 import '../server/local_host_controller.dart';
 import '../server/workspace_sync_bus.dart';
 import '../server/workspace_sync_service.dart';
-import '../speech/workspace_speech_controller.dart';
 
 /// A model configured at the workspace level (either running directly inside
 /// ANTIC's built-in local runtime or via a configured remote provider).
@@ -397,9 +396,12 @@ class StudioController extends Notifier<StudioState> {
   StreamSubscription<dynamic>? _syncSocketSub;
   StreamSubscription<String>? _syncBusSub;
   StreamSubscription<String>? _remoteAppliedSub;
+  StreamSubscription<LiveAgentStreamSnapshot>? _localStreamDeltaSub;
   String? _lastRemoteSyncSig;
   bool _remoteSyncInFlight = false;
   bool _pendingRemotePull = false;
+  bool _pendingRemotePush = false;
+  bool _awaitingWsPong = false;
   Workspace? _pendingPullWorkspace;
 
   AgentRepository get _repo => ref.read(agentRepositoryProvider);
@@ -417,6 +419,24 @@ class StudioController extends Notifier<StudioState> {
         unawaited(_reloadFromLocalRepo());
       }
     });
+    _localStreamDeltaSub =
+        WorkspaceSyncBus.instance.localStreamDeltaStream.listen((snap) {
+      if (snap.workspaceId != workspaceId || !ref.mounted) return;
+      final payload = snap.toJson();
+      // Host Desktop: broadcast live thinking/text tokens to all connected Web browsers.
+      ref
+          .read(localHostControllerProvider.notifier)
+          .broadcastStreamDelta(workspaceId, payload);
+      // Remote Web/Client: relay live thinking/text tokens to Host + peer browsers over WS.
+      final wsSock = _syncSocket;
+      if (wsSock != null) {
+        try {
+          wsSock.sink.add(
+            jsonEncode({'type': 'agent_stream_delta', ...payload}),
+          );
+        } catch (_) {}
+      }
+    });
     ref.onDispose(() {
       for (final t in _pulseTimers) {
         t.cancel();
@@ -426,6 +446,7 @@ class StudioController extends Notifier<StudioState> {
       _wsPingTimer?.cancel();
       unawaited(_syncBusSub?.cancel());
       unawaited(_remoteAppliedSub?.cancel());
+      unawaited(_localStreamDeltaSub?.cancel());
       unawaited(_syncSocketSub?.cancel());
       unawaited(_syncSocket?.sink.close());
     });
@@ -493,6 +514,7 @@ class StudioController extends Notifier<StudioState> {
       if (ref.mounted) {
         state = state.copyWith(remoteSyncError: () => res.errorMessage);
       }
+      _scheduleWsReconnect(ws);
     }
   }
 
@@ -553,24 +575,52 @@ class StudioController extends Notifier<StudioState> {
       if (token.isNotEmpty) {
         channel.sink.add(jsonEncode({'type': 'auth', 'token': token}));
       }
-      // Keep Cloudflare Tunnel wss:// connections alive (Cloudflare drops idle
-      // sockets after ~100s without traffic).
-      _wsPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      // Keep Cloudflare Tunnel wss:// connections alive and detect half-open
+      // dropped sockets via pong watchdog (Cloudflare drops idle sockets ~100s).
+      _awaitingWsPong = false;
+      _wsPingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
         if (!ref.mounted || _syncSocket != channel) {
           _wsPingTimer?.cancel();
           return;
         }
+        if (_awaitingWsPong) {
+          _wsPingTimer?.cancel();
+          try {
+            unawaited(channel.sink.close());
+          } catch (_) {}
+          _scheduleWsReconnect(ws);
+          return;
+        }
+        _awaitingWsPong = true;
         try {
           channel.sink.add(jsonEncode({'type': 'ping'}));
-        } catch (_) {}
+        } catch (_) {
+          _wsPingTimer?.cancel();
+          _scheduleWsReconnect(ws);
+        }
       });
       _syncSocketSub = channel.stream.listen(
         (raw) {
           if (!ref.mounted) return;
           try {
             final msg = jsonDecode(raw.toString());
-            if (msg is Map && msg['type'] == 'workspace_changed') {
+            if (msg is Map && msg['type'] == 'pong') {
+              _awaitingWsPong = false;
+              return;
+            }
+            if (msg is Map &&
+                (msg['type'] == 'workspace_changed' ||
+                    msg['type'] == 'ready')) {
+              _awaitingWsPong = false;
               unawaited(_pullRemoteChangeCoalesced(ws));
+            } else if (msg is Map && msg['type'] == 'agent_stream_delta') {
+              _awaitingWsPong = false;
+              final snap = LiveAgentStreamSnapshot.tryFromJson(
+                Map<String, dynamic>.from(msg),
+              );
+              if (snap != null) {
+                WorkspaceSyncBus.instance.notifyRemoteStreamDelta(snap);
+              }
             }
           } catch (_) {}
         },
@@ -620,7 +670,10 @@ class StudioController extends Notifier<StudioState> {
           _remotePushDebounce?.isActive != true);
     } finally {
       _remoteSyncInFlight = false;
-      if (_pendingRemotePull &&
+      if (_pendingRemotePush && ref.mounted) {
+        _pendingRemotePush = false;
+        unawaited(Future.microtask(_pushRemoteAgentsIfConnected));
+      } else if (_pendingRemotePull &&
           ref.mounted &&
           _remotePushDebounce?.isActive != true) {
         final nextWs = _pendingPullWorkspace ?? ws;
@@ -642,33 +695,40 @@ class StudioController extends Notifier<StudioState> {
   /// connected remote workspace, OR instant WebSocket broadcast when editing on
   /// the host Desktop machine so all connected browsers update immediately.
   void _scheduleRemotePush() {
+    if (!ref.mounted) return;
     ref
         .read(localHostControllerProvider.notifier)
         .notifyWorkspaceChanged(workspaceId);
     _remotePushDebounce?.cancel();
     _remotePushDebounce = Timer(const Duration(milliseconds: 350), () {
-      unawaited(_pushRemoteAgentsIfConnected());
+      if (ref.mounted) unawaited(_pushRemoteAgentsIfConnected());
     });
   }
 
   Future<void> _pushRemoteAgentsIfConnected() async {
-    if (_remoteSyncInFlight) return;
+    if (_remoteSyncInFlight) {
+      _pendingRemotePush = true;
+      return;
+    }
     _remoteSyncInFlight = true;
     try {
-      final ws =
-          await ref.read(workspaceRepositoryProvider).findById(workspaceId);
-      if (ws == null) return;
-      final ok = await _syncService.pushToRemote(ws);
-      if (ok) {
-        // Update signature so the next poll does not redundantly reload our own push.
-        final snap = await _syncService.exportSnapshot(workspaceId);
-        snap.remove('exportedAt');
-        _lastRemoteSyncSig = jsonEncode(snap);
-      }
+      do {
+        _pendingRemotePush = false;
+        final ws =
+            await ref.read(workspaceRepositoryProvider).findById(workspaceId);
+        if (ws == null) return;
+        final sig = await _syncService.pushToRemoteWithSignature(ws);
+        if (sig != null) {
+          // Update signature so the next poll does not redundantly reload our own push.
+          _lastRemoteSyncSig = sig;
+        }
+      } while (_pendingRemotePush && ref.mounted);
     } catch (_) {
     } finally {
       _remoteSyncInFlight = false;
-      if (_pendingRemotePull && ref.mounted) {
+      if (_pendingRemotePush && ref.mounted) {
+        unawaited(Future.microtask(_pushRemoteAgentsIfConnected));
+      } else if (_pendingRemotePull && ref.mounted) {
         final nextWs = _pendingPullWorkspace;
         _pendingPullWorkspace = null;
         if (nextWs != null) {
@@ -678,10 +738,100 @@ class StudioController extends Notifier<StudioState> {
     }
   }
 
+  /// Validates `agent_active_conv_<id>` and `AgentStatus.active` against actual
+  /// conversation messages & staleness (5m max without updates) so crashed,
+  /// restarted, or already-finished turns NEVER leave agents permanently stuck
+  /// spinning or `Active`.
+  Future<({List<AgentEntity> agents, Set<String> thinkingIds})>
+  _reconcileActiveThinkingAgents(
+    List<AgentEntity> agents, {
+    required bool suppressSync,
+  }) async {
+    final thinking = <String>{};
+    final updatedAgents = List<AgentEntity>.from(agents);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    const staleThresholdMs = 5 * 60 * 1000;
+
+    Future<void> healAgent(int idx, AgentEntity a, bool clearPref) async {
+      if (clearPref) {
+        try {
+          await _repo.writeStudioPref(
+            workspaceId,
+            'agent_active_conv_${a.id}',
+            '',
+          );
+        } catch (_) {}
+      }
+      if (a.status == AgentStatus.active) {
+        final healed = a.copyWith(status: AgentStatus.idle);
+        updatedAgents[idx] = healed;
+        try {
+          await _repo.saveAgent(healed);
+        } catch (_) {}
+      }
+    }
+
+    for (var i = 0; i < updatedAgents.length; i++) {
+      final a = updatedAgents[i];
+      final raw = await _repo.readStudioPref(
+        workspaceId,
+        'agent_active_conv_${a.id}',
+      );
+      final trimmed = (raw ?? '').trim();
+      if (trimmed.isEmpty) {
+        if (a.status == AgentStatus.active) {
+          if (suppressSync) {
+            await WorkspaceSyncBus.instance.runSuppressed(
+              workspaceId,
+              () => healAgent(i, a, false),
+            );
+          } else {
+            await healAgent(i, a, false);
+          }
+        }
+        continue;
+      }
+      final sep = trimmed.indexOf('|');
+      final convId = sep > 0 ? trimmed.substring(0, sep) : trimmed;
+      final startedMs =
+          sep > 0 ? int.tryParse(trimmed.substring(sep + 1)) : null;
+      final isTooOld = startedMs != null && (nowMs - startedMs) > staleThresholdMs;
+      var alreadyFinished = false;
+      try {
+        final msgs = await _repo.listMessages(convId);
+        if (msgs.isEmpty || msgs.last.role != 'user') {
+          alreadyFinished = true;
+        }
+      } catch (_) {}
+
+      if (alreadyFinished || isTooOld) {
+        if (suppressSync) {
+          await WorkspaceSyncBus.instance.runSuppressed(
+            workspaceId,
+            () => healAgent(i, a, true),
+          );
+        } else {
+          await healAgent(i, a, true);
+        }
+      } else {
+        thinking.add(a.id);
+      }
+    }
+    return (agents: updatedAgents, thinkingIds: thinking);
+  }
+
   Future<void> _reloadFromLocalRepo() async {
     try {
       final rawAgents = await _repo.listByWorkspace(workspaceId);
-      final agents = await _syncHierarchyTypes(rawAgents);
+      final syncedAgents = await WorkspaceSyncBus.instance.runSuppressed(
+        workspaceId,
+        () => _syncHierarchyTypes(rawAgents),
+      );
+      final reconciled = await _reconcileActiveThinkingAgents(
+        syncedAgents,
+        suppressSync: true,
+      );
+      final agents = reconciled.agents;
       final rels = await _repo.listRelationships(workspaceId);
       final modelLabels = await _loadModelLabels(agents);
       final dockRaw = await _repo.readStudioPref(workspaceId, 'sidebar_dock');
@@ -694,27 +844,17 @@ class StudioController extends Notifier<StudioState> {
         'sidebar_expanded',
       );
       final viewRaw = await _repo.readStudioPref(workspaceId, 'view_mode');
+      if (!ref.mounted) return;
       final delegationThinking = <String>{
         for (final d in state.activeDelegations) ...[
           d.sourceAgentId,
           d.targetAgentId,
         ],
       };
-      final remoteActiveThinking = <String>{};
-      for (final a in agents) {
-        final activeConv = await _repo.readStudioPref(
-          workspaceId,
-          'agent_active_conv_${a.id}',
-        );
-        if (activeConv != null && activeConv.trim().isNotEmpty) {
-          remoteActiveThinking.add(a.id);
-        }
-      }
       final syncedThinking = <String>{
         ...delegationThinking,
-        ...remoteActiveThinking,
+        ...reconciled.thinkingIds,
       };
-      if (!ref.mounted) return;
       state = state.copyWith(
         agents: agents,
         agentModelLabels: modelLabels,
@@ -725,7 +865,6 @@ class StudioController extends Notifier<StudioState> {
         sidebarExpanded: expRaw != null ? expRaw == 'true' : null,
         viewMode: viewRaw != null ? HierarchyViewMode.fromWire(viewRaw) : null,
       );
-      ref.invalidate(workspaceSpeechControllerProvider(workspaceId));
       for (final a in agents) {
         ref.invalidate(agentResourcesProvider(a.id));
       }
@@ -801,22 +940,18 @@ class StudioController extends Notifier<StudioState> {
       }
 
       final modelLabels = await _loadModelLabels(agents);
+      final reconciled = await _reconcileActiveThinkingAgents(
+        agents,
+        suppressSync: true,
+      );
       if (!ref.mounted) return;
-      final defaultSelected = agents.length > 1
-          ? agents[1].id
-          : agents.firstOrNull?.id;
-      final initialThinking = <String>{};
-      for (final a in agents) {
-        final activeConv = await _repo.readStudioPref(
-          workspaceId,
-          'agent_active_conv_${a.id}',
-        );
-        if (activeConv != null && activeConv.trim().isNotEmpty) {
-          initialThinking.add(a.id);
-        }
-      }
+      final healedAgents = reconciled.agents;
+      final defaultSelected = healedAgents.length > 1
+          ? healedAgents[1].id
+          : healedAgents.firstOrNull?.id;
+      final initialThinking = reconciled.thinkingIds;
       state = state.copyWith(
-        agents: agents,
+        agents: healedAgents,
         agentModelLabels: modelLabels,
         relationships: rels,
         thinkingAgentIds: initialThinking,
@@ -1273,21 +1408,34 @@ class StudioController extends Notifier<StudioState> {
     );
     final rels = await _repo.listRelationships(workspaceId);
     if (!ref.mounted) return;
+    final remainingTabs = state.agentPanel.openAgentIds
+        .where((id) => id != agentId)
+        .toList(growable: false);
     final deletedWasPanel = state.agentPanel.agentId == agentId;
     final nextSelected = state.selectedAgentId == agentId
         ? agents.firstOrNull?.id
         : state.selectedAgentId;
+    final nextLabels = Map<String, String>.from(state.agentModelLabels)
+      ..remove(agentId);
+    final nextThinking = {...state.thinkingAgentIds}..remove(agentId);
+    final nextChats = state.openChatWindows
+        .where((w) => w.agentId != agentId)
+        .toList(growable: false);
     state = state.copyWith(
       agents: agents,
+      agentModelLabels: nextLabels,
+      thinkingAgentIds: nextThinking,
+      openChatWindows: nextChats,
       relationships: rels,
       selectedAgentId: () => nextSelected,
       selectedAgentIds: nextSelected == null ? const {} : {nextSelected},
       agentPanel: deletedWasPanel
           ? state.agentPanel.copyWith(
-              isOpen: agents.isNotEmpty && state.agentPanel.isOpen,
-              agentId: () => agents.firstOrNull?.id,
+              isOpen: remainingTabs.isNotEmpty && state.agentPanel.isOpen,
+              agentId: () => remainingTabs.lastOrNull ?? agents.firstOrNull?.id,
+              openAgentIds: remainingTabs,
             )
-          : state.agentPanel,
+          : state.agentPanel.copyWith(openAgentIds: remainingTabs),
       connectingFromId: () =>
           state.connectingFromId == agentId ? null : state.connectingFromId,
     );
@@ -1310,8 +1458,17 @@ class StudioController extends Notifier<StudioState> {
     final panelDeleted =
         state.agentPanel.agentId != null &&
         agentIds.contains(state.agentPanel.agentId);
+    final nextLabels = Map<String, String>.from(state.agentModelLabels)
+      ..removeWhere((k, _) => agentIds.contains(k));
+    final nextThinking = {...state.thinkingAgentIds}..removeAll(agentIds);
+    final nextChats = state.openChatWindows
+        .where((w) => !agentIds.contains(w.agentId))
+        .toList(growable: false);
     state = state.copyWith(
       agents: agents,
+      agentModelLabels: nextLabels,
+      thinkingAgentIds: nextThinking,
+      openChatWindows: nextChats,
       relationships: rels,
       selectedAgentId: () => null,
       selectedAgentIds: const {},
@@ -1327,6 +1484,7 @@ class StudioController extends Notifier<StudioState> {
               ? null
               : state.connectingFromId,
     );
+    _scheduleRemotePush();
   }
 
   Future<void> duplicateAgents(Set<String> agentIds) async {
@@ -1357,6 +1515,7 @@ class StudioController extends Notifier<StudioState> {
     if (ref.mounted) {
       state = state.copyWith(agents: agents);
     }
+    _scheduleRemotePush();
   }
 
   Future<void> reparentAgents(
@@ -1378,6 +1537,7 @@ class StudioController extends Notifier<StudioState> {
     if (ref.mounted) {
       state = state.copyWith(agents: agents);
     }
+    _scheduleRemotePush();
   }
 
   Future<void> updateMultipleNodePositions(
@@ -1695,8 +1855,10 @@ class StudioController extends Notifier<StudioState> {
         ]),
       ),
     );
+    if (!ref.mounted) return convId;
     ref.invalidate(agentResourcesProvider(fromAgentId));
     ref.invalidate(agentResourcesProvider(toAgentId));
+    _scheduleRemotePush();
 
     // Trigger live delegation edge pulse + thinking rings on canvas.
     final pulseId = _uuid.v4();
@@ -1713,13 +1875,17 @@ class StudioController extends Notifier<StudioState> {
       ],
     );
 
-    final timer = Timer(const Duration(seconds: 4), () {
+    late final Timer timer;
+    timer = Timer(const Duration(seconds: 4), () {
+      _pulseTimers.remove(timer);
       if (!ref.mounted) return;
       final remaining = state.activeDelegations
           .where((d) => d.id != pulseId)
           .toList(growable: false);
       final stillThinking = <String>{
         for (final d in remaining) ...[d.sourceAgentId, d.targetAgentId],
+        for (final a in state.agents)
+          if (a.status == AgentStatus.active) a.id,
       };
       state = state.copyWith(
         activeDelegations: remaining,
@@ -1730,12 +1896,15 @@ class StudioController extends Notifier<StudioState> {
     return convId;
   }
 
+  final Map<String, Future<void>> _statusSaveQueues = {};
+
   /// Updates an agent's live execution status (`active` while processing,
   /// `idle` when finished, `error` if the last run failed), persists it so
   /// connected Web / Desktop clients see the live active/thinking indicator
   /// immediately over WebSocket, and keeps the canvas thinking indicator
   /// strictly synchronized with execution.
   void setAgentExecutionStatus(String agentId, AgentStatus status) {
+    if (!ref.mounted) return;
     final isRunning = status == AgentStatus.active;
     final stillFromDelegations = <String>{
       for (final d in state.activeDelegations) ...[
@@ -1754,7 +1923,9 @@ class StudioController extends Notifier<StudioState> {
     final nextAgents = <AgentEntity>[
       for (final a in state.agents)
         if (a.id == agentId)
-          (updatedAgent = a.copyWith(status: status))
+          (a.status != status
+              ? (updatedAgent = a.copyWith(status: status))
+              : a)
         else
           a,
     ];
@@ -1764,27 +1935,41 @@ class StudioController extends Notifier<StudioState> {
     );
     if (updatedAgent != null) {
       final toSave = updatedAgent;
-      unawaited(() async {
+      final prev = _statusSaveQueues[agentId] ?? Future<void>.value();
+      final next = prev.catchError((_) {}).then((_) async {
         try {
           await _repo.saveAgent(toSave);
           if (ref.mounted) _scheduleRemotePush();
         } catch (_) {}
-      }());
+      });
+      _statusSaveQueues[agentId] = next;
+      unawaited(
+        next.whenComplete(() {
+          if (identical(_statusSaveQueues[agentId], next)) {
+            _statusSaveQueues.remove(agentId);
+          }
+        }).catchError((_) {}),
+      );
     }
   }
 
   /// Pulse a single agent as "thinking" briefly when a user sends a prompt.
   void pulseAgentThinking(String agentId) {
+    if (!ref.mounted) return;
     state = state.copyWith(
       thinkingAgentIds: {...state.thinkingAgentIds, agentId},
     );
-    final timer = Timer(const Duration(seconds: 3), () {
+    late final Timer timer;
+    timer = Timer(const Duration(seconds: 3), () {
+      _pulseTimers.remove(timer);
       if (!ref.mounted) return;
       final stillFromDelegations = <String>{
         for (final d in state.activeDelegations) ...[
           d.sourceAgentId,
           d.targetAgentId,
         ],
+        for (final a in state.agents)
+          if (a.status == AgentStatus.active) a.id,
       };
       final next = {...state.thinkingAgentIds}..remove(agentId);
       next.addAll(stillFromDelegations);

@@ -719,16 +719,6 @@ class _MdBlock {
     r'<think>([\s\S]*?)</think>',
     caseSensitive: false,
   ).allMatches(raw);
-  if (matches.isEmpty) {
-    // Handle still-streaming unclosed <think> tag
-    final openIdx = raw.toLowerCase().indexOf('<think>');
-    if (openIdx != -1) {
-      final before = raw.substring(0, openIdx).trim();
-      final thinking = raw.substring(openIdx + 7).trim();
-      return (thinking: thinking, body: before);
-    }
-    return (thinking: '', body: raw);
-  }
   final thinkBuf = StringBuffer();
   for (final m in matches) {
     final t = m.group(1)?.trim() ?? '';
@@ -737,10 +727,21 @@ class _MdBlock {
       thinkBuf.write(t);
     }
   }
-  final cleaned = raw
-      .replaceAll(RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false), '')
-      .trim();
-  return (thinking: thinkBuf.toString(), body: cleaned);
+  var remainder = raw.replaceAll(
+    RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+    '',
+  );
+  // Also strip any trailing unclosed <think> tag (even after earlier closed ones).
+  final openIdx = remainder.toLowerCase().indexOf('<think>');
+  if (openIdx != -1) {
+    final unclosed = remainder.substring(openIdx + 7).trim();
+    if (unclosed.isNotEmpty) {
+      if (thinkBuf.isNotEmpty) thinkBuf.writeln('\n');
+      thinkBuf.write(unclosed);
+    }
+    remainder = remainder.substring(0, openIdx);
+  }
+  return (thinking: thinkBuf.toString(), body: remainder.trim());
 }
 
 /// Antigravity-style collapsible thinking process accordion (`Thinking for Xs` / `Thought for Xs`).
@@ -750,11 +751,13 @@ class AnticThinkingAccordion extends StatefulWidget {
     required this.thinkingText,
     this.isStreaming = false,
     this.elapsedSeconds,
+    this.startedAt,
   });
 
   final String thinkingText;
   final bool isStreaming;
   final int? elapsedSeconds;
+  final DateTime? startedAt;
 
   @override
   State<AnticThinkingAccordion> createState() => _AnticThinkingAccordionState();
@@ -767,17 +770,28 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
   bool _copied = false;
   final ScrollController _scrollCtrl = ScrollController();
 
+  int _computeElapsed() {
+    final s = widget.startedAt;
+    if (s == null) return _seconds;
+    return DateTime.now().difference(s).inSeconds.clamp(0, 86400);
+  }
+
   @override
   void initState() {
     super.initState();
-    _seconds = widget.elapsedSeconds ?? 0;
+    _seconds = widget.elapsedSeconds ??
+        (widget.startedAt != null ? _computeElapsed() : 0);
     if (widget.isStreaming) _startTimer();
   }
 
   void _startTimer() {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _seconds++);
+      if (mounted) {
+        setState(() {
+          _seconds = widget.startedAt != null ? _computeElapsed() : _seconds + 1;
+        });
+      }
     });
   }
 
@@ -786,8 +800,10 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
     super.didUpdateWidget(oldWidget);
     if (widget.isStreaming && !oldWidget.isStreaming) {
       _expanded = true;
-      _seconds = 0;
+      _seconds = widget.startedAt != null ? _computeElapsed() : 0;
       _startTimer();
+    } else if (widget.isStreaming && widget.startedAt != oldWidget.startedAt) {
+      _seconds = _computeElapsed();
     } else if (!widget.isStreaming && oldWidget.isStreaming) {
       _timer?.cancel();
       _timer = null;
@@ -926,7 +942,7 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                 thumbVisibility: true,
                 child: SingleChildScrollView(
                   controller: _scrollCtrl,
-                  child: SelectableText(
+                  child: Text(
                     trimmedThinking,
                     style: TextStyle(
                       fontSize: 12,
@@ -1395,9 +1411,13 @@ class _AnticInteractiveActionCardState
                       final label = sel['label']?.toString() ?? id;
                       final opts = (sel['options'] as List<dynamic>? ?? const [])
                           .map((e) => e.toString())
+                          .toSet()
                           .toList(growable: false);
                       if (opts.isEmpty) return const SizedBox.shrink();
-                      final current = _selectValues[id] ?? opts.first;
+                      final rawCur = _selectValues[id];
+                      final current = (rawCur != null && opts.contains(rawCur))
+                          ? rawCur
+                          : opts.first;
                       return Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -1457,7 +1477,12 @@ class _AnticInteractiveActionCardState
                       'in_$i';
                   final label = inp['label']?.toString() ?? id;
                   final placeholder = inp['placeholder']?.toString() ?? '';
-                  final ctrl = _inputCtrls[id]!;
+                  final ctrl = _inputCtrls.putIfAbsent(
+                    id,
+                    () => TextEditingController(
+                      text: inp['value']?.toString() ?? '',
+                    ),
+                  );
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 6),
                     child: TextField(

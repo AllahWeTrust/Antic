@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../../domain/runtime/hardware_profile.dart';
 
 /// Injectable process execution result for hardware probing & runtime commands.
@@ -71,6 +73,19 @@ class HardwareDetector {
   }
 
   Future<HardwareProfile> detect({String? targetDirectoryPath}) async {
+    if (kIsWeb) {
+      return const HardwareProfile(
+        osName: 'web',
+        osVersion: 'browser',
+        cpuArch: 'wasm',
+        cpuCores: 0,
+        totalRamMb: 0,
+        availableRamMb: 0,
+        availableDiskBytes: 0,
+        gpus: [],
+        detectionNotes: ['Browser runtime — local hardware runs on host server.'],
+      );
+    }
     final notes = <String>[];
     final osName = Platform.isWindows
         ? 'windows'

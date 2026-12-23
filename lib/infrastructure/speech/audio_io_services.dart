@@ -55,9 +55,9 @@ class SpeechAudioPlayer {
                   "\$mp.Open([Uri]'$safePath'); "
                   '\$mp.Play(); '
                   'Start-Sleep -Milliseconds 300; '
-                  'while (\$mp.NaturalDuration.HasTimeSpan -eq \$false) { Start-Sleep -Milliseconds 100 }; '
-                  '\$ms = [int]\$mp.NaturalDuration.TimeSpan.TotalMilliseconds; '
-                  'Start-Sleep -Milliseconds \$ms; '
+                  '\$waited = 0; '
+                  'while (\$mp.NaturalDuration.HasTimeSpan -eq \$false -and \$waited -lt 10000) { Start-Sleep -Milliseconds 100; \$waited += 100 }; '
+                  'if (\$mp.NaturalDuration.HasTimeSpan) { \$ms = [int]\$mp.NaturalDuration.TimeSpan.TotalMilliseconds; Start-Sleep -Milliseconds \$ms }; '
                   '\$mp.Close()';
         final proc = await Process.start('powershell', [
           '-NoProfile',
@@ -65,6 +65,8 @@ class SpeechAudioPlayer {
           '-Command',
           script,
         ]);
+        unawaited(proc.stdout.drain<void>());
+        unawaited(proc.stderr.drain<void>());
         _activeProc = proc;
         unawaited(
           proc.exitCode.then((_) async {
@@ -241,7 +243,7 @@ public class MciRec {
 [MciRec]::mciSendString("set anticrec time format ms bitspersample 16 channels 1 samplespersec 16000", \$null, 0, [IntPtr]::Zero) | Out-Null
 [MciRec]::mciSendString("record anticrec", \$null, 0, [IntPtr]::Zero) | Out-Null
 [Console]::In.ReadLine() | Out-Null
-[MciRec]::mciSendString("save anticrec $safePath", \$null, 0, [IntPtr]::Zero) | Out-Null
+[MciRec]::mciSendString('save anticrec "$safePath"', \$null, 0, [IntPtr]::Zero) | Out-Null
 [MciRec]::mciSendString("close anticrec", \$null, 0, [IntPtr]::Zero) | Out-Null
 ''';
       _recProc = await Process.start('powershell', [
@@ -250,6 +252,8 @@ public class MciRec {
         '-EncodedCommand',
         _encodePsUtf16Le(script),
       ]);
+      unawaited(_recProc!.stdout.drain<void>());
+      unawaited(_recProc!.stderr.drain<void>());
       _isRecording = true;
     } else if (Platform.isLinux) {
       _recProc = await Process.start('arecord', [
@@ -305,6 +309,13 @@ public class MciRec {
     _recProc?.kill();
     _recProc = null;
     _isRecording = false;
+    final f = _recordingFile;
+    _recordingFile = null;
+    if (f != null) {
+      try {
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
   }
 }
 
@@ -326,7 +337,7 @@ class LiveWindowsSttSession {
     required ValueChanged<String> onError,
   }) async {
     await stop();
-    if (!Platform.isWindows) {
+    if (kIsWeb || !Platform.isWindows) {
       onError('Real-time OS streaming STT is only available on Windows.');
       return;
     }

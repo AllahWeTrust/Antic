@@ -41,6 +41,9 @@ class _StubLocalHostController extends LocalHostControllerBase {
   void notifyWorkspaceChanged(String workspaceId) {}
 
   @override
+  void broadcastStreamDelta(String workspaceId, Map<String, dynamic> payload) {}
+
+  @override
   Future<void> shutdownAll() async {}
 }
 

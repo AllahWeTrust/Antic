@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -107,6 +109,13 @@ class _KeyboardScrollDispatcher {
   /// - `-2`: Home (scroll to top, unless editing non-empty text in a TextField)
   /// - `+2`: End (scroll to bottom, unless editing non-empty text in a TextField)
   static int? _scrollActionForEvent(KeyEvent event) {
+    final kb = HardwareKeyboard.instance;
+    if (kb.isShiftPressed ||
+        kb.isControlPressed ||
+        kb.isMetaPressed ||
+        kb.isAltPressed) {
+      return null;
+    }
     final l = event.logicalKey;
     final p = event.physicalKey;
     if (l == LogicalKeyboardKey.pageUp || p == PhysicalKeyboardKey.pageUp) {
@@ -284,6 +293,43 @@ class _KeyboardScrollDispatcher {
     return false;
   }
 
+  static int _edgeJumpNonce = 0;
+
+  /// Iteratively settles a `Home`/`End` jump across lazy variable-height
+  /// `ListView.builder` slivers until `minScrollExtent` / `maxScrollExtent`
+  /// stops expanding and the viewport is cleanly painted at the true edge.
+  static Future<void> _jumpToTrueEdge(
+    ScrollPosition pos,
+    int visualDir,
+    bool Function() isStillAttached,
+  ) async {
+    final nonce = ++_edgeJumpNonce;
+    for (var step = 0; step < 24; step++) {
+      if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      if (!pos.hasPixels || !pos.hasContentDimensions) return;
+      final edge = visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent;
+      final beforeExtent = edge;
+      // Step in bounded increments (at most 4 viewports per frame) so lazy
+      // variable-height slivers lay out every intermediate child cleanly
+      // instead of overshooting into a blank viewport.
+      final maxStep = (pos.viewportDimension * 4.0).clamp(600.0, 4800.0);
+      final delta = edge - pos.pixels;
+      final nextTarget = delta.abs() <= maxStep
+          ? edge
+          : pos.pixels + (delta > 0 ? maxStep : -maxStep);
+      pos.jumpTo(nextTarget.clamp(pos.minScrollExtent, pos.maxScrollExtent));
+      await WidgetsBinding.instance.endOfFrame;
+      if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      if (!pos.hasPixels || !pos.hasContentDimensions) return;
+      final afterEdge =
+          visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent;
+      if ((pos.pixels - afterEdge).abs() <= 1.0 &&
+          (afterEdge - beforeExtent).abs() <= 1.0) {
+        break;
+      }
+    }
+  }
+
   static void _animatePosition(
     ScrollableState scrollable,
     int direction, {
@@ -292,15 +338,18 @@ class _KeyboardScrollDispatcher {
     final pos = scrollable.position;
     final visualDir =
         scrollable.axisDirection == AxisDirection.up ? -direction : direction;
-    final target = jumpToEdge
-        ? (visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent)
-        : (pos.pixels + pos.viewportDimension * 0.85 * visualDir).clamp(
-            pos.minScrollExtent,
-            pos.maxScrollExtent,
-          );
+    if (jumpToEdge) {
+      unawaited(
+        _jumpToTrueEdge(pos, visualDir, () => scrollable.mounted),
+      );
+      return;
+    }
+    _edgeJumpNonce++;
+    final target = (pos.pixels + pos.viewportDimension * 0.85 * visualDir)
+        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
     pos.animateTo(
       target,
-      duration: Duration(milliseconds: jumpToEdge ? 220 : 160),
+      duration: const Duration(milliseconds: 160),
       curve: Curves.easeOutCubic,
     );
   }
@@ -316,6 +365,21 @@ class AnticKeyboardScrollScope extends StatefulWidget {
     this.controller,
     required this.builder,
   });
+
+  /// Iteratively settles a `ScrollController` to its true top or bottom across
+  /// lazy variable-height `ListView.builder` slivers without overshooting or
+  /// stopping halfway at an estimated `maxScrollExtent`.
+  static Future<void> jumpToTrueEdge(
+    ScrollController controller, {
+    required bool bottom,
+  }) async {
+    if (!controller.hasClients) return;
+    await _KeyboardScrollDispatcher._jumpToTrueEdge(
+      controller.position,
+      bottom ? 1 : -1,
+      () => controller.hasClients,
+    );
+  }
 
   /// Optional external [ScrollController]. If omitted, an internal controller
   /// is created and disposed automatically and passed to [builder].
@@ -350,15 +414,22 @@ class _AnticKeyboardScrollScopeState extends State<AnticKeyboardScrollScope> {
   void _pageScroll(int direction, {bool jumpToEdge = false}) {
     if (!_ctrl.hasClients) return;
     final pos = _ctrl.position;
-    final target = jumpToEdge
-        ? (direction < 0 ? pos.minScrollExtent : pos.maxScrollExtent)
-        : (pos.pixels + pos.viewportDimension * 0.85 * direction).clamp(
-            pos.minScrollExtent,
-            pos.maxScrollExtent,
-          );
+    if (jumpToEdge) {
+      unawaited(
+        _KeyboardScrollDispatcher._jumpToTrueEdge(
+          pos,
+          direction,
+          () => mounted && _ctrl.hasClients,
+        ),
+      );
+      return;
+    }
+    _KeyboardScrollDispatcher._edgeJumpNonce++;
+    final target = (pos.pixels + pos.viewportDimension * 0.85 * direction)
+        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
     _ctrl.animateTo(
       target,
-      duration: Duration(milliseconds: jumpToEdge ? 220 : 160),
+      duration: const Duration(milliseconds: 160),
       curve: Curves.easeOutCubic,
     );
   }

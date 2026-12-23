@@ -8,6 +8,56 @@ import '../../domain/model/model_repository.dart';
 import '../../domain/speech/speech_entities.dart';
 import '../../domain/speech/speech_repository.dart';
 
+/// Live ephemeral streaming snapshot relayed over WebSocket between Desktop
+/// and connected Web clients so both devices render the exact same live
+/// thinking trace, response tokens, and elapsed timer simultaneously.
+class LiveAgentStreamSnapshot {
+  const LiveAgentStreamSnapshot({
+    required this.workspaceId,
+    required this.agentId,
+    required this.conversationId,
+    required this.reasoning,
+    required this.text,
+    required this.startedAtMs,
+    this.done = false,
+  });
+
+  final String workspaceId;
+  final String agentId;
+  final String conversationId;
+  final String reasoning;
+  final String text;
+  final int startedAtMs;
+  final bool done;
+
+  Map<String, dynamic> toJson() => {
+    'workspaceId': workspaceId,
+    'agentId': agentId,
+    'conversationId': conversationId,
+    'reasoning': reasoning,
+    'text': text,
+    'startedAtMs': startedAtMs,
+    'done': done,
+  };
+
+  static LiveAgentStreamSnapshot? tryFromJson(Map<String, dynamic> map) {
+    final wsId = map['workspaceId']?.toString().trim() ?? '';
+    final agentId = map['agentId']?.toString().trim() ?? '';
+    final convId = map['conversationId']?.toString().trim() ?? '';
+    if (wsId.isEmpty || agentId.isEmpty || convId.isEmpty) return null;
+    return LiveAgentStreamSnapshot(
+      workspaceId: wsId,
+      agentId: agentId,
+      conversationId: convId,
+      reasoning: map['reasoning']?.toString() ?? '',
+      text: map['text']?.toString() ?? '',
+      startedAtMs: (map['startedAtMs'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+      done: map['done'] == true,
+    );
+  }
+}
+
 /// App-wide bus that fires whenever ANY workspace-scoped entity (agent, Soul,
 /// Brain, Memory, Chat, Message, Model, Provider, Playground Chat, Speech
 /// setting, or Studio pref) is mutated in local persistence.
@@ -23,7 +73,11 @@ class WorkspaceSyncBus {
       StreamController<String>.broadcast();
   final StreamController<String> _remoteAppliedController =
       StreamController<String>.broadcast();
-  final Set<String> _suppressed = {};
+  final StreamController<LiveAgentStreamSnapshot> _localStreamDeltaController =
+      StreamController<LiveAgentStreamSnapshot>.broadcast();
+  final StreamController<LiveAgentStreamSnapshot> _remoteStreamDeltaController =
+      StreamController<LiveAgentStreamSnapshot>.broadcast();
+  final Map<String, int> _suppressed = {};
 
   Stream<String> get stream => _controller.stream;
 
@@ -31,8 +85,19 @@ class WorkspaceSyncBus {
   /// so live UI drawers (Triggers, Agent Resources, etc.) reload immediately.
   Stream<String> get remoteAppliedStream => _remoteAppliedController.stream;
 
+  /// Outbound live streaming snapshots produced by this device.
+  Stream<LiveAgentStreamSnapshot> get localStreamDeltaStream =>
+      _localStreamDeltaController.stream;
+
+  /// Inbound live streaming snapshots received from another device via WS.
+  Stream<LiveAgentStreamSnapshot> get remoteStreamDeltaStream =>
+      _remoteStreamDeltaController.stream;
+
+  bool isSuppressed(String workspaceId) => (_suppressed[workspaceId] ?? 0) > 0;
+  bool get hasAnySuppression => _suppressed.isNotEmpty;
+
   void emit(String workspaceId) {
-    if (workspaceId.isEmpty || _suppressed.contains(workspaceId)) return;
+    if (workspaceId.isEmpty || isSuppressed(workspaceId)) return;
     if (!_controller.isClosed) _controller.add(workspaceId);
   }
 
@@ -43,12 +108,29 @@ class WorkspaceSyncBus {
     }
   }
 
+  void emitLocalStreamDelta(LiveAgentStreamSnapshot snapshot) {
+    if (!_localStreamDeltaController.isClosed) {
+      _localStreamDeltaController.add(snapshot);
+    }
+  }
+
+  void notifyRemoteStreamDelta(LiveAgentStreamSnapshot snapshot) {
+    if (!_remoteStreamDeltaController.isClosed) {
+      _remoteStreamDeltaController.add(snapshot);
+    }
+  }
+
   Future<T> runSuppressed<T>(String workspaceId, Future<T> Function() fn) async {
-    _suppressed.add(workspaceId);
+    _suppressed[workspaceId] = (_suppressed[workspaceId] ?? 0) + 1;
     try {
       return await fn();
     } finally {
-      _suppressed.remove(workspaceId);
+      final next = (_suppressed[workspaceId] ?? 1) - 1;
+      if (next <= 0) {
+        _suppressed.remove(workspaceId);
+      } else {
+        _suppressed[workspaceId] = next;
+      }
     }
   }
 }
@@ -67,6 +149,7 @@ class SyncingAgentRepository implements AgentRepository {
     if (wsId != null) {
       WorkspaceSyncBus.instance.emit(wsId);
     } else {
+      if (WorkspaceSyncBus.instance.hasAnySuppression) return;
       unawaited(
         _inner.findById(agentId).then((a) {
           if (a != null) {
@@ -291,7 +374,9 @@ class SyncingAgentRepository implements AgentRepository {
     String value,
   ) async {
     await _inner.writeStudioPref(workspaceId, key, value);
-    WorkspaceSyncBus.instance.emit(workspaceId);
+    if (key != 'model_downloads_v1') {
+      WorkspaceSyncBus.instance.emit(workspaceId);
+    }
   }
 
   @override
@@ -308,6 +393,7 @@ class SyncingModelRepository implements ModelRepository {
   final Map<String, String> _modelToWorkspace = {};
   final Map<String, String> _providerToWorkspace = {};
   final Map<String, String> _pgConvToWorkspace = {};
+  final Map<String, String> _mediaToWorkspace = {};
 
   @override
   Future<List<ProviderConnection>> listProviders(String workspaceId) async {
@@ -419,18 +505,26 @@ class SyncingModelRepository implements ModelRepository {
   }
 
   @override
-  Future<List<GeneratedMediaItem>> listGeneratedMedia(String workspaceId) =>
-      _inner.listGeneratedMedia(workspaceId);
+  Future<List<GeneratedMediaItem>> listGeneratedMedia(String workspaceId) async {
+    final list = await _inner.listGeneratedMedia(workspaceId);
+    for (final item in list) {
+      _mediaToWorkspace[item.id] = item.workspaceId;
+    }
+    return list;
+  }
 
   @override
   Future<void> saveGeneratedMedia(GeneratedMediaItem item) async {
+    _mediaToWorkspace[item.id] = item.workspaceId;
     await _inner.saveGeneratedMedia(item);
     WorkspaceSyncBus.instance.emit(item.workspaceId);
   }
 
   @override
   Future<void> deleteGeneratedMedia(String mediaId) async {
+    final wsId = _mediaToWorkspace.remove(mediaId);
     await _inner.deleteGeneratedMedia(mediaId);
+    if (wsId != null) WorkspaceSyncBus.instance.emit(wsId);
   }
 }
 

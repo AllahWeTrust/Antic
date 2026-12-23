@@ -131,6 +131,7 @@ class ModelHubState {
     this.unreadPlaygroundConvIds = const {},
     this.streamingTextByConv = const {},
     this.streamingReasoningByConv = const {},
+    this.thinkingStartedAtByConv = const {},
     this.liveToolTimelineByConv = const {},
     this.queuedMessagesByConv = const {},
     this.playgroundError,
@@ -155,6 +156,7 @@ class ModelHubState {
   final Set<String> unreadPlaygroundConvIds;
   final Map<String, String> streamingTextByConv;
   final Map<String, String> streamingReasoningByConv;
+  final Map<String, DateTime> thinkingStartedAtByConv;
   final Map<String, List<PlaygroundToolExecutionRecord>> liveToolTimelineByConv;
   final Map<String, List<QueuedPlaygroundMessage>> queuedMessagesByConv;
   final String? playgroundError;
@@ -179,6 +181,10 @@ class ModelHubState {
       ? ''
       : (streamingReasoningByConv[activePlaygroundConvId] ?? '');
 
+  DateTime? get activeThinkingStartedAt => activePlaygroundConvId == null
+      ? null
+      : thinkingStartedAtByConv[activePlaygroundConvId];
+
   List<PlaygroundToolExecutionRecord> get liveToolTimeline =>
       activePlaygroundConvId == null
       ? const []
@@ -200,6 +206,7 @@ class ModelHubState {
     Set<String>? unreadPlaygroundConvIds,
     Map<String, String>? streamingTextByConv,
     Map<String, String>? streamingReasoningByConv,
+    Map<String, DateTime>? thinkingStartedAtByConv,
     Map<String, List<PlaygroundToolExecutionRecord>>? liveToolTimelineByConv,
     Map<String, List<QueuedPlaygroundMessage>>? queuedMessagesByConv,
     String? Function()? playgroundError,
@@ -230,6 +237,8 @@ class ModelHubState {
     streamingTextByConv: streamingTextByConv ?? this.streamingTextByConv,
     streamingReasoningByConv:
         streamingReasoningByConv ?? this.streamingReasoningByConv,
+    thinkingStartedAtByConv:
+        thinkingStartedAtByConv ?? this.thinkingStartedAtByConv,
     liveToolTimelineByConv:
         liveToolTimelineByConv ?? this.liveToolTimelineByConv,
     queuedMessagesByConv: queuedMessagesByConv ?? this.queuedMessagesByConv,
@@ -304,15 +313,54 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
   }
 
+  /// Ensures the connected Host server's Managed Diffusers GPU runtime is
+  /// running and returns its proxy URL, auth headers, and Host media directory.
+  Future<({String proxyBaseUrl, Map<String, String> headers, String mediaDir})?>
+  _prepareRemoteDiffusersHost(String rawEndpoint) async {
+    final resolved = await _resolveProxyEndpoint(
+      rawEndpoint,
+      kind: ProviderKind.anticManagedRuntime,
+    );
+    if (!resolved.proxied) return null;
+    final proxyBase = resolved.endpointUrl;
+    final idx = proxyBase.indexOf('/api/v1/proxy/');
+    if (idx <= 0) return null;
+    final origin = proxyBase.substring(0, idx);
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(minutes: 5),
+      ),
+    );
+    final res = await dio.post<Map<String, dynamic>>(
+      '$origin/api/v1/runtime/diffusers/ensure',
+      data: {'workspaceId': workspaceId},
+      options: Options(headers: resolved.headers),
+    );
+    final mediaDir = res.data?['mediaDir']?.toString().trim() ?? '';
+    return (
+      proxyBaseUrl: proxyBase,
+      headers: resolved.headers,
+      mediaDir: mediaDir,
+    );
+  }
+
   void _persistActivePlaygroundConvs(Set<String> localSendingIds) {
     try {
       final agentRepo = ref.read(agentRepositoryProvider);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final payload = <String, int>{
+        for (final id in localSendingIds)
+          id:
+              state.thinkingStartedAtByConv[id]?.millisecondsSinceEpoch ??
+              nowMs,
+      };
       unawaited(
         agentRepo
             .writeStudioPref(
               workspaceId,
               _activePlaygroundConvsPrefKey,
-              jsonEncode(localSendingIds.toList(growable: false)),
+              jsonEncode(payload),
             )
             .catchError((_) {}),
       );
@@ -366,87 +414,127 @@ class ModelHubController extends Notifier<ModelHubState> {
   ModelRepository get _repo => ref.read(modelRepositoryProvider);
   ModelAcquisitionService get _acq => ref.read(modelAcquisitionServiceProvider);
   ModelProviderGateway get _gateway => ref.read(modelProviderGatewayProvider);
+  StreamSubscription<LiveAgentStreamSnapshot>? _remoteStreamDeltaSub;
+  final Map<String, DateTime> _lastPlaygroundRelayAt = {};
+  bool _coldBootHealed = false;
 
   @override
   ModelHubState build() {
     _remoteSyncSub = WorkspaceSyncBus.instance.remoteAppliedStream.listen((wsId) {
       if (!ref.mounted || wsId != workspaceId) return;
-      unawaited(_load());
+      unawaited(_load(fromRemoteSync: true));
+    });
+    _remoteStreamDeltaSub =
+        WorkspaceSyncBus.instance.remoteStreamDeltaStream.listen((snap) {
+      if (!ref.mounted ||
+          snap.workspaceId != workspaceId ||
+          snap.agentId != '__playground__') {
+        return;
+      }
+      if (_playgroundCancels.containsKey(snap.conversationId)) return;
+      if (snap.done) {
+        _clearConvStreamState(snap.conversationId);
+        unawaited(_load());
+      } else {
+        _setConvStreamState(
+          snap.conversationId,
+          text: snap.text,
+          reasoning: snap.reasoning,
+          sending: true,
+          startedAt: DateTime.fromMillisecondsSinceEpoch(snap.startedAtMs),
+          relayToPeers: false,
+        );
+      }
     });
     ref.onDispose(() {
       unawaited(_remoteSyncSub?.cancel());
+      unawaited(_remoteStreamDeltaSub?.cancel());
+      for (final tok in _playgroundCancels.values) {
+        tok.cancel('Controller disposed');
+      }
+      _playgroundCancels.clear();
+      _mediaCancel?.cancel('Controller disposed');
+      for (final tok in _activeInferenceTests.values) {
+        tok.cancel('Controller disposed');
+      }
+      _activeInferenceTests.clear();
     });
     Future.microtask(_load);
     return ModelHubState(workspaceId: workspaceId);
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool fromRemoteSync = false}) async {
     var providers = await _repo.listProviders(workspaceId);
     var models = await _repo.listModels(workspaceId);
 
-    // Ensure any Ollama-acquired model is linked to its Ollama runtime
-    // connection and has accurate metadata (healing models pulled before
-    // automatic Ollama engine linking), and heal any stale in-progress
-    // testing/loading status left behind by a previous interrupted session.
+    // Only heal stale in-progress testing/loading statuses ONCE on local cold
+    // boot (never on remote sync pulls, which would corrupt another device's
+    // live inference test), and suppress WorkspaceSyncBus to prevent echo pushes.
+    final shouldHealColdBoot = !_coldBootHealed && !fromRemoteSync;
+    if (shouldHealColdBoot) _coldBootHealed = true;
     var healed = false;
-    for (final m in models) {
-      if ((m.inferenceStatus == InferenceConfigStatus.testing ||
-              m.inferenceStatus == InferenceConfigStatus.loading) &&
-          !_activeInferenceTests.containsKey(m.id)) {
-        await _repo.saveModel(
-          m.copyWith(
-            inferenceStatus: InferenceConfigStatus.configurationRequired,
-            inferenceNotes: 'Previous inference test was interrupted. Click Test Inference to retry.',
-          ),
-        );
-        healed = true;
-        continue;
+    await WorkspaceSyncBus.instance.runSuppressed(workspaceId, () async {
+      for (final m in models) {
+        if (shouldHealColdBoot &&
+            (m.inferenceStatus == InferenceConfigStatus.testing ||
+                m.inferenceStatus == InferenceConfigStatus.loading) &&
+            !_activeInferenceTests.containsKey(m.id)) {
+          await _repo.saveModel(
+            m.copyWith(
+              inferenceStatus: InferenceConfigStatus.configurationRequired,
+              inferenceNotes:
+                  'Previous inference test was interrupted. Click Test Inference to retry.',
+            ),
+          );
+          healed = true;
+          continue;
+        }
+        if (m.format == ModelFormat.ollamaBlob &&
+            m.source == ModelAcquisitionSource.ollamaLibrary &&
+            m.providerConnectionId == null) {
+          final ep = _extractOllamaEndpoint(m.localPath);
+          final conn = await _ensureOllamaConnection(ep, existing: providers);
+          final resolvedEp = await _resolveProxyEndpoint(
+            ep,
+            kind: ProviderKind.ollama,
+          );
+          final info = await _acq.fetchOllamaInstalledModelInfo(
+            resolvedEp.endpointUrl,
+            m.modelIdentifier,
+            headers: resolvedEp.headers,
+          );
+          final realSize =
+              info.sizeBytes ??
+              ((m.sizeBytes != null && m.sizeBytes! >= 100 * 1024)
+                  ? m.sizeBytes
+                  : null);
+          await _repo.saveModel(
+            m.copyWith(
+              providerConnectionId: () => conn.id,
+              sizeBytes: realSize,
+              quantization: info.quantization.isNotEmpty
+                  ? info.quantization
+                  : m.quantization,
+              architecture: info.architecture.isNotEmpty
+                  ? info.architecture
+                  : m.architecture,
+              parameterCount: info.parameterCount.isNotEmpty
+                  ? info.parameterCount
+                  : m.parameterCount,
+              metadataVerified: info.sizeBytes != null || m.metadataVerified,
+              inferenceStatus: m.inferenceStatus == InferenceConfigStatus.ready
+                  ? InferenceConfigStatus.ready
+                  : InferenceConfigStatus.configurationRequired,
+              inferenceNotes:
+                  'Ollama runtime preselected at $ep. Run Test Inference to verify readiness.',
+              validationNotes:
+                  'Acquired via Ollama Library; linked to Ollama runtime at $ep.',
+            ),
+          );
+          healed = true;
+        }
       }
-      if (m.format == ModelFormat.ollamaBlob &&
-          m.source == ModelAcquisitionSource.ollamaLibrary &&
-          m.providerConnectionId == null) {
-        final ep = _extractOllamaEndpoint(m.localPath);
-        final conn = await _ensureOllamaConnection(ep, existing: providers);
-        final resolvedEp = await _resolveProxyEndpoint(
-          ep,
-          kind: ProviderKind.ollama,
-        );
-        final info = await _acq.fetchOllamaInstalledModelInfo(
-          resolvedEp.endpointUrl,
-          m.modelIdentifier,
-          headers: resolvedEp.headers,
-        );
-        final realSize =
-            info.sizeBytes ??
-            ((m.sizeBytes != null && m.sizeBytes! >= 100 * 1024)
-                ? m.sizeBytes
-                : null);
-        await _repo.saveModel(
-          m.copyWith(
-            providerConnectionId: () => conn.id,
-            sizeBytes: realSize,
-            quantization: info.quantization.isNotEmpty
-                ? info.quantization
-                : m.quantization,
-            architecture: info.architecture.isNotEmpty
-                ? info.architecture
-                : m.architecture,
-            parameterCount: info.parameterCount.isNotEmpty
-                ? info.parameterCount
-                : m.parameterCount,
-            metadataVerified: info.sizeBytes != null || m.metadataVerified,
-            inferenceStatus: m.inferenceStatus == InferenceConfigStatus.ready
-                ? InferenceConfigStatus.ready
-                : InferenceConfigStatus.configurationRequired,
-            inferenceNotes:
-                'Ollama runtime preselected at $ep. Run Test Inference to verify readiness.',
-            validationNotes:
-                'Acquired via Ollama Library; linked to Ollama runtime at $ep.',
-          ),
-        );
-        healed = true;
-      }
-    }
+    });
     if (healed) {
       providers = await _repo.listProviders(workspaceId);
       models = await _repo.listModels(workspaceId);
@@ -509,25 +597,90 @@ class ModelHubController extends Notifier<ModelHubState> {
       } catch (_) {}
     }
     if (!ref.mounted) return;
-    final activeId = state.activePlaygroundConvId ?? convs.firstOrNull?.id;
+    final activeStillExists =
+        state.activePlaygroundConvId != null &&
+        convs.any((c) => c.id == state.activePlaygroundConvId);
+    final activeId = activeStillExists
+        ? state.activePlaygroundConvId
+        : convs.firstOrNull?.id;
     final msgs = activeId == null
         ? const <ModelPlaygroundMessage>[]
         : await _repo.listPlaygroundMessages(activeId);
-    Set<String> remoteSending = const {};
+    final remoteSending = <String>{};
+    final remoteStartedAt = <String, DateTime>{};
     try {
       final rawActive = await ref
           .read(agentRepositoryProvider)
           .readStudioPref(workspaceId, _activePlaygroundConvsPrefKey);
       if (rawActive != null && rawActive.trim().isNotEmpty) {
         final decoded = jsonDecode(rawActive);
-        if (decoded is List) {
-          remoteSending = decoded.map((e) => e.toString()).toSet();
+        final parsedEntries = <String, int?>{};
+        if (decoded is Map) {
+          for (final e in decoded.entries) {
+            final cid = e.key.toString();
+            final ms = (e.value as num?)?.toInt();
+            parsedEntries[cid] = ms;
+          }
+        } else if (decoded is List) {
+          for (final e in decoded) {
+            parsedEntries[e.toString()] = null;
+          }
+        }
+        if (parsedEntries.isNotEmpty) {
+          var hadStale = false;
+          for (final entry in parsedEntries.entries) {
+            final cid = entry.key;
+            final ms = entry.value;
+            if (_playgroundCancels.containsKey(cid)) {
+              remoteSending.add(cid);
+              if (ms != null && ms > 0) {
+                remoteStartedAt[cid] = DateTime.fromMillisecondsSinceEpoch(ms);
+              }
+              continue;
+            }
+            final cMsgs = cid == activeId
+                ? msgs
+                : await _repo.listPlaygroundMessages(cid);
+            if (!shouldHealColdBoot &&
+                cMsgs.isNotEmpty &&
+                cMsgs.last.role == 'user') {
+              remoteSending.add(cid);
+              if (ms != null && ms > 0) {
+                remoteStartedAt[cid] = DateTime.fromMillisecondsSinceEpoch(ms);
+              }
+            } else {
+              hadStale = true;
+            }
+          }
+          if (hadStale) {
+            final cleanPayload = <String, int>{
+              for (final cid in remoteSending)
+                cid:
+                    remoteStartedAt[cid]?.millisecondsSinceEpoch ??
+                    state.thinkingStartedAtByConv[cid]?.millisecondsSinceEpoch ??
+                    DateTime.now().millisecondsSinceEpoch,
+            };
+            await WorkspaceSyncBus.instance.runSuppressed(workspaceId, () async {
+              await ref
+                  .read(agentRepositoryProvider)
+                  .writeStudioPref(
+                    workspaceId,
+                    _activePlaygroundConvsPrefKey,
+                    jsonEncode(cleanPayload),
+                  );
+            });
+          }
         }
       }
     } catch (_) {}
     final mergedSending = <String>{
       ..._playgroundCancels.keys,
       ...remoteSending,
+    };
+    final mergedStartedAt = <String, DateTime>{
+      for (final e in state.thinkingStartedAtByConv.entries)
+        if (mergedSending.contains(e.key)) e.key: e.value,
+      ...remoteStartedAt,
     };
     if (!ref.mounted) return;
     state = state.copyWith(
@@ -538,6 +691,7 @@ class ModelHubController extends Notifier<ModelHubState> {
       activePlaygroundConvId: () => activeId,
       activePlaygroundMessages: msgs,
       sendingPlaygroundConvIds: mergedSending,
+      thinkingStartedAtByConv: mergedStartedAt,
       generatedMedia: media,
       toolPolicy: policy,
       isLoading: false,
@@ -1140,6 +1294,9 @@ class ModelHubController extends Notifier<ModelHubState> {
     } catch (e) {
       sw.stop();
       if (cancelToken.isCancelled) {
+        if (!identical(_activeInferenceTests[model.id], cancelToken)) {
+          return workingModel;
+        }
         final cancelled = workingModel.copyWith(
           inferenceStatus: InferenceConfigStatus.configurationRequired,
           inferenceNotes:
@@ -1359,9 +1516,16 @@ class ModelHubController extends Notifier<ModelHubState> {
       if (path.startsWith('ollama://')) {
         final ep = _extractOllamaEndpoint(path);
         try {
+          final resolved = await _resolveProxyEndpoint(
+            ep,
+            kind: ProviderKind.ollama,
+          );
           await Dio().delete<dynamic>(
-            '$ep/api/delete',
+            '${resolved.endpointUrl}/api/delete',
             data: {'name': model.modelIdentifier},
+            options: resolved.headers.isEmpty
+                ? null
+                : Options(headers: resolved.headers),
           );
         } catch (_) {}
         await _repo.deleteModel(model.id);
@@ -2164,7 +2328,7 @@ class ModelHubController extends Notifier<ModelHubState> {
               (m) =>
                   m.localPath == repoDir ||
                   (m.sourceRepo.toLowerCase() == cleanRepo.toLowerCase() &&
-                      m.format == ModelFormat.safetensors),
+                      m.format == detectedFormat),
             )
             .firstOrNull;
         final modelId = existing?.id ?? _uuid.v4();
@@ -2176,7 +2340,7 @@ class ModelHubController extends Notifier<ModelHubState> {
           variant: '${files.length} repository file(s)',
           category: ModelCategory.localArtifact,
           source: ModelAcquisitionSource.huggingFace,
-          format: ModelFormat.safetensors,
+          format: detectedFormat,
           quantization: metadata?.precision ?? '',
           sourceRepo: cleanRepo,
           revision: metadata?.commitSha.isNotEmpty == true
@@ -2237,17 +2401,36 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
     await _load();
     try {
-      await mgr.installOrReuse();
-      await mgr.start();
       final targetPath = model.localPath.isNotEmpty
           ? model.localPath
           : model.modelIdentifier;
-      await mgr.loadAndValidateModel(modelPath: targetPath);
+      final remoteDiffusers = await _prepareRemoteDiffusersHost(
+        conn.endpointUrl,
+      );
+      String backendLabel;
+      if (remoteDiffusers != null) {
+        await mgr.loadAndValidateModel(
+          modelPath: targetPath,
+          remoteEndpointUrl: remoteDiffusers.proxyBaseUrl,
+          extraHeaders: remoteDiffusers.headers,
+        );
+        backendLabel = 'Remote Host GPU Worker';
+      } else {
+        if (kIsWeb) {
+          throw Exception(
+            'Managed Diffusers runtime requires a connected desktop Host server on Web.',
+          );
+        }
+        await mgr.installOrReuse();
+        await mgr.start();
+        await mgr.loadAndValidateModel(modelPath: targetPath);
+        backendLabel = mgr.state.backend.label;
+      }
       final readyModel = model.copyWith(
         providerConnectionId: () => conn.id,
         inferenceStatus: InferenceConfigStatus.ready,
         inferenceNotes:
-            'Loaded and verified on ANTIC Managed Runtime (${mgr.state.backend.label}).',
+            'Loaded and verified on ANTIC Managed Runtime ($backendLabel).',
       );
       await _repo.saveModel(readyModel);
       await _load();
@@ -2626,7 +2809,11 @@ class ModelHubController extends Notifier<ModelHubState> {
   }
 
   Future<void> deletePlaygroundConversation(String convId) async {
+    _playgroundCancels.remove(convId)?.cancel('Conversation deleted');
+    _clearConvStreamState(convId);
+    _persistActivePlaygroundConvs(_playgroundCancels.keys.toSet());
     await _repo.deletePlaygroundConversation(convId);
+    if (!ref.mounted) return;
     if (state.activePlaygroundConvId == convId) {
       state = state.copyWith(
         activePlaygroundConvId: () => null,
@@ -2641,19 +2828,53 @@ class ModelHubController extends Notifier<ModelHubState> {
     String? text,
     String? reasoning,
     List<PlaygroundToolExecutionRecord>? tools,
+    bool? sending,
+    DateTime? startedAt,
+    bool relayToPeers = true,
   }) {
     if (!ref.mounted) return;
+    final nextSending = sending == true
+        ? {...state.sendingPlaygroundConvIds, convId}
+        : (sending == false
+              ? ({...state.sendingPlaygroundConvIds}..remove(convId))
+              : null);
+    final nextText = text != null
+        ? {...state.streamingTextByConv, convId: text}
+        : null;
+    final nextReason = reasoning != null
+        ? {...state.streamingReasoningByConv, convId: reasoning}
+        : null;
+    final nextStarted = startedAt != null
+        ? {...state.thinkingStartedAtByConv, convId: startedAt}
+        : null;
     state = state.copyWith(
-      streamingTextByConv: text != null
-          ? {...state.streamingTextByConv, convId: text}
-          : null,
-      streamingReasoningByConv: reasoning != null
-          ? {...state.streamingReasoningByConv, convId: reasoning}
-          : null,
+      sendingPlaygroundConvIds: nextSending,
+      streamingTextByConv: nextText,
+      streamingReasoningByConv: nextReason,
+      thinkingStartedAtByConv: nextStarted,
       liveToolTimelineByConv: tools != null
           ? {...state.liveToolTimelineByConv, convId: tools}
           : null,
     );
+    if (relayToPeers && (text != null || reasoning != null)) {
+      final now = DateTime.now();
+      final last = _lastPlaygroundRelayAt[convId];
+      if (last == null || now.difference(last).inMilliseconds >= 120) {
+        _lastPlaygroundRelayAt[convId] = now;
+        final started = state.thinkingStartedAtByConv[convId] ?? now;
+        WorkspaceSyncBus.instance.emitLocalStreamDelta(
+          LiveAgentStreamSnapshot(
+            workspaceId: workspaceId,
+            agentId: '__playground__',
+            conversationId: convId,
+            reasoning: state.streamingReasoningByConv[convId] ?? '',
+            text: state.streamingTextByConv[convId] ?? '',
+            startedAtMs: started.millisecondsSinceEpoch,
+            done: false,
+          ),
+        );
+      }
+    }
   }
 
   void _clearConvStreamState(
@@ -2666,6 +2887,7 @@ class ModelHubController extends Notifier<ModelHubState> {
     final nextSending = {...state.sendingPlaygroundConvIds}..remove(convId);
     final nextText = {...state.streamingTextByConv}..remove(convId);
     final nextReason = {...state.streamingReasoningByConv}..remove(convId);
+    final nextStarted = {...state.thinkingStartedAtByConv}..remove(convId);
     final nextTools = {...state.liveToolTimelineByConv}..remove(convId);
     final isViewing = state.activePlaygroundConvId == convId;
     final nextUnread = {...state.unreadPlaygroundConvIds};
@@ -2678,6 +2900,7 @@ class ModelHubController extends Notifier<ModelHubState> {
       unreadPlaygroundConvIds: nextUnread,
       streamingTextByConv: nextText,
       streamingReasoningByConv: nextReason,
+      thinkingStartedAtByConv: nextStarted,
       liveToolTimelineByConv: nextTools,
       pendingApproval: () => null,
       playgroundError: playgroundError,
@@ -2687,8 +2910,17 @@ class ModelHubController extends Notifier<ModelHubState> {
   void cancelPlaygroundStream([String? convId]) {
     final target = convId ?? state.activePlaygroundConvId;
     if (target == null) return;
-    _playgroundCancels.remove(target)?.cancel('Stopped by user');
+    final token = _playgroundCancels[target];
+    if (token != null) {
+      // Let sendPlaygroundPrompt's catch block preserve partial streamed
+      // reasoning/text to SQLite before clearing streaming state.
+      token.cancel('Stopped by user');
+      return;
+    }
     _clearConvStreamState(target);
+    _persistActivePlaygroundConvs(
+      state.sendingPlaygroundConvIds.where((id) => id != target).toSet(),
+    );
   }
 
   Future<void> sendPlaygroundPrompt({
@@ -2858,17 +3090,30 @@ class ModelHubController extends Notifier<ModelHubState> {
         final rootPath =
             (workspaceRootPath != null && workspaceRootPath.trim().isNotEmpty)
             ? workspaceRootPath.trim()
-            : Directory.systemTemp.path;
+            : (!kIsWeb ? Directory.systemTemp.path : '');
 
-        if (!useComfy) {
+        ({String proxyBaseUrl, Map<String, String> headers, String mediaDir})?
+            remoteDiffusers;
+        ResolvedProxyEndpoint? remoteComfy;
+        if (useComfy) {
+          remoteComfy = await _resolveProxyEndpoint(
+            provider?.endpointUrl ?? 'http://127.0.0.1:8188',
+            kind: ProviderKind.comfyUi,
+          );
+        } else {
           provider ??= await _ensureManagedRuntimeConnection();
-          final mgr = ref.read(managedRuntimeManagerProvider);
-          if (!mgr.state.status.isInstalled) {
-            _setConvStreamState(
-              convId,
-              text: 'Installing ANTIC Managed Runtime under the hood…',
-            );
-            await mgr.installOrReuse(cancelToken: cancelToken);
+          remoteDiffusers = await _prepareRemoteDiffusersHost(
+            provider.endpointUrl,
+          );
+          if (remoteDiffusers == null && !kIsWeb) {
+            final mgr = ref.read(managedRuntimeManagerProvider);
+            if (!mgr.state.status.isInstalled) {
+              _setConvStreamState(
+                convId,
+                text: 'Installing ANTIC Managed Runtime under the hood…',
+              );
+              await mgr.installOrReuse(cancelToken: cancelToken);
+            }
           }
         }
 
@@ -2905,6 +3150,12 @@ class ModelHubController extends Notifier<ModelHubState> {
                 modelId: model.id,
                 request: req,
                 cancelToken: cancelToken,
+                remoteProxyBaseUrl: remoteComfy?.proxied == true
+                    ? remoteComfy!.endpointUrl
+                    : null,
+                remoteProxyHeaders: remoteComfy?.proxied == true
+                    ? remoteComfy!.headers
+                    : const {},
                 onProgress: (prog) => _setConvStreamState(
                   convId!,
                   text: '${prog.stage} (${(prog.progress * 100).round()}%)',
@@ -2920,6 +3171,9 @@ class ModelHubController extends Notifier<ModelHubState> {
                 modelId: model.id,
                 request: req,
                 cancelToken: cancelToken,
+                remoteProxyBaseUrl: remoteDiffusers?.proxyBaseUrl,
+                remoteProxyHeaders: remoteDiffusers?.headers ?? const {},
+                remoteOutputDir: remoteDiffusers?.mediaDir,
                 onProgress: (prog) {
                   if (ref.mounted) {
                     state = state.copyWith(mediaProgress: () => prog);
@@ -3080,6 +3334,10 @@ class ModelHubController extends Notifier<ModelHubState> {
         ..remove(convId),
       streamingTextByConv: {...state.streamingTextByConv, convId: ''},
       streamingReasoningByConv: {...state.streamingReasoningByConv, convId: ''},
+      thinkingStartedAtByConv: {
+        ...state.thinkingStartedAtByConv,
+        convId: DateTime.now(),
+      },
       liveToolTimelineByConv: {
         ...state.liveToolTimelineByConv,
         convId: const [],
@@ -3209,12 +3467,20 @@ class ModelHubController extends Notifier<ModelHubState> {
       } else {
         final streamBuf = StringBuffer();
         final reasoningBuf = StringBuffer();
+        final rawUserCtx = AnticRuntimePromptBuilder.userWorkspaceContext(
+          userName: userName,
+          workspaceName: workspaceName,
+        );
+        final composedRawSys = [
+          if (rawUserCtx.isNotEmpty) rawUserCtx,
+          if (systemPrompt.trim().isNotEmpty) systemPrompt.trim(),
+        ].join('\n\n');
         final response = await _gateway.executeInteraction(
           provider: provider,
           cancelToken: cancelToken,
           request: AnticInteractionRequest(
             modelIdentifier: model.modelIdentifier,
-            systemInstructions: systemPrompt,
+            systemInstructions: composedRawSys,
             temperature: temperature,
             topP: caps.supportsTopP ? topP : null,
             maxTokens: maxTokens,
@@ -3336,7 +3602,7 @@ class ModelHubController extends Notifier<ModelHubState> {
           final after = await _repo.listPlaygroundMessages(convId);
           _clearConvStreamState(
             convId,
-            activeMessages:
+            refreshedMessages:
                 state.activePlaygroundConvId == convId ? after : null,
             playgroundError: () => null,
           );
@@ -3347,16 +3613,31 @@ class ModelHubController extends Notifier<ModelHubState> {
         await recordErrorReply(e.toString().replaceFirst('Exception: ', ''));
       }
     } finally {
-      if (_playgroundCancels[convId] == cancelToken) {
+      final isLatest = _playgroundCancels[convId] == cancelToken;
+      if (isLatest) {
         _playgroundCancels.remove(convId);
+        _lastPlaygroundRelayAt.remove(convId);
+        WorkspaceSyncBus.instance.emitLocalStreamDelta(
+          LiveAgentStreamSnapshot(
+            workspaceId: workspaceId,
+            agentId: '__playground__',
+            conversationId: convId,
+            reasoning: '',
+            text: '',
+            startedAtMs: DateTime.now().millisecondsSinceEpoch,
+            done: true,
+          ),
+        );
+        _persistActivePlaygroundConvs(_playgroundCancels.keys.toSet());
       }
-      _persistActivePlaygroundConvs(_playgroundCancels.keys.toSet());
-      final activeCid = convId;
-      final wasSteered = _steeringConvIds.remove(activeCid);
-      final shouldAutoDrain = !cancelToken.isCancelled || wasSteered;
-      if (shouldAutoDrain &&
-          (state.queuedMessagesByConv[activeCid]?.isNotEmpty ?? false)) {
-        unawaited(Future.microtask(() => _drainNextQueuedMessage(activeCid)));
+      if (ref.mounted) {
+        final activeCid = convId;
+        final wasSteered = _steeringConvIds.remove(activeCid);
+        final shouldAutoDrain = !cancelToken.isCancelled || wasSteered;
+        if (shouldAutoDrain &&
+            (state.queuedMessagesByConv[activeCid]?.isNotEmpty ?? false)) {
+          unawaited(Future.microtask(() => _drainNextQueuedMessage(activeCid)));
+        }
       }
     }
   }
@@ -3607,6 +3888,9 @@ class ModelHubController extends Notifier<ModelHubState> {
           : (!kIsWeb ? Directory.systemTemp.path : '');
       final List<GeneratedMediaItem> items;
       if (request.backend == MediaGenerationBackendKind.anticManagedDiffusers) {
+        final remoteDiffusers = await _prepareRemoteDiffusersHost(
+          request.endpointUrl,
+        );
         items = await ref
             .read(managedDiffusersMediaAdapterProvider)
             .generate(
@@ -3615,6 +3899,9 @@ class ModelHubController extends Notifier<ModelHubState> {
               modelId: modelId,
               request: request,
               cancelToken: token,
+              remoteProxyBaseUrl: remoteDiffusers?.proxyBaseUrl,
+              remoteProxyHeaders: remoteDiffusers?.headers ?? const {},
+              remoteOutputDir: remoteDiffusers?.mediaDir,
               onProgress: (p) {
                 if (ref.mounted) {
                   state = state.copyWith(mediaProgress: () => p);
@@ -3622,6 +3909,10 @@ class ModelHubController extends Notifier<ModelHubState> {
               },
             );
       } else {
+        final remoteComfy = await _resolveProxyEndpoint(
+          request.endpointUrl,
+          kind: ProviderKind.comfyUi,
+        );
         final single = await ref
             .read(comfyUiMediaAdapterProvider)
             .generate(
@@ -3630,6 +3921,12 @@ class ModelHubController extends Notifier<ModelHubState> {
               modelId: modelId,
               request: request,
               cancelToken: token,
+              remoteProxyBaseUrl: remoteComfy.proxied
+                  ? remoteComfy.endpointUrl
+                  : null,
+              remoteProxyHeaders: remoteComfy.proxied
+                  ? remoteComfy.headers
+                  : const {},
               onProgress: (p) {
                 if (ref.mounted) {
                   state = state.copyWith(mediaProgress: () => p);

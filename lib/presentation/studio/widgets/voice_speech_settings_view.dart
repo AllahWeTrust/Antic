@@ -32,11 +32,24 @@ class _VoiceSpeechSettingsViewState
   final _testTextCtrl = TextEditingController(
     text: 'Hello from ANTIC Workspace Speech.',
   );
+  final _voiceIdCtrl = TextEditingController();
+  final _sttLangCtrl = TextEditingController();
 
   @override
   void dispose() {
     _testTextCtrl.dispose();
+    _voiceIdCtrl.dispose();
+    _sttLangCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncController(TextEditingController ctrl, String value) {
+    if (ctrl.text.trim() != value) {
+      ctrl.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+    }
   }
 
   @override
@@ -55,6 +68,8 @@ class _VoiceSpeechSettingsViewState
         child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
       );
     }
+    _syncController(_voiceIdCtrl, speech.settings.ttsVoiceId);
+    _syncController(_sttLangCtrl, speech.settings.sttLanguage);
 
     final ttsConns = speech.connections
         .where((c) => c.kind.supportsTts)
@@ -190,6 +205,9 @@ class _VoiceSpeechSettingsViewState
                   children: [
                     Expanded(
                       child: DropdownButtonFormField<String?>(
+                        key: ValueKey(
+                          'tts-conn-${speech.settings.defaultTtsConnectionId}-${activeTts?.id}-${ttsConns.length}',
+                        ),
                         isExpanded: true,
                         initialValue:
                             ttsConns.any(
@@ -221,6 +239,9 @@ class _VoiceSpeechSettingsViewState
                       child: (ttsDiscovery != null &&
                               ttsDiscovery.voices.isNotEmpty)
                           ? DropdownButtonFormField<String>(
+                              key: ValueKey(
+                                'tts-voice-${speech.settings.ttsVoiceId}-${ttsDiscovery.voices.length}',
+                              ),
                               isExpanded: true,
                               initialValue:
                                   speech.settings.ttsVoiceId.isEmpty ||
@@ -259,8 +280,8 @@ class _VoiceSpeechSettingsViewState
                                 }
                               },
                             )
-                          : TextFormField(
-                              initialValue: speech.settings.ttsVoiceId,
+                          : TextField(
+                              controller: _voiceIdCtrl,
                               decoration: const InputDecoration(
                                 labelText: 'Voice ID (manual or click Discover)',
                               ),
@@ -430,6 +451,9 @@ class _VoiceSpeechSettingsViewState
                   children: [
                     Expanded(
                       child: DropdownButtonFormField<String?>(
+                        key: ValueKey(
+                          'stt-conn-${speech.settings.defaultSttConnectionId}-${speech.defaultSttConnection?.id}-${sttConns.length}',
+                        ),
                         isExpanded: true,
                         initialValue:
                             sttConns.any(
@@ -459,6 +483,9 @@ class _VoiceSpeechSettingsViewState
                     const SizedBox(width: Gap.sm),
                     Expanded(
                       child: DropdownButtonFormField<String>(
+                        key: ValueKey(
+                          'stt-mic-${speech.settings.sttMicrophoneId}-${speech.microphones.length}',
+                        ),
                         isExpanded: true,
                         initialValue:
                             speech.microphones.any(
@@ -471,6 +498,14 @@ class _VoiceSpeechSettingsViewState
                           labelText: 'Microphone',
                         ),
                         items: [
+                          if (!speech.microphones.any((m) => m.id == ''))
+                            const DropdownMenuItem<String>(
+                              value: '',
+                              child: Text(
+                                'System Default',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                           for (final m in speech.microphones)
                             DropdownMenuItem<String>(
                               value: m.id,
@@ -495,8 +530,8 @@ class _VoiceSpeechSettingsViewState
                 Row(
                   children: [
                     Expanded(
-                      child: TextFormField(
-                        initialValue: speech.settings.sttLanguage,
+                      child: TextField(
+                        controller: _sttLangCtrl,
                         enabled: !speech.settings.sttAutoDetect,
                         decoration: const InputDecoration(
                           labelText: 'Recognition language (e.g. en, fr, es)',

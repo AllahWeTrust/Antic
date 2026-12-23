@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../media/media_generation.dart';
 import '../runtime/model_compatibility_registry.dart';
 import 'model_entities.dart';
@@ -52,6 +54,7 @@ class InferenceCompatibilityAnalyzer {
   const InferenceCompatibilityAnalyzer._();
 
   static String currentPlatformLabel() {
+    if (kIsWeb) return 'Web';
     if (Platform.isWindows) return 'Windows';
     if (Platform.isMacOS) return 'macOS';
     if (Platform.isLinux) return 'Linux';

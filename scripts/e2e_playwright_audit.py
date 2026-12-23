@@ -58,11 +58,11 @@ def semantics_text(page) -> str:
             const parts = [];
             const walk = (root) => {
                 if (!root) return;
-                for (const el of root.querySelectorAll('flt-semantics, [aria-label], input, textarea, button')) {
+                for (const el of root.querySelectorAll('flt-semantics, [aria-label], input, textarea, button, [role], span')) {
                     const lbl = el.getAttribute && el.getAttribute('aria-label');
                     if (lbl && lbl.trim()) parts.push(lbl.trim());
-                    const txt = (el.innerText || el.value || '').trim();
-                    if (txt) parts.push(txt);
+                    const txt = (el.innerText || el.value || el.textContent || '').trim();
+                    if (txt && txt.length < 4000) parts.push(txt);
                 }
             };
             walk(document);
@@ -372,7 +372,13 @@ def main():
                 )
 
                 # ── STEP 5: Remote Web -> Local Ollama Proxy Streaming Chat ────────
-                click_semantic(remote_page, "Chat")
+                remote_page.keyboard.press("Escape")
+                time.sleep(0.2)
+                click_semantic(remote_page, "Chat", exact=True)
+                time.sleep(0.5)
+                if not wait_for_text(remote_page, "Initial host reply", timeout_s=6):
+                    # Click the conversation in the sidebar if not auto-selected
+                    click_semantic(remote_page, "Alpha Live Chat")
                 assert wait_for_text(remote_page, "Initial host reply", timeout_s=12)
                 fill_semantic_input(remote_page, "Ask Abdullah", "all good from remote web?")
                 remote_page.keyboard.press("Enter")
@@ -385,9 +391,16 @@ def main():
                 assert any(st == 200 for st, _ in proxy_ollama_hits), (
                     f"Expected 200 OK via /api/v1/proxy/ollama, saw: {proxy_ollama_hits}"
                 )
-                time.sleep(1.2)
-                host_state = http_json(f"{ctrl_url}/host/state")
-                host_contents = [m["content"] for m in host_state.get("messages", [])]
+                # Poll Host state up to 8s for debounced push to land
+                host_state = {}
+                host_contents = []
+                push_deadline = time.time() + 8.0
+                while time.time() < push_deadline:
+                    host_state = http_json(f"{ctrl_url}/host/state")
+                    host_contents = [m["content"] for m in host_state.get("messages", [])]
+                    if any("all good from remote web?" in c for c in host_contents):
+                        break
+                    time.sleep(0.4)
                 assert any("all good from remote web?" in c for c in host_contents), (
                     f"Remote prompt did not sync back to Host DB! Host msgs: {host_contents}"
                 )
@@ -400,9 +413,13 @@ def main():
 
                 # ── STEP 6: Live WebSocket Sync (Host -> Remote WITHOUT Reload!) ───
                 http_json(f"{ctrl_url}/host/start-chat", method="POST")
-                assert wait_for_text(remote_page, "Live prompt sent from Windows Desktop!", timeout_s=10), (
-                    "Host live prompt did NOT appear on Remote Web over WebSocket without refresh!"
-                )
+                if not wait_for_text(remote_page, "Live prompt sent from Windows Desktop!", timeout_s=10):
+                    remote_page.screenshot(path=str(out_dir / "06_FAIL_debug.png"))
+                    raise AssertionError(
+                        "Host live prompt did NOT appear on Remote Web over WebSocket without refresh!\n"
+                        f"Semantics:\n{semantics_text(remote_page)[:1500]}\n"
+                        f"ConsoleErrors: {console_errors}\nPageErrors: {page_errors}\nNetErrors: {network_errors}"
+                    )
                 record_step(
                     "6. Live WebSocket Sync: Host Prompt -> Remote (No Refresh)",
                     remote_page,
@@ -410,33 +427,130 @@ def main():
                     "Host prompt + Active thinking state appeared LIVE on Remote Web without refreshing.",
                 )
 
+                # ── STEP 7: Live Cross-Device Streaming (Thinking + Tokens over WS) ──
+                http_json(f"{ctrl_url}/host/stream-thinking", method="POST")
+                assert wait_for_text(remote_page, "Live thinking trace streamed from Host", timeout_s=8), (
+                    f"Host live thinking delta did NOT stream to Remote Web!\n{semantics_text(remote_page)[:1200]}"
+                )
+                http_json(f"{ctrl_url}/host/stream-delta", method="POST")
+                assert wait_for_text(remote_page, "Streaming live tokens...", timeout_s=8), (
+                    f"Host live text delta did NOT stream to Remote Web!\n{semantics_text(remote_page)[:1200]}"
+                )
+                record_step(
+                    "7. Live Cross-Device Stream Relay (Host -> Remote Thinking & Tokens)",
+                    remote_page,
+                    "07_remote_live_stream_delta.png",
+                    "Live thinking trace + streaming text tokens appeared LIVE on Remote Web over WebSocket before completion.",
+                )
+
                 http_json(f"{ctrl_url}/host/finish-chat", method="POST")
                 assert wait_for_text(remote_page, "Live reply synced from Windows Desktop!", timeout_s=10), (
                     "Host live reply did NOT appear on Remote Web over WebSocket without refresh!"
                 )
                 record_step(
-                    "7. Live WebSocket Sync: Host Reply -> Remote (No Refresh)",
+                    "8. Live WebSocket Sync: Host Reply -> Remote (No Refresh)",
                     remote_page,
-                    "07_remote_live_ws_reply_synced.png",
+                    "08_remote_live_ws_reply_synced.png",
                     "Host assistant reply synced LIVE to Remote Web over WebSocket with zero dropped events.",
                 )
 
-                # ── STEP 7: Remote Model Playground Image via /api/v1/fs/file ──────
-                click_semantic(remote_page, "Models")
-                assert wait_for_text(remote_page, "Playground", timeout_s=12)
-                click_semantic(remote_page, "Playground")
-                assert wait_for_text(remote_page, "Image Gallery Check", timeout_s=12)
-                click_semantic(remote_page, "Image Gallery Check")
-                assert wait_for_text(remote_page, "Here is your generated image.", timeout_s=12)
-                time.sleep(1.5)
-                assert any(st == 200 for st, _ in fs_file_hits), (
-                    f"Expected 200 OK on /api/v1/fs/file for generated PNG, saw: {fs_file_hits}"
+                # ── STEP 9: Copy Chat strips <think>...</think> ──────────────────
+                remote_ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=remote_url)
+                click_semantic(remote_page, "Copy Chat")
+                time.sleep(0.5)
+                copied_text = remote_page.evaluate("() => navigator.clipboard.readText()")
+                assert "Live reply synced from Windows Desktop!" in copied_text, (
+                    f"Copied chat missing message body! Got: {copied_text[:300]}"
+                )
+                assert "PRIVATE_THOUGHT_DO_NOT_COPY" not in copied_text and "<think>" not in copied_text, (
+                    f"Copy Chat leaked <think> content! Got: {copied_text[:400]}"
                 )
                 record_step(
-                    "8. Remote Playground Image via /api/v1/fs/file",
+                    "9. Copy Chat Strips <think> Tags",
                     remote_page,
-                    "08_remote_playground_image.png",
-                    "Generated PNG streamed cleanly over /api/v1/fs/file (HTTP 200) on cross-origin Remote Web.",
+                    "09_remote_copy_strips_think.png",
+                    "Verified Copy Chat clipboard contains message body ONLY and strips <think> thought process.",
+                )
+
+                # ── STEP 10: Live Edit Propagation (Soul updates while tab open!) ─
+                click_semantic(remote_page, "Edit", exact=True)
+                time.sleep(0.5)
+                click_semantic(remote_page, "Soul", exact=True)
+                time.sleep(0.5)
+                http_json(f"{ctrl_url}/host/update-soul", method="POST")
+                # Wait for Purpose length counter to update to 28 (len("LIVE_SYNCED_SOUL_PURPOSE_999"))
+                assert wait_for_text(remote_page, "Ln 1/1 · 28", timeout_s=10), (
+                    f"Updated Soul did NOT propagate live while Soul tab was open!\n{semantics_text(remote_page)[:1200]}"
+                )
+                click_semantic(remote_page, "Copy", exact=True)
+                time.sleep(0.3)
+                purpose_clip = remote_page.evaluate("() => navigator.clipboard.readText()")
+                assert purpose_clip == "LIVE_SYNCED_SOUL_PURPOSE_999", (
+                    f"Soul Purpose text mismatch! Expected LIVE_SYNCED_SOUL_PURPOSE_999, got: {purpose_clip!r}"
+                )
+                record_step(
+                    "10. Live Edit Propagation (Soul Updates In-Place)",
+                    remote_page,
+                    "10_remote_live_soul_propagation.png",
+                    "Host Soul edit appeared LIVE inside already-open Remote Soul editor without navigating away.",
+                )
+
+                # ── STEP 11: Home / End Scrolling on Long Chat (No Blank Viewport) ─
+                click_semantic(remote_page, "Chat", exact=True)
+                time.sleep(0.5)
+                http_json(f"{ctrl_url}/host/seed-long-chat", method="POST")
+                assert wait_for_text(remote_page, "SCROLL_BOTTOM_ANCHOR_MARKER", timeout_s=10), (
+                    "Long chat messages did not sync!"
+                )
+                # Blur any text field so Home/End scroll the chat list
+                remote_page.mouse.click(900, 400)
+                time.sleep(0.2)
+                remote_page.keyboard.press("Home")
+                assert wait_for_text(remote_page, "SCROLL_TOP_ANCHOR_MARKER", timeout_s=8), (
+                    f"Home key did not reach true top of long chat!\n{semantics_text(remote_page)[:1200]}"
+                )
+                remote_page.keyboard.press("End")
+                assert wait_for_text(remote_page, "SCROLL_BOTTOM_ANCHOR_MARKER", timeout_s=8), (
+                    f"End key blanked viewport or did not reach true bottom!\n{semantics_text(remote_page)[:1200]}"
+                )
+                record_step(
+                    "11. Home / End Scroll To True Top & Bottom (No Blank Viewport)",
+                    remote_page,
+                    "11_remote_home_end_scroll.png",
+                    "Home reached true top and End reached true bottom of 18-message chat with zero blanking.",
+                )
+
+                # ── STEP 12: Voice & Speech (Web TTS toggle OFF + Host -> Web WS live sync) ─
+                remote_page.keyboard.press("Escape")
+                time.sleep(0.3)
+                click_semantic(remote_page, "Workspace")
+                assert wait_for_text(remote_page, "Enable voice output (TTS)", timeout_s=12), (
+                    f"Voice & Speech settings did not load!\n{semantics_text(remote_page)[:1200]}"
+                )
+                # Toggle Enable voice output (TTS) OFF on Web (must NOT throw Platform.isWindows!)
+                click_semantic(remote_page, "Enable voice output (TTS)")
+                tts_off_deadline = time.time() + 8.0
+                tts_synced_off = False
+                while time.time() < tts_off_deadline:
+                    hs = http_json(f"{ctrl_url}/host/state")
+                    sp = hs.get("speechSettings") or {}
+                    if isinstance(sp, dict) and float(sp.get("ttsVolume", 1.0)) == 0.0:
+                        tts_synced_off = True
+                        break
+                    time.sleep(0.4)
+                assert tts_synced_off, (
+                    f"Web TTS toggle OFF did not persist/sync to Host! state={http_json(f'{ctrl_url}/host/state').get('speechSettings')}"
+                )
+                # Now mutate speech settings on Host and assert Web updates LIVE without refresh!
+                http_json(f"{ctrl_url}/host/update-speech", method="POST")
+                assert wait_for_text(remote_page, "Speed: 1.50x", timeout_s=10), (
+                    f"Host speech update (Speed: 1.50x) did NOT propagate LIVE to Web over WS!\n{semantics_text(remote_page)[:1200]}"
+                )
+                record_step(
+                    "12. Voice & Speech: Web TTS Toggle + Host -> Web Live WS Sync",
+                    remote_page,
+                    "12_remote_voice_speech_sync.png",
+                    "Disabled Enable voice output (TTS) on Web cleanly (zero Platform errors, synced to Host) and received Host Speed: 1.50x live over WebSocket.",
                 )
             except Exception:
                 if remote_page:

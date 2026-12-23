@@ -104,6 +104,28 @@ class _AgentSoulSectionState extends State<AgentSoulSection> {
   }
 
   @override
+  void didUpdateWidget(covariant AgentSoulSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final agentChanged = oldWidget.soul.agentId != widget.soul.agentId;
+    if (agentChanged ||
+        (!_dirty &&
+            (oldWidget.soul.purpose != widget.soul.purpose ||
+                oldWidget.soul.personality != widget.soul.personality ||
+                oldWidget.soul.systemInstructions !=
+                    widget.soul.systemInstructions ||
+                oldWidget.soul.behavioralPrinciples !=
+                    widget.soul.behavioralPrinciples ||
+                oldWidget.soul.constraints != widget.soul.constraints))) {
+      _purpose.text = widget.soul.purpose;
+      _personality.text = widget.soul.personality;
+      _instructions.text = widget.soul.systemInstructions;
+      _principles.text = widget.soul.behavioralPrinciples;
+      _constraints.text = widget.soul.constraints;
+      if (agentChanged) _dirty = false;
+    }
+  }
+
+  @override
   void dispose() {
     _purpose.dispose();
     _personality.dispose();
@@ -336,8 +358,14 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
   @override
   void didUpdateWidget(covariant AgentBrainSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_dirty && oldWidget.brain != widget.brain) {
+    final agentChanged = oldWidget.brain.agentId != widget.brain.agentId;
+    if (agentChanged ||
+        (!_dirty &&
+            (oldWidget.brain != widget.brain ||
+                oldWidget.registeredModels.length !=
+                    widget.registeredModels.length))) {
       _syncFromWidget();
+      if (agentChanged) _dirty = false;
     }
   }
 
@@ -386,7 +414,7 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
     Key? fieldKey,
   }) {
     return DropdownButtonFormField<String>(
-      key: fieldKey,
+      key: fieldKey ?? ValueKey('brain-drop-$label-$value'),
       isExpanded: true,
       initialValue: value,
       dropdownColor: AnticColors.obsidian,
@@ -863,6 +891,16 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
   String? _editingId;
 
   @override
+  void didUpdateWidget(covariant AgentMemorySection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agentId != widget.agentId) {
+      _editingId = null;
+      _titleCtrl.clear();
+      _contentCtrl.clear();
+    }
+  }
+
+  @override
   void dispose() {
     _searchCtrl.dispose();
     _titleCtrl.dispose();
@@ -929,6 +967,7 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
           children: [
             Expanded(
               child: DropdownButtonFormField<String>(
+                key: ValueKey('mem-retrieval-$retrieval'),
                 isExpanded: true,
                 initialValue: retrieval,
                 dropdownColor: AnticColors.obsidian,
@@ -950,6 +989,7 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
             const SizedBox(width: Gap.sm),
             Expanded(
               child: DropdownButtonFormField<String>(
+                key: ValueKey('mem-retention-$retention'),
                 isExpanded: true,
                 initialValue: retention,
                 dropdownColor: AnticColors.obsidian,
@@ -1231,6 +1271,20 @@ class _AgentModelsSectionState extends State<AgentModelsSection> {
     _toolCalling = widget.brain.toolCallingEnabled;
   }
 
+  @override
+  void didUpdateWidget(covariant AgentModelsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.brain.temperature != widget.brain.temperature ||
+        oldWidget.brain.topP != widget.brain.topP ||
+        oldWidget.brain.maxTokens != widget.brain.maxTokens ||
+        oldWidget.brain.toolCallingEnabled != widget.brain.toolCallingEnabled) {
+      _temp = widget.brain.temperature;
+      _topP = widget.brain.topP;
+      _maxTokens = widget.brain.maxTokens;
+      _toolCalling = widget.brain.toolCallingEnabled;
+    }
+  }
+
   WorkspaceModel? _resolveSelected(String? modelId, String fallbackName) {
     if (modelId != null) {
       final byId = widget.registeredModels
@@ -1299,6 +1353,7 @@ class _AgentModelsSectionState extends State<AgentModelsSection> {
           )
         else ...[
           DropdownButtonFormField<String?>(
+            key: ValueKey('agent-primary-model-${primary?.id}-${widget.registeredModels.length}'),
             isExpanded: true,
             initialValue: primary?.id,
             dropdownColor: AnticColors.obsidian,
@@ -1344,6 +1399,7 @@ class _AgentModelsSectionState extends State<AgentModelsSection> {
           ),
           const SizedBox(height: Gap.sm),
           DropdownButtonFormField<String?>(
+            key: ValueKey('agent-fallback-model-${fallback?.id}-${widget.registeredModels.length}'),
             isExpanded: true,
             initialValue: fallback?.id,
             dropdownColor: AnticColors.obsidian,
@@ -1404,6 +1460,7 @@ class _AgentModelsSectionState extends State<AgentModelsSection> {
         ),
         const SizedBox(height: Gap.xs),
         DropdownButtonFormField<int>(
+          key: ValueKey('agent-max-tokens-$_maxTokens'),
           isExpanded: true,
           initialValue: [1024, 2048, 4096, 8192, 16384, 32768].contains(_maxTokens)
               ? _maxTokens

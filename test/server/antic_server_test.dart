@@ -1,13 +1,18 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:antic/application/app_prefs_provider.dart';
 import 'package:antic/application/server/remote_proxy_resolver.dart';
+import 'package:antic/domain/media/media_generation.dart';
 import 'package:antic/domain/model/interaction_contract.dart';
 import 'package:antic/domain/model/model_entities.dart';
 import 'package:antic/domain/model/model_types.dart';
 import 'package:antic/domain/workspace/deployment.dart';
 import 'package:antic/domain/workspace/workspace.dart';
+import 'package:antic/infrastructure/media/managed_diffusers_adapter.dart';
 import 'package:antic/infrastructure/model/model_provider_gateway.dart';
+import 'package:antic/infrastructure/runtime/managed_runtime_manager.dart';
 import 'package:antic/server/antic_http_server.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -253,6 +258,21 @@ void main() {
     await server.start();
     addTearDown(server.stop);
 
+    // Persisted session STILL authenticates on /api/v1/auth/status across restart,
+    // while non-auth APIs enforce mustChangePassword (403) until rotated.
+    final meAfterRestartReq =
+        await client.getUrl(uri(server, '/api/v1/auth/status'));
+    meAfterRestartReq.headers.set(
+      HttpHeaders.authorizationHeader,
+      'Bearer $sessionToken',
+    );
+    final meAfterRestartRes = await meAfterRestartReq.close();
+    final meAfterRestartBody =
+        jsonDecode(await utf8.decoder.bind(meAfterRestartRes).join()) as Map;
+    expect(meAfterRestartRes.statusCode, HttpStatus.ok);
+    expect(meAfterRestartBody['authenticated'], isTrue);
+    expect(meAfterRestartBody['mustChangePassword'], isTrue);
+
     final afterRestartReq =
         await client.getUrl(uri(server, '/api/v1/server/info'));
     afterRestartReq.headers.set(
@@ -261,7 +281,7 @@ void main() {
     );
     final afterRestartRes = await afterRestartReq.close();
     await afterRestartRes.drain<void>();
-    expect(afterRestartRes.statusCode, HttpStatus.ok);
+    expect(afterRestartRes.statusCode, HttpStatus.forbidden);
 
     // 3. Create Personal Access Token, authenticate, then revoke it
     final patCreateReq =
@@ -476,9 +496,16 @@ void main() {
     }));
     final logVerRes = await logVerReq.close();
     final logVerBody = jsonDecode(await utf8.decoder.bind(logVerRes).join()) as Map;
-    expect(logVerRes.statusCode, HttpStatus.ok);
-    expect(logVerBody['authenticated'], isTrue);
-    expect(logVerBody['token'], isNotEmpty);
+    // Forged / unverified passkey assertions MUST fail closed (never mint a session).
+    expect(logVerRes.statusCode, HttpStatus.notImplemented);
+    expect(logVerBody['token'], isNull);
+
+    // Path traversal on /sync MUST be rejected with 400.
+    final travReq = await client.getUrl(u('/api/v1/workspaces/%2E%2E%2Fevil/sync'));
+    travReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer static-secret-tok');
+    final travRes = await travReq.close();
+    await travRes.drain<void>();
+    expect(travRes.statusCode, HttpStatus.badRequest);
 
     // Revoke passkey
     final delReq = await client.deleteUrl(u('/api/v1/auth/passkeys/cred-test-001'));
@@ -747,9 +774,14 @@ void main() {
       }
       if (req.uri.path == '/api/chat') {
         await utf8.decoder.bind(req).join();
+        req.response.bufferOutput = false;
         req.response.headers.contentType =
             ContentType('application', 'x-ndjson', charset: 'utf-8');
+        req.response.write('${jsonEncode({'message': {'role': 'assistant', 'content': '', 'thinking': 'Checking state...'}, 'done': false})}\n');
+        await req.response.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 80));
         req.response.write('${jsonEncode({'message': {'role': 'assistant', 'content': 'All good'}, 'done': false})}\n');
+        await req.response.flush();
         req.response.write('${jsonEncode({'message': {'role': 'assistant', 'content': ', Sahbi!'}, 'done': true})}\n');
         await req.response.close();
         return;
@@ -853,6 +885,7 @@ void main() {
     expect(verify.discoveredModels, contains('qwen3.5:4b'));
 
     final streamed = <String>[];
+    final streamedThinking = <String>[];
     final reply = await gateway.executeInteraction(
       provider: ollamaConn,
       request: AnticInteractionRequest(
@@ -861,12 +894,153 @@ void main() {
         stream: true,
       ),
       onStreamEvent: (ev) {
+        if (ev.type == AnticStreamEventType.reasoningDelta) {
+          streamedThinking.add(ev.text);
+        }
         if (ev.type == AnticStreamEventType.textDelta) streamed.add(ev.text);
       },
     );
+    expect(streamedThinking.join(), 'Checking state...');
+    expect(reply.reasoningText, 'Checking state...');
     expect(reply.text, 'All good, Sahbi!');
     expect(streamed.join(), 'All good, Sahbi!');
     expect(upstreamHeaders.containsKey('x-antic-token'), isFalse);
     expect(upstreamHeaders.containsKey('origin'), isFalse);
+
+    // Verify WebSocket live stream delta relay (Web -> Host & Host -> Web)
+    final ws1 = await WebSocket.connect(
+      'ws://127.0.0.1:${server.boundPort}/api/v1/workspaces/${remoteWs.id}/ws',
+      headers: {'X-Antic-Token': 'proxy-secret-tok'},
+    );
+    final ws2 = await WebSocket.connect(
+      'ws://127.0.0.1:${server.boundPort}/api/v1/workspaces/${remoteWs.id}/ws',
+      headers: {'X-Antic-Token': 'proxy-secret-tok'},
+    );
+    addTearDown(() async {
+      await ws1.close();
+      await ws2.close();
+    });
+    final received = Completer<Map<String, dynamic>>();
+    ws2.listen((raw) {
+      final m = jsonDecode(raw.toString()) as Map<String, dynamic>;
+      if (m['type'] == 'agent_stream_delta' && !received.isCompleted) {
+        received.complete(m);
+      }
+    });
+    ws1.add(jsonEncode({
+      'type': 'agent_stream_delta',
+      'workspaceId': remoteWs.id,
+      'agentId': 'agent-1',
+      'conversationId': 'conv-1',
+      'reasoning': 'Live thought token',
+      'text': 'Hello',
+      'startedAtMs': 1700000000000,
+      'done': false,
+    }));
+    final relayed = await received.future.timeout(const Duration(seconds: 5));
+    expect(relayed['reasoning'], 'Live thought token');
+    expect(relayed['text'], 'Hello');
+    expect(relayed['startedAtMs'], 1700000000000);
   });
+
+  test('Remote ManagedDiffusers generation runs on Host via /api/v1/runtime/diffusers/ensure + /api/v1/proxy/diffusers', () async {
+    final hostMediaDir = Directory('${tempRoot.path}${Platform.pathSeparator}host_media');
+    await hostMediaDir.create(recursive: true);
+    final savedPng = File('${hostMediaDir.path}${Platform.pathSeparator}remote_gen_0.png');
+    await savedPng.writeAsBytes(const [137, 80, 78, 71, 13, 10, 26, 10]);
+
+    // Mock Host Managed Diffusers worker
+    final mockDiffusers = await HttpServer.bind('127.0.0.1', 0);
+    addTearDown(mockDiffusers.close);
+    mockDiffusers.listen((req) async {
+      if (req.uri.path == '/generate' && req.method == 'POST') {
+        await utf8.decoder.bind(req).join();
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'job_id': 'job-remote-1'}));
+        await req.response.close();
+        return;
+      }
+      if (req.uri.path == '/jobs/job-remote-1' && req.method == 'GET') {
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'status': 'completed',
+          'stage': 'Done',
+          'progress': 1.0,
+          'output_paths': [savedPng.path],
+        }));
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+    });
+
+    final server = AnticServer(
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDir,
+      webDir: webDir,
+      accessToken: 'diffusers-tok',
+      onEnsureDiffusersRuntime: (_) async => {
+        'endpointUrl': 'http://127.0.0.1:${mockDiffusers.port}',
+        'mediaDir': hostMediaDir.path,
+      },
+    );
+    await server.start();
+    addTearDown(server.stop);
+
+    final origin = 'http://127.0.0.1:${server.boundPort}';
+    final dio = Dio();
+    // 1. Remote client calls /api/v1/runtime/diffusers/ensure
+    final ensureRes = await dio.post<Map<String, dynamic>>(
+      '$origin/api/v1/runtime/diffusers/ensure',
+      data: {'workspaceId': 'ws-1'},
+      options: Options(headers: {'X-Antic-Token': 'diffusers-tok'}),
+    );
+    expect(ensureRes.statusCode, 200);
+    expect(ensureRes.data?['mediaDir'], hostMediaDir.path);
+
+    // 2. ManagedDiffusersMediaAdapter submits & polls via /api/v1/proxy/diffusers
+    final adapter = ManagedDiffusersMediaAdapter(
+      dio,
+      ManagedRuntimeManager(dio: dio, prefsStore: _NoopPrefsStore()),
+    );
+    final items = await adapter.generate(
+      workspaceId: 'ws-1',
+      workspaceRootPath: '',
+      modelId: 'z-image-turbo',
+      remoteProxyBaseUrl: '$origin/api/v1/proxy/diffusers',
+      remoteProxyHeaders: const {'X-Antic-Token': 'diffusers-tok'},
+      remoteOutputDir: ensureRes.data!['mediaDir'].toString(),
+      request: const MediaGenerationRequest(
+        task: MediaGenerationTask.textToImage,
+        backend: MediaGenerationBackendKind.anticManagedDiffusers,
+        endpointUrl: 'http://127.0.0.1:18420',
+        checkpointName: 'Z-Image-Turbo',
+        prompt: 'Emerald geometric skyline',
+      ),
+    );
+    expect(items.length, 1);
+    expect(items.single.filePath, savedPng.path);
+
+    // 3. Generated PNG is immediately streamable back to Web via /api/v1/fs/file
+    final fileRes = await dio.get<List<int>>(
+      '$origin/api/v1/fs/file',
+      queryParameters: {'path': items.single.filePath},
+      options: Options(
+        headers: {'X-Antic-Token': 'diffusers-tok'},
+        responseType: ResponseType.bytes,
+      ),
+    );
+    expect(fileRes.statusCode, 200);
+    expect(fileRes.data, const [137, 80, 78, 71, 13, 10, 26, 10]);
+  });
+}
+
+class _NoopPrefsStore implements AppPrefsStore {
+  final Map<String, String> _m = {};
+  @override
+  Future<String?> read(String key) async => _m[key];
+  @override
+  Future<void> write(String key, String value) async => _m[key] = value;
 }

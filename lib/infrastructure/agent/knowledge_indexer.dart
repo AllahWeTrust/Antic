@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -30,13 +31,38 @@ class KnowledgeIndexer {
   static const int _maxBytes = 65536;
 
   static Future<({bool indexed, String excerpt, String? error})> indexFile(
-    String filePath,
-  ) async {
+    String filePath, {
+    Uint8List? bytes,
+    String? fileName,
+  }) async {
+    final nameOrPath = (fileName != null && fileName.trim().isNotEmpty)
+        ? fileName.trim()
+        : filePath;
+    final ext = p.extension(nameOrPath).toLowerCase();
+    if (!_textExts.contains(ext)) {
+      return (
+        indexed: false,
+        excerpt: '',
+        error:
+            'Binary/unsupported format ($ext): stored as reference only (text indexing supports .md, .txt, .json, .yaml, .csv, code).',
+      );
+    }
+    if (bytes != null) {
+      try {
+        final slice = bytes.length > _maxBytes
+            ? bytes.sublist(0, _maxBytes)
+            : bytes;
+        final text = utf8.decode(slice, allowMalformed: true).trim();
+        return (indexed: true, excerpt: text, error: null);
+      } catch (e) {
+        return (indexed: false, excerpt: '', error: 'Failed to decode file: $e');
+      }
+    }
     if (kIsWeb || filePath.trim().isEmpty) {
       return (
         indexed: false,
         excerpt: '',
-        error: 'No local file path available to index.',
+        error: 'No file bytes or local path available to index.',
       );
     }
     final file = File(filePath);
@@ -47,21 +73,12 @@ class KnowledgeIndexer {
         error: 'File not found at "$filePath".',
       );
     }
-    final ext = p.extension(filePath).toLowerCase();
-    if (!_textExts.contains(ext)) {
-      return (
-        indexed: false,
-        excerpt: '',
-        error:
-            'Binary/unsupported format ($ext): stored as reference only (text indexing supports .md, .txt, .json, .yaml, .csv, code).',
-      );
-    }
     try {
-      final bytes = await file.openRead(0, _maxBytes).fold<List<int>>(
+      final readBytes = await file.openRead(0, _maxBytes).fold<List<int>>(
         <int>[],
         (acc, chunk) => acc..addAll(chunk),
       );
-      final text = String.fromCharCodes(bytes).trim();
+      final text = utf8.decode(readBytes, allowMalformed: true).trim();
       return (indexed: true, excerpt: text, error: null);
     } catch (e) {
       return (indexed: false, excerpt: '', error: 'Failed to read file: $e');

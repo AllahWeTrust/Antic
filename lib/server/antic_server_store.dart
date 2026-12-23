@@ -496,9 +496,11 @@ class PostgresServerStore implements AnticServerStore {
         : '';
     final dbName = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : 'antic';
     final sslParam = (uri.queryParameters['sslmode'] ?? '').toLowerCase();
-    final sslMode = sslParam == 'disable'
-        ? pg.SslMode.disable
-        : (sslParam == 'require' ? pg.SslMode.require : pg.SslMode.disable);
+    final sslMode = switch (sslParam) {
+      'verify-full' => pg.SslMode.verifyFull,
+      'verify-ca' || 'require' => pg.SslMode.require,
+      _ => pg.SslMode.disable,
+    };
 
     final pool = pg.Pool<void>.withEndpoints(
       [
@@ -957,7 +959,11 @@ class MysqlServerStore implements AnticServerStore {
         : '';
     final dbName = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : 'antic';
     final sslParam = (uri.queryParameters['sslmode'] ?? '').toLowerCase();
-    final secure = sslParam == 'require' || sslParam == 'true';
+    final secure =
+        sslParam == 'require' ||
+        sslParam == 'verify-full' ||
+        sslParam == 'verify-ca' ||
+        sslParam == 'true';
 
     final pool = my.MySQLConnectionPool(
       host: uri.host,

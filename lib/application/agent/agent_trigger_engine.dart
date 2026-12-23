@@ -13,10 +13,25 @@ import 'agent_execution_layer.dart';
 /// using the workspace's existing [AgentRepository] preference store (zero
 /// schema-migration risk, compatible with both Drift SQLite and in-memory repos).
 class AgentTriggerStore {
-  const AgentTriggerStore(this._repo);
+  AgentTriggerStore(this._repo);
 
   final AgentRepository _repo;
   static const int _maxHistoryPerAgent = 40;
+  final Map<String, Future<void>> _writeQueues = {};
+
+  Future<void> _serialized(String key, Future<void> Function() op) {
+    final prev = _writeQueues[key] ?? Future<void>.value();
+    final next = prev.catchError((_) {}).then((_) => op());
+    _writeQueues[key] = next;
+    unawaited(
+      next.whenComplete(() {
+        if (identical(_writeQueues[key], next)) {
+          _writeQueues.remove(key);
+        }
+      }).catchError((_) {}),
+    );
+    return next;
+  }
 
   Future<List<AgentTrigger>> listForAgent(
     String workspaceId,
@@ -38,31 +53,35 @@ class AgentTriggerStore {
     }
   }
 
-  Future<void> saveTrigger(AgentTrigger trigger) async {
-    final existing = await listForAgent(trigger.workspaceId, trigger.agentId);
-    final next = <AgentTrigger>[];
-    var replaced = false;
-    for (final t in existing) {
-      if (t.id == trigger.id) {
-        next.add(trigger);
-        replaced = true;
-      } else {
-        next.add(t);
-      }
-    }
-    if (!replaced) next.add(trigger);
-    await _repo.writeStudioPref(
-      trigger.workspaceId,
-      'agent_triggers_${trigger.agentId}',
-      jsonEncode(next.map((t) => t.toJson()).toList()),
-    );
-  }
+  Future<void> saveTrigger(AgentTrigger trigger) =>
+      _serialized('triggers:${trigger.workspaceId}:${trigger.agentId}', () async {
+        final existing = await listForAgent(
+          trigger.workspaceId,
+          trigger.agentId,
+        );
+        final next = <AgentTrigger>[];
+        var replaced = false;
+        for (final t in existing) {
+          if (t.id == trigger.id) {
+            next.add(trigger);
+            replaced = true;
+          } else {
+            next.add(t);
+          }
+        }
+        if (!replaced) next.add(trigger);
+        await _repo.writeStudioPref(
+          trigger.workspaceId,
+          'agent_triggers_${trigger.agentId}',
+          jsonEncode(next.map((t) => t.toJson()).toList()),
+        );
+      });
 
   Future<void> deleteTrigger(
     String workspaceId,
     String agentId,
     String triggerId,
-  ) async {
+  ) => _serialized('triggers:$workspaceId:$agentId', () async {
     final existing = await listForAgent(workspaceId, agentId);
     final next = existing.where((t) => t.id != triggerId).toList();
     await _repo.writeStudioPref(
@@ -70,7 +89,7 @@ class AgentTriggerStore {
       'agent_triggers_$agentId',
       jsonEncode(next.map((t) => t.toJson()).toList()),
     );
-  }
+  });
 
   Future<List<AgentTrigger>> listForWorkspace(String workspaceId) async {
     final agents = await _repo.listByWorkspace(workspaceId);
@@ -104,7 +123,7 @@ class AgentTriggerStore {
   Future<void> recordHistory(
     String workspaceId,
     TriggerActivationRecord record,
-  ) async {
+  ) => _serialized('history:$workspaceId:${record.agentId}', () async {
     final existing = await listHistory(workspaceId, record.agentId);
     final next = [record, ...existing].take(_maxHistoryPerAgent).toList();
     await _repo.writeStudioPref(
@@ -112,7 +131,7 @@ class AgentTriggerStore {
       'agent_trigger_history_${record.agentId}',
       jsonEncode(next.map((r) => r.toJson()).toList()),
     );
-  }
+  });
 
   /// Configurable starter triggers for a Context Manager agent (editable and
   /// toggleable in the Triggers UI — never hardcoded into system prompts).
@@ -212,7 +231,22 @@ abstract final class AgentScheduleEvaluator {
         if (last != null) return false; // One-time already fired.
         final target = DateTime.tryParse(expr);
         if (target == null) return false;
-        final targetUtc = target.isUtc ? target : target.subtract(offset);
+        final hasExplicitTz = RegExp(
+          r'(Z|[+-]\d{2}:?\d{2})$',
+          caseSensitive: false,
+        ).hasMatch(expr.trim());
+        final targetUtc = hasExplicitTz
+            ? target.toUtc()
+            : DateTime.utc(
+                target.year,
+                target.month,
+                target.day,
+                target.hour,
+                target.minute,
+                target.second,
+                target.millisecond,
+                target.microsecond,
+              ).subtract(offset);
         return !nowUtc.toUtc().isBefore(targetUtc);
 
       case TriggerEventSource.recurringInterval:
@@ -579,7 +613,7 @@ class AgentTriggerEngine {
         error: 'Duplicate event "${event.id}" suppressed within dedupe window.',
       );
       await store.recordHistory(trigger.workspaceId, dup);
-      _eventStreamCtrl.add(dup);
+      if (!_eventStreamCtrl.isClosed) _eventStreamCtrl.add(dup);
       return [dup];
     }
     _seenEvents[dedupeKey] = now.add(
@@ -645,45 +679,48 @@ class AgentTriggerEngine {
       return [concRec];
     }
 
-    // 6. Load agent, resources, and enforce permissions + delegation policies
-    final agent = await _repo.findById(trigger.agentId);
-    if (agent == null) return const [];
-    final resources = await _repo.loadResources(agent.id);
-    final permErr = await _validatePermissions(
-      agent: agent,
-      resources: resources,
-      trigger: trigger,
-      event: event,
-    );
-    if (permErr != null) {
-      final blocked = TriggerActivationRecord(
-        id: recordId,
-        triggerId: trigger.id,
-        triggerName: trigger.name,
-        agentId: agent.id,
-        eventId: event.id,
-        status: TriggerActivationStatus.blocked,
-        attempts: 0,
-        durationMs: sw.elapsedMilliseconds,
-        timestamp: now,
-        error: permErr,
-      );
-      await _persistOutcome(trigger, blocked);
-      return [blocked];
-    }
-
-    // 7. Execute with retry policy & cancellation support
+    // Reserve concurrency slot synchronously before any awaits so concurrent
+    // calls cannot both pass the maxConcurrent gate.
+    _inFlightByTrigger[trigger.id] = inFlight + 1;
     final cancelToken = CancelToken();
     _activeCancels[recordId] = cancelToken;
-    _inFlightByTrigger[trigger.id] = inFlight + 1;
 
     final prompt = trigger.renderPrompt(event);
     final maxAttempts = 1 + trigger.executionPolicy.maxRetries.clamp(0, 5);
     var attempts = 0;
     Object? lastErr;
     String? output;
+    AgentEntity? agent;
 
     try {
+      // 6. Load agent, resources, and enforce permissions + delegation policies
+      agent = await _repo.findById(trigger.agentId);
+      if (agent == null) return const [];
+      final resources = await _repo.loadResources(agent.id);
+      final permErr = await _validatePermissions(
+        agent: agent,
+        resources: resources,
+        trigger: trigger,
+        event: event,
+      );
+      if (permErr != null) {
+        final blocked = TriggerActivationRecord(
+          id: recordId,
+          triggerId: trigger.id,
+          triggerName: trigger.name,
+          agentId: agent.id,
+          eventId: event.id,
+          status: TriggerActivationStatus.blocked,
+          attempts: 0,
+          durationMs: sw.elapsedMilliseconds,
+          timestamp: now,
+          error: permErr,
+        );
+        await _persistOutcome(trigger, blocked);
+        return [blocked];
+      }
+
+      // 7. Execute with retry policy & cancellation support
       while (attempts < maxAttempts) {
         attempts++;
         if (cancelToken.isCancelled) break;
@@ -823,15 +860,23 @@ class AgentTriggerEngine {
     TriggerActivationRecord rec, {
     DateTime? eventTimestamp,
   }) async {
+    final latestList = await store.listForAgent(
+      trigger.workspaceId,
+      trigger.agentId,
+    );
+    final fresh =
+        latestList.where((t) => t.id == trigger.id).firstOrNull ?? trigger;
+    final didComplete = rec.status == TriggerActivationStatus.completed;
     await store.saveTrigger(
-      trigger.copyWith(
-        lastActivatedAt: () => eventTimestamp?.toUtc() ?? rec.timestamp,
+      fresh.copyWith(
+        lastActivatedAt: didComplete
+            ? () => eventTimestamp?.toUtc() ?? rec.timestamp
+            : null,
         lastStatus: () => rec.status.wireName,
         lastError: () => rec.error,
-        activationCount:
-            rec.status == TriggerActivationStatus.completed
-                ? trigger.activationCount + 1
-                : trigger.activationCount,
+        activationCount: didComplete
+            ? fresh.activationCount + 1
+            : fresh.activationCount,
       ),
     );
     await store.recordHistory(trigger.workspaceId, rec);
@@ -868,7 +913,9 @@ class AgentTriggerEngine {
         ]),
       ),
     );
-    _eventStreamCtrl.add(rec);
+    if (!_eventStreamCtrl.isClosed) {
+      _eventStreamCtrl.add(rec);
+    }
   }
 
   void _pruneSeenEvents(DateTime now) {

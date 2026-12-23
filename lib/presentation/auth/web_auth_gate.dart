@@ -131,6 +131,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
   final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _pwCtrl = TextEditingController();
+  final _currentPwCtrl = TextEditingController();
   final _confirmPwCtrl = TextEditingController();
 
   bool _checking = true;
@@ -139,6 +140,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
   bool _envVerifyRequired = false;
   bool _mustChangePassword = false;
   bool _serverBacked = false;
+  bool _serverUnreachable = false;
   bool _busy = false;
   bool _obscurePw = true;
   bool _obscureConfirmPw = true;
@@ -162,6 +164,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
     _nameCtrl.dispose();
     _emailCtrl.dispose();
     _pwCtrl.dispose();
+    _currentPwCtrl.dispose();
     _confirmPwCtrl.dispose();
     super.dispose();
   }
@@ -232,59 +235,103 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
   }
 
   Future<void> _checkAuthStatus() async {
-    // 1. Probe antic-server `/api/v1/auth/status` on Web or when ANTIC_API_BASE_URL is set
+    final store = ref.read(appPrefsStoreProvider);
+    final originKey = kIsWeb
+        ? 'antic_was_server_backed_${_serverRoot.isNotEmpty ? _serverRoot : Uri.base.origin}'
+        : '';
+    final wasServerBacked = originKey.isNotEmpty &&
+        (await store.read(originKey))?.trim() == 'true';
+
+    // 1. Probe antic-server `/api/v1/auth/status` on Web or when ANTIC_API_BASE_URL is set.
+    //    Retry transient timeouts/5xx so a slow tunnel or restarting host NEVER
+    //    falls back to a bogus "Create ANTIC Owner Account" screen.
     if (kIsWeb || _serverRoot.isNotEmpty) {
-      try {
-        final dio = Dio(
-          BaseOptions(
-            connectTimeout: const Duration(seconds: 3),
-            receiveTimeout: const Duration(seconds: 3),
-            validateStatus: (s) => s != null && s < 500,
-          ),
-        );
-        final res = await dio.get<dynamic>('$_serverRoot/api/v1/auth/status');
-        if (res.statusCode == 200 && res.data is Map) {
-          final data = res.data as Map;
-          if (!mounted) return;
-          final isAuth = data['authenticated'] == true;
-          final serverEmail = (data['user'] is Map)
-              ? (data['user']['email']?.toString() ?? '')
-              : '';
-          final serverName = (data['user'] is Map)
-              ? (data['user']['name']?.toString() ?? '').trim()
-              : '';
-          if (isAuth) {
-            if (serverName.isNotEmpty) {
-              await ref
-                  .read(appPrefsProvider.notifier)
-                  .setProfileName(serverName);
+      bool confirmedStaticCdn = false;
+      String? lastServerErr;
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 8),
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      for (var attempt = 0; attempt < 3; attempt++) {
+        try {
+          final res = await dio.get<dynamic>('$_serverRoot/api/v1/auth/status');
+          if (res.statusCode == 200 && res.data is Map) {
+            final data = res.data as Map;
+            if (originKey.isNotEmpty && !wasServerBacked) {
+              unawaited(store.write(originKey, 'true').catchError((_) {}));
             }
             if (!mounted) return;
-            ref
-                .read(webAuthSessionProvider.notifier)
-                .setAuthenticated(serverBacked: true, email: serverEmail);
-          }
-          final mustRotate = isAuth && data['mustChangePassword'] == true;
-          setState(() {
+            final isAuth = data['authenticated'] == true;
+            final serverEmail = (data['user'] is Map)
+                ? (data['user']['email']?.toString() ?? '')
+                : '';
+            final serverName = (data['user'] is Map)
+                ? (data['user']['name']?.toString() ?? '').trim()
+                : '';
+            if (isAuth) {
+              if (serverName.isNotEmpty) {
+                await ref
+                    .read(appPrefsProvider.notifier)
+                    .setProfileName(serverName);
+              }
+              if (!mounted) return;
+              ref
+                  .read(webAuthSessionProvider.notifier)
+                  .setAuthenticated(serverBacked: true, email: serverEmail);
+            }
+            final mustRotate = isAuth && data['mustChangePassword'] == true;
             _serverBacked = true;
-            _authenticated = isAuth;
-            _setupRequired = data['setupRequired'] == true;
-            _mustChangePassword = mustRotate;
-            _checking = false;
-          });
-          if (isAuth && !mustRotate) {
-            unawaited(_syncServerWorkspaces());
+            if (isAuth && !mustRotate) {
+              await _syncServerWorkspaces();
+              if (!mounted) return;
+            }
+            setState(() {
+              _serverBacked = true;
+              _serverUnreachable = false;
+              _authenticated = isAuth;
+              _setupRequired = data['setupRequired'] == true;
+              _mustChangePassword = mustRotate;
+              _checking = false;
+              _error = null;
+            });
+            return;
           }
-          return;
+          // Static CDN (Vercel / Netlify / CF Pages) returns 404/405 for /api/*.
+          if ((res.statusCode == 404 || res.statusCode == 405) &&
+              !wasServerBacked) {
+            confirmedStaticCdn = true;
+            break;
+          }
+          lastServerErr = 'Server returned HTTP ${res.statusCode}';
+        } catch (e) {
+          lastServerErr = e.toString().replaceFirst('Exception: ', '');
         }
-      } catch (_) {
-        // Local device / static CDN mode — fall back to local salted+hashed owner account
+        if (attempt < 2) {
+          await Future<void>.delayed(Duration(milliseconds: 600 * (attempt + 1)));
+        }
+      }
+
+      // If this origin is a known ANTIC server (or returned 5xx/timeout instead
+      // of a static-CDN 404), NEVER fall back to "Create Account".
+      if (!confirmedStaticCdn && (wasServerBacked || _serverRoot.isNotEmpty)) {
+        if (!mounted) return;
+        setState(() {
+          _serverBacked = true;
+          _serverUnreachable = true;
+          _checking = false;
+          _error =
+              'Could not reach ANTIC server (${lastServerErr ?? 'timeout'}). '
+              'Ensure the Host server is running and click Retry.';
+        });
+        return;
       }
     }
 
     // 2. Local device (Windows/macOS/Linux/Android/iOS) or static CDN mode:
     //    check salted+hashed owner credentials in appPrefsStoreProvider
-    final store = ref.read(appPrefsStoreProvider);
     final raw = await store.read(_localAuthKey);
     Map<String, dynamic>? saved;
     if (raw != null && raw.trim().isNotEmpty) {
@@ -398,30 +445,35 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
 
     try {
       if (_serverBacked && _mustChangePassword) {
+        final effectiveCurrentPw = _initialLoginPassword.isNotEmpty
+            ? _initialLoginPassword
+            : _currentPwCtrl.text;
         final dio = Dio(
           BaseOptions(validateStatus: (s) => s != null && s < 600),
         );
         final res = await dio.post<dynamic>(
           '$_serverRoot/api/v1/auth/change-password',
           data: {
-            'currentPassword': _initialLoginPassword,
+            'currentPassword': effectiveCurrentPw,
             if (name.isNotEmpty) 'newName': name,
             if (email.contains('@')) 'newEmail': email,
             'newPassword': password,
           },
         );
         if (res.statusCode == 200) {
+          if (!mounted) return;
           if (name.isNotEmpty) {
             await ref.read(appPrefsProvider.notifier).setProfileName(name);
           }
+          if (!mounted) return;
           ref
               .read(webAuthSessionProvider.notifier)
               .setAuthenticated(serverBacked: true, email: email);
-          if (!mounted) return;
           setState(() {
             _authenticated = true;
             _mustChangePassword = false;
             _initialLoginPassword = '';
+            _currentPwCtrl.clear();
             _pwCtrl.clear();
             _confirmPwCtrl.clear();
             _busy = false;
@@ -606,6 +658,68 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
       );
     }
 
+    if (_serverUnreachable) {
+      return Scaffold(
+        backgroundColor: AnticColors.obsidian,
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Container(
+              margin: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(28),
+              decoration: BoxDecoration(
+                color: AnticColors.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AnticColors.emeraldLine),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Image.asset(
+                      'assets/brand/antic_logo.png',
+                      width: 60,
+                      height: 60,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'ANTIC Server Unreachable',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _error ??
+                        'Waiting for your ANTIC Host server to come online.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: AnticColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  AnticButton(
+                    label: 'Retry Connection',
+                    icon: Icons.refresh_rounded,
+                    onPressed: () {
+                      setState(() {
+                        _checking = true;
+                        _serverUnreachable = false;
+                        _error = null;
+                      });
+                      unawaited(_checkAuthStatus());
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Navigator(
       onDidRemovePage: (_) {},
       pages: [
@@ -702,6 +816,19 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                         hintText: 'you@domain.com',
                       ),
                     ),
+                    if (_mustChangePassword &&
+                        _initialLoginPassword.isEmpty) ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _currentPwCtrl,
+                        obscureText: true,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: 'Current Password',
+                          hintText: 'Enter your current password',
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     TextField(
                       controller: _pwCtrl,

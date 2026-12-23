@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/antic_colors.dart';
@@ -197,5 +198,5 @@ class _LiveWaveformPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LiveWaveformPainter old) =>
-      old.levels != levels || old.activeColor != activeColor;
+      !listEquals(old.levels, levels) || old.activeColor != activeColor;
 }

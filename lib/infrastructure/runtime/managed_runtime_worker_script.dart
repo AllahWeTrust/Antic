@@ -334,8 +334,12 @@ def _run_generation_job(job_id: str, req: dict):
         prompt = str(req.get("prompt", ""))
         neg_prompt = str(req.get("negative_prompt", "") or "")
         seed = req.get("seed")
-        output_dir = req["output_dir"]
-        os.makedirs(output_dir, exist_ok=True)
+        output_dir = req.get("output_dir") or ""
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+        elif not req.get("return_base64", False):
+            output_dir = os.path.join(os.path.expanduser("~"), ".antic_media")
+            os.makedirs(output_dir, exist_ok=True)
 
         generator = None
         if seed is not None:
@@ -375,9 +379,13 @@ def _run_generation_job(job_id: str, req: dict):
 
         if task in ("image_to_image", "image_editing"):
             in_path = req.get("input_image_path")
-            if not in_path or not os.path.isfile(in_path):
+            if isinstance(in_path, str) and in_path.startswith("data:") and "," in in_path:
+                raw_bytes = base64.b64decode(in_path.split(",", 1)[1])
+                raw_img = Image.open(io.BytesIO(raw_bytes))
+            elif in_path and os.path.isfile(in_path):
+                raw_img = Image.open(in_path)
+            else:
                 raise ValueError("Input image is required for image-to-image/editing.")
-            raw_img = Image.open(in_path)
             orig_fmt = str(raw_img.format or "").upper()
             orig_w, orig_h = raw_img.size
             target_w = _snap_dim(width, 16)

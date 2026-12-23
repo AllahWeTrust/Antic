@@ -49,6 +49,8 @@ class AnticServer {
     this.onSaveWorkspaceAgents,
     this.onExportWorkspaceSync,
     this.onImportWorkspaceSync,
+    this.onEnsureDiffusersRuntime,
+    this.onWorkspaceStreamDelta,
   });
 
   final String host;
@@ -93,12 +95,20 @@ class AnticServer {
     String workspaceId,
     Map<String, dynamic> snapshot,
   )? onImportWorkspaceSync;
+  final Future<Map<String, dynamic>> Function(String workspaceId)?
+      onEnsureDiffusersRuntime;
+  final void Function(String workspaceId, Map<String, dynamic> payload)?
+      onWorkspaceStreamDelta;
+
+  String _dynamicDiffusersHost = '';
 
   AnticServerStore? _store;
   HttpServer? _server;
   final DateTime _startedAt = DateTime.now().toUtc();
   final HttpClient _proxyClient = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 15);
+    ..autoUncompress = false
+    ..connectionTimeout = const Duration(seconds: 30)
+    ..idleTimeout = const Duration(minutes: 5);
   final Map<String, ({int attempts, DateTime? lockedUntil})> _loginFailures = {};
   final Map<String, ({String provider, DateTime expiresAt})> _oauthStates = {};
   final Map<String, ({String kind, DateTime expiresAt, String rpId, String origin})>
@@ -118,6 +128,34 @@ class AnticServer {
     });
     final dead = <WebSocket>[];
     for (final ws in sockets) {
+      try {
+        ws.add(msg);
+      } catch (_) {
+        dead.add(ws);
+      }
+    }
+    for (final d in dead) {
+      sockets.remove(d);
+    }
+  }
+
+  /// Broadcasts an ephemeral live streaming delta (thinking/text tokens +
+  /// start timestamp) over WebSocket to all subscribed clients on [workspaceId].
+  void broadcastWorkspaceStreamDelta(
+    String workspaceId,
+    Map<String, dynamic> payload, {
+    WebSocket? exclude,
+  }) {
+    final sockets = _workspaceSockets[workspaceId];
+    if (sockets == null || sockets.isEmpty) return;
+    final msg = jsonEncode({
+      'type': 'agent_stream_delta',
+      ...payload,
+      'workspaceId': workspaceId,
+    });
+    final dead = <WebSocket>[];
+    for (final ws in sockets) {
+      if (ws == exclude) continue;
       try {
         ws.add(msg);
       } catch (_) {
@@ -356,9 +394,18 @@ class AnticServer {
   }
 
   String _clientIp(HttpRequest req) {
-    final fwd = req.headers.value('x-forwarded-for')?.trim() ?? '';
-    if (fwd.isNotEmpty) return fwd.split(',').first.trim();
-    return req.connectionInfo?.remoteAddress.address ?? 'unknown';
+    final peer = req.connectionInfo?.remoteAddress.address ?? 'unknown';
+    final isTrustedProxy =
+        peer == '127.0.0.1' ||
+        peer == '::1' ||
+        peer.startsWith('10.') ||
+        peer.startsWith('192.168.') ||
+        peer.startsWith('172.');
+    if (isTrustedProxy) {
+      final fwd = req.headers.value('x-forwarded-for')?.trim() ?? '';
+      if (fwd.isNotEmpty) return fwd.split(',').first.trim();
+    }
+    return peer;
   }
 
   bool _isHttpsRequest(HttpRequest req) {
@@ -370,13 +417,13 @@ class AnticServer {
     for (final c in req.cookies) {
       if (c.name == 'antic_session' && c.value.isNotEmpty) return c.value;
     }
+    final headerToken = req.headers.value('x-antic-token')?.trim() ?? '';
+    if (headerToken.isNotEmpty) return headerToken;
     final auth = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
     if (auth.startsWith('Bearer ')) {
       final t = auth.substring(7).trim();
       if (t.isNotEmpty) return t;
     }
-    final headerToken = req.headers.value('x-antic-token')?.trim() ?? '';
-    if (headerToken.isNotEmpty) return headerToken;
     return null;
   }
 
@@ -452,6 +499,11 @@ class AnticServer {
   ) async {
     res.statusCode = statusCode;
     res.headers.contentType = ContentType.json;
+    res.headers.set(
+      HttpHeaders.cacheControlHeader,
+      'no-store, no-cache, must-revalidate',
+    );
+    res.headers.set(HttpHeaders.pragmaHeader, 'no-cache');
     res.write(jsonEncode(payload));
     await res.close();
   }
@@ -578,6 +630,13 @@ class AnticServer {
       if (path == '/api/v1/auth/login' && req.method == 'POST') {
         final ip = _clientIp(req);
         final now = DateTime.now().toUtc();
+        if (_loginFailures.length > 256) {
+          _loginFailures.removeWhere(
+            (_, t) =>
+                (t.lockedUntil == null || !t.lockedUntil!.isAfter(now)) &&
+                t.attempts < 5,
+          );
+        }
         final tracker = _loginFailures[ip];
         if (tracker != null &&
             tracker.lockedUntil != null &&
@@ -681,6 +740,23 @@ class AnticServer {
             'setupRequired': setupNeeded,
           });
           return;
+        }
+
+        // Enforce first-login password rotation server-side on non-auth APIs
+        // (static API tokens / headless automation bypass interactive rotation).
+        if (!path.startsWith('/api/v1/auth/')) {
+          final session = await _activeSessionFor(req);
+          if (session != null) {
+            final admin = await _store!.getAdminUser();
+            if (admin != null && admin['mustChangePassword'] == true) {
+              await _sendJson(res, HttpStatus.forbidden, {
+                'error':
+                    'Password rotation required before accessing API endpoints.',
+                'mustChangePassword': true,
+              });
+              return;
+            }
+          }
         }
 
         if (path == '/api/v1/auth/change-password' && req.method == 'POST') {
@@ -842,7 +918,9 @@ class AnticServer {
         }
 
         if (path == '/api/v1/server/info' && req.method == 'GET') {
-          final workspaces = await _store!.listWorkspaces();
+          final workspaces = onListWorkspaces != null
+              ? await onListWorkspaces!()
+              : await _store!.listWorkspaces();
           await _sendJson(res, HttpStatus.ok, {
             'service': 'antic-server',
             'version': '0.1.0',
@@ -873,7 +951,13 @@ class AnticServer {
               '/api/v1/workspaces/'.length,
               path.length - '/sync'.length,
             ),
-          );
+          ).trim();
+          if (!RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(wsId)) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Invalid workspace ID.',
+            });
+            return;
+          }
           final snapshotFile = File(
             '${dataDir.path}${Platform.pathSeparator}workspaces${Platform.pathSeparator}$wsId${Platform.pathSeparator}snapshot.json',
           );
@@ -938,6 +1022,15 @@ class AnticServer {
               '/api/v1/workspaces/'.length,
               path.length - '/agents'.length,
             ),
+          ).trim();
+          if (!RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(wsId)) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Invalid workspace ID.',
+            });
+            return;
+          }
+          final agentsFile = File(
+            '${dataDir.path}${Platform.pathSeparator}workspaces${Platform.pathSeparator}$wsId${Platform.pathSeparator}agents.json',
           );
           if (req.method == 'GET') {
             if (onGetWorkspaceAgents != null) {
@@ -946,6 +1039,14 @@ class AnticServer {
                 'service': 'antic',
                 'apiVersion': 1,
                 ...data,
+              });
+            } else if (await agentsFile.exists()) {
+              final decoded =
+                  jsonDecode(await agentsFile.readAsString()) as Map;
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'apiVersion': 1,
+                ...decoded,
               });
             } else {
               await _sendJson(res, HttpStatus.ok, {
@@ -964,6 +1065,9 @@ class AnticServer {
                 : (jsonDecode(rawBody) as Map<String, dynamic>);
             if (onSaveWorkspaceAgents != null) {
               await onSaveWorkspaceAgents!(wsId, body);
+            } else {
+              await agentsFile.parent.create(recursive: true);
+              await agentsFile.writeAsString(jsonEncode(body));
             }
             await _sendJson(res, HttpStatus.ok, {
               'service': 'antic',
@@ -1257,12 +1361,91 @@ class AnticServer {
           return;
         }
 
+        if (path == '/api/v1/runtime/diffusers/ensure' && req.method == 'POST') {
+          final rawBody = await utf8.decoder.bind(req).join();
+          final body = rawBody.trim().isEmpty
+              ? const <String, dynamic>{}
+              : (jsonDecode(rawBody) as Map<String, dynamic>);
+          final wsId = body['workspaceId']?.toString().trim() ?? '';
+          if (wsId.isNotEmpty &&
+              !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(wsId)) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'ok': false,
+              'error': 'Invalid workspaceId.',
+            });
+            return;
+          }
+          if (onEnsureDiffusersRuntime != null) {
+            try {
+              final info = await onEnsureDiffusersRuntime!(wsId);
+              final ep = info['endpointUrl']?.toString().trim() ?? '';
+              if (ep.isNotEmpty) _dynamicDiffusersHost = ep;
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'ok': true,
+                ...info,
+              });
+            } catch (e) {
+              await _sendJson(res, HttpStatus.serviceUnavailable, {
+                'ok': false,
+                'error': e.toString().replaceFirst('Exception: ', ''),
+              });
+            }
+            return;
+          }
+          final fallbackMedia = Directory(
+            '${dataDir.path}${Platform.pathSeparator}workspaces${Platform.pathSeparator}${wsId.isEmpty ? 'default' : wsId}${Platform.pathSeparator}media',
+          );
+          if (!await fallbackMedia.exists()) {
+            await fallbackMedia.create(recursive: true);
+          }
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'ok': true,
+            'endpointUrl': _dynamicDiffusersHost.isNotEmpty
+                ? _dynamicDiffusersHost
+                : diffusersHost,
+            'mediaDir': fallbackMedia.path,
+          });
+          return;
+        }
+
         if (path.startsWith('/api/v1/proxy/diffusers')) {
+          final activeDiffusers = _dynamicDiffusersHost.isNotEmpty
+              ? _dynamicDiffusersHost
+              : diffusersHost;
           await _proxyRequest(
             req,
-            upstreamBase: diffusersHost,
+            upstreamBase: activeDiffusers,
             stripPrefix: '/api/v1/proxy/diffusers',
             serviceName: 'ANTIC Managed Diffusers Runtime',
+          );
+          return;
+        }
+
+        // Generic authenticated host-loopback proxy (`/api/v1/proxy/local/<port>/...`)
+        // so ANY local runtime on the connected Host (LM Studio, llama.cpp, vLLM,
+        // Piper/Whisper/Kokoro, local MCP, custom local APIs) runs on the Host
+        // instead of failing from a remote browser. Strictly loopback-only (no SSRF).
+        if (path.startsWith('/api/v1/proxy/local/')) {
+          final rest = path.substring('/api/v1/proxy/local/'.length);
+          final slashIdx = rest.indexOf('/');
+          final portStr = slashIdx < 0 ? rest : rest.substring(0, slashIdx);
+          final targetPort = int.tryParse(portStr);
+          if (targetPort == null ||
+              targetPort < 1024 ||
+              targetPort > 65535 ||
+              targetPort == boundPort) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Invalid local proxy port: $portStr',
+            });
+            return;
+          }
+          await _proxyRequest(
+            req,
+            upstreamBase: 'http://127.0.0.1:$targetPort',
+            stripPrefix: '/api/v1/proxy/local/$targetPort',
+            serviceName: 'Local Host Service (:$targetPort)',
           );
           return;
         }
@@ -1513,7 +1696,19 @@ class AnticServer {
             } catch (_) {}
             return;
           }
-          if (authed) return;
+          if (authed) {
+            if (decoded is Map && decoded['type'] == 'agent_stream_delta') {
+              final payload = Map<String, dynamic>.from(decoded);
+              payload['workspaceId'] = workspaceId;
+              onWorkspaceStreamDelta?.call(workspaceId, payload);
+              broadcastWorkspaceStreamDelta(
+                workspaceId,
+                payload,
+                exclude: socket,
+              );
+            }
+            return;
+          }
           if (decoded is Map && decoded['type'] == 'auth') {
             final tok = decoded['token']?.toString().trim() ?? '';
             if (tok.isNotEmpty) {
@@ -1566,12 +1761,22 @@ class AnticServer {
         Uri.parse('$cleanBase${suffix.isEmpty ? '/' : suffix}$query');
 
     final outReq = await _proxyClient.openUrl(req.method, targetUri);
+    final hasAnticTokenHeader =
+        (req.headers.value('x-antic-token') ?? '').trim().isNotEmpty;
+    final hasSessionCookie = req.cookies.any(
+      (c) => c.name == 'antic_session' && c.value.isNotEmpty,
+    );
+    final hasDedicatedAnticAuth = hasAnticTokenHeader || hasSessionCookie;
     req.headers.forEach((name, values) {
       final lower = name.toLowerCase();
       if (lower == 'host' ||
+          lower == 'connection' ||
+          lower == 'keep-alive' ||
+          lower == 'proxy-connection' ||
+          lower == 'upgrade' ||
           lower == 'origin' ||
           lower == 'referer' ||
-          lower == 'authorization' ||
+          (!hasDedicatedAnticAuth && lower == 'authorization') ||
           lower == 'cookie' ||
           lower == 'x-antic-token') {
         return;
@@ -1586,9 +1791,22 @@ class AnticServer {
     final res = req.response;
     res.bufferOutput = false;
     res.statusCode = upRes.statusCode;
+    final isBodyless =
+        req.method == 'HEAD' ||
+        upRes.statusCode == HttpStatus.noContent ||
+        upRes.statusCode == HttpStatus.notModified ||
+        (upRes.statusCode >= 100 && upRes.statusCode < 200);
+    final hasContentLength = upRes.contentLength >= 0;
     upRes.headers.forEach((name, values) {
       final lower = name.toLowerCase();
       if (lower == 'transfer-encoding' ||
+          lower == 'content-length' ||
+          lower == 'connection' ||
+          lower == 'keep-alive' ||
+          lower == 'proxy-connection' ||
+          lower == 'te' ||
+          lower == 'trailers' ||
+          lower == 'upgrade' ||
           lower == 'access-control-allow-origin' ||
           lower == 'access-control-allow-credentials' ||
           lower == 'access-control-allow-methods' ||
@@ -1600,8 +1818,37 @@ class AnticServer {
         res.headers.add(name, v);
       }
     });
+    if (isBodyless) {
+      // RFC 7230 §3.3.1: bodyless responses must not carry chunked framing.
+      res.headers.chunkedTransferEncoding = false;
+    } else if (hasContentLength) {
+      res.headers.contentLength = upRes.contentLength;
+    } else {
+      res.headers.chunkedTransferEncoding = true;
+      // Prevent Dart, nginx, and Cloudflare Tunnel from buffering NDJSON/SSE
+      // streaming responses (e.g. Ollama thinking/token streams).
+      res.headers.set(HttpHeaders.cacheControlHeader, 'no-cache, no-transform');
+      res.headers.set('X-Accel-Buffering', 'no');
+    }
     _applyCors(req, res);
-    await upRes.pipe(res);
+    try {
+      if (isBodyless) {
+        await upRes.drain<void>();
+      } else {
+        await for (final chunk in upRes) {
+          res.add(chunk);
+          if (!hasContentLength) {
+            await res.flush();
+          }
+        }
+      }
+    } catch (_) {
+      // Client disconnected (e.g. user clicked Stop).
+    } finally {
+      try {
+        await res.close();
+      } catch (_) {}
+    }
   }
 
   // ── OAuth 2.0 (Google & GitHub) ───────────────────────────────────────────
@@ -1701,6 +1948,9 @@ class AnticServer {
           Uri.parse('https://www.googleapis.com/oauth2/v3/userinfo'),
           headers: {'Authorization': 'Bearer $accessTok'},
         );
+        if (userInfo['email_verified'] != true) {
+          throw Exception('Google account email is not verified.');
+        }
         email = (userInfo['email']?.toString() ?? '').trim().toLowerCase();
         name = (userInfo['name']?.toString() ?? '').trim();
       } else {
@@ -2077,17 +2327,12 @@ class AnticServer {
       return;
     }
 
-    await _store!.touchPasskey(credId, signCount);
-    final admin = await _store!.getAdminUser();
-    final email =
-        stored['userEmail']?.toString() ?? admin?['email']?.toString() ?? '';
-    final name = admin?['name']?.toString() ?? 'Admin';
-    final rawToken = await _createSession(req: req, email: email, name: name);
-    _setSessionCookie(req, res, rawToken);
-    await _sendJson(res, HttpStatus.ok, {
-      'authenticated': true,
-      'token': rawToken,
-      'user': {'name': name, 'email': email},
+    // Fail closed until cryptographic COSE/ECDSA P-256 signature verification
+    // against stored['publicKey'] is implemented so forged assertions can never
+    // mint an admin session.
+    await _sendJson(res, HttpStatus.notImplemented, {
+      'error':
+          'Passkey cryptographic signature verification is not yet enabled on this server. Sign in with email and password.',
     });
   }
 

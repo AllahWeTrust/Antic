@@ -305,13 +305,53 @@ class PlaygroundToolExecutor {
     return tools;
   }
 
+  /// Resolves symlinks on [path] (including dangling symlinks or nearest
+  /// existing ancestors) so symlinked paths cannot escape [workspaceRootPath].
+  String _resolveRealPath(String path, {int depth = 0}) {
+    final canonical = p.canonicalize(path);
+    if (depth > 16) return canonical;
+    try {
+      final type = FileSystemEntity.typeSync(canonical, followLinks: false);
+      if (type == FileSystemEntityType.link) {
+        try {
+          return p.canonicalize(File(canonical).resolveSymbolicLinksSync());
+        } catch (_) {
+          // Dangling symlink: resolve its raw target so it cannot point outside.
+          final target = Link(canonical).targetSync();
+          final resolvedTarget = p.isAbsolute(target)
+              ? target
+              : p.join(p.dirname(canonical), target);
+          return _resolveRealPath(resolvedTarget, depth: depth + 1);
+        }
+      }
+      if (type != FileSystemEntityType.notFound) {
+        return p.canonicalize(File(canonical).resolveSymbolicLinksSync());
+      }
+      var current = p.dirname(canonical);
+      final trailing = <String>[p.basename(canonical)];
+      while (current.isNotEmpty && current != p.dirname(current)) {
+        final ancestorType = FileSystemEntity.typeSync(
+          current,
+          followLinks: false,
+        );
+        if (ancestorType != FileSystemEntityType.notFound) {
+          final realParent = _resolveRealPath(current, depth: depth + 1);
+          return p.canonicalize(p.joinAll([realParent, ...trailing.reversed]));
+        }
+        trailing.add(p.basename(current));
+        current = p.dirname(current);
+      }
+    } catch (_) {}
+    return canonical;
+  }
+
   /// Resolves [relativePath] strictly within [workspaceRootPath].
   bool _isOutsideWorkspace(String rawPath) {
-    final root = p.canonicalize(workspaceRootPath);
+    final root = _resolveRealPath(workspaceRootPath);
     final raw = rawPath.trim().isEmpty ? '.' : rawPath.trim();
-    final candidate = p.isAbsolute(raw)
-        ? p.canonicalize(raw)
-        : p.canonicalize(p.join(root, raw));
+    final candidate = _resolveRealPath(
+      p.isAbsolute(raw) ? raw : p.join(root, raw),
+    );
     return candidate != root && !p.isWithin(root, candidate);
   }
 
@@ -321,11 +361,11 @@ class PlaygroundToolExecutor {
     String relativePath, {
     bool allowOutsideWorkspace = false,
   }) {
-    final root = p.canonicalize(workspaceRootPath);
+    final root = _resolveRealPath(workspaceRootPath);
     final raw = relativePath.trim().isEmpty ? '.' : relativePath.trim();
-    final candidate = p.isAbsolute(raw)
-        ? p.canonicalize(raw)
-        : p.canonicalize(p.join(root, raw));
+    final candidate = _resolveRealPath(
+      p.isAbsolute(raw) ? raw : p.join(root, raw),
+    );
     if (candidate != root && !p.isWithin(root, candidate)) {
       if (!allowOutsideWorkspace) {
         throw Exception(
@@ -334,6 +374,39 @@ class PlaygroundToolExecutor {
       }
     }
     return candidate;
+  }
+
+  /// Rewrites bash-style `&&` outside single/double quotes into PowerShell
+  /// `; if ($?) { ... }` (or `; `) without mutating quoted string literals.
+  String _normalizeWindowsChaining(String command) {
+    final out = StringBuffer();
+    var inSingle = false;
+    var inDouble = false;
+    for (var i = 0; i < command.length; i++) {
+      final ch = command[i];
+      if (inDouble && (ch == '`' || ch == r'\') && i + 1 < command.length) {
+        out.write(ch);
+        out.write(command[++i]);
+        continue;
+      }
+      if (ch == "'" && !inDouble) {
+        inSingle = !inSingle;
+        out.write(ch);
+      } else if (ch == '"' && !inSingle) {
+        inDouble = !inDouble;
+        out.write(ch);
+      } else if (!inSingle &&
+          !inDouble &&
+          ch == '&' &&
+          i + 1 < command.length &&
+          command[i + 1] == '&') {
+        out.write('; ');
+        i++;
+      } else {
+        out.write(ch);
+      }
+    }
+    return out.toString();
   }
 
   static final _destructiveCmdPattern = RegExp(
@@ -828,9 +901,9 @@ class PlaygroundToolExecutor {
     final exe = Platform.isWindows ? 'powershell.exe' : '/bin/sh';
     final List<String> args;
     if (Platform.isWindows) {
-      // Normalize bash-style `&&` chaining to `;` for Windows PowerShell 5.1
+      // Normalize bash-style `&&` chaining outside quotes for Windows PowerShell 5.1
       // so smaller local models don't hit ParserError on `cd X && dir`.
-      final normalizedCmd = command.replaceAll(RegExp(r'\s+&&\s+'), '; ');
+      final normalizedCmd = _normalizeWindowsChaining(command);
       final fullScript =
           "\$ProgressPreference = 'SilentlyContinue'\n"
           '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n'

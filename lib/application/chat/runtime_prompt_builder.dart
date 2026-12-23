@@ -21,10 +21,12 @@ class AnticRuntimePromptBuilder {
     final cleanWs = (workspaceName ?? '').trim();
     if (cleanUser.isEmpty && cleanWs.isEmpty) return '';
     if (cleanUser.isNotEmpty && cleanWs.isNotEmpty) {
-      return 'You are speaking with $cleanUser (the active user) in workspace "$cleanWs".';
+      return 'You are speaking with $cleanUser (the active user) in workspace "$cleanWs". '
+          'Address $cleanUser naturally by name occasionally (such as in greetings or helpful replies), without overusing it.';
     }
     if (cleanUser.isNotEmpty) {
-      return 'You are speaking with $cleanUser (the active user).';
+      return 'You are speaking with $cleanUser (the active user). '
+          'Address $cleanUser naturally by name occasionally (such as in greetings or helpful replies), without overusing it.';
     }
     return 'Active workspace: "$cleanWs".';
   }

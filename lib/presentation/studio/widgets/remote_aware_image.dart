@@ -38,8 +38,18 @@ class RemoteAwareImage extends ConsumerStatefulWidget {
 
   static final Map<String, Uint8List> _cache = <String, Uint8List>{};
 
+  static Uint8List? _decodeDataUri(String path) {
+    if (!path.startsWith('data:')) return null;
+    try {
+      return UriData.parse(path).contentAsBytes();
+    } catch (_) {
+      return null;
+    }
+  }
+
   static bool canDisplay(String path, Workspace workspace) {
     if (path.trim().isEmpty) return false;
+    if (path.startsWith('data:')) return true;
     if (!kIsWeb && File(path).existsSync()) return true;
     if (path.startsWith('http://') || path.startsWith('https://')) return true;
     if (kIsWeb) return true;
@@ -48,19 +58,63 @@ class RemoteAwareImage extends ConsumerStatefulWidget {
   }
 
   /// Fetches any allowed media/attachment file (image, video, audio, document)
-  /// from local disk or from the connected ANTIC server via `/api/v1/fs/file`.
+  /// from local disk, inline `data:` URI, direct `http(s)` URL (attaching
+  /// Host auth token when hitting the workspace proxy), or `/api/v1/fs/file`.
   static Future<Uint8List?> fetchBytes({
     required WidgetRef ref,
     required Workspace workspace,
     required String path,
   }) async {
     if (path.trim().isEmpty) return null;
+    final dataBytes = _decodeDataUri(path);
+    if (dataBytes != null) return dataBytes;
     if (!kIsWeb && File(path).existsSync()) {
       return File(path).readAsBytes();
     }
     final key = '${workspace.id}::$path';
     final cached = _cache[key];
     if (cached != null) return cached;
+
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      try {
+        final uri = Uri.tryParse(path);
+        final headers = <String, String>{};
+        if (uri != null &&
+            (uri.path.contains('/api/v1/proxy/') ||
+                uri.path.contains('/api/v1/fs/'))) {
+          final prefs = ref.read(appPrefsStoreProvider);
+          final tok = (await prefs.read('remote_token_ws_${workspace.id}') ??
+                  await prefs.read('remote_token_${uri.origin}') ??
+                  '')
+              .trim();
+          if (tok.isNotEmpty) {
+            headers['Authorization'] = 'Bearer $tok';
+            headers['X-Antic-Token'] = tok;
+          }
+        }
+        final directDio = Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 12),
+            receiveTimeout: const Duration(seconds: 60),
+            responseType: ResponseType.bytes,
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        final res = await directDio.get<List<int>>(
+          path,
+          options: Options(headers: headers.isEmpty ? null : headers),
+        );
+        if (res.statusCode == 200 && res.data != null && res.data!.isNotEmpty) {
+          final data = Uint8List.fromList(res.data!);
+          if (data.length <= 25 * 1024 * 1024) {
+            if (_cache.length > 80) _cache.remove(_cache.keys.first);
+            _cache[key] = data;
+          }
+          return data;
+        }
+      } catch (_) {}
+      return null;
+    }
 
     final candidates = <String>[];
     final loc = workspace.location.trim();
@@ -139,7 +193,10 @@ class RemoteAwareImage extends ConsumerStatefulWidget {
     }
     final loc = await getSaveLocation(suggestedName: suggestedName);
     if (loc == null || loc.path.isEmpty) return false;
-    if (File(path).existsSync()) {
+    if (!path.startsWith('data:') &&
+        !path.startsWith('http://') &&
+        !path.startsWith('https://') &&
+        File(path).existsSync()) {
       await File(path).copy(loc.path);
       return true;
     }
@@ -164,10 +221,18 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
   String? _errorDetail;
 
   bool get _hasLocalFile =>
-      !kIsWeb && widget.path.isNotEmpty && File(widget.path).existsSync();
+      !kIsWeb &&
+      widget.path.isNotEmpty &&
+      !widget.path.startsWith('data:') &&
+      !widget.path.startsWith('http://') &&
+      !widget.path.startsWith('https://') &&
+      File(widget.path).existsSync();
 
   bool get _isDirectUrl =>
-      widget.path.startsWith('http://') || widget.path.startsWith('https://');
+      (widget.path.startsWith('http://') ||
+          widget.path.startsWith('https://')) &&
+      !widget.path.contains('/api/v1/proxy/') &&
+      !widget.path.contains('/api/v1/fs/');
 
   String get _cacheKey => '${widget.workspace.id}::${widget.path}';
 
@@ -192,6 +257,16 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
   Future<void> _loadIfNeeded() async {
     if (_hasLocalFile || _isDirectUrl || widget.path.trim().isEmpty) return;
 
+    final inlineBytes = RemoteAwareImage._decodeDataUri(widget.path);
+    if (inlineBytes != null) {
+      setState(() {
+        _bytes = inlineBytes;
+        _loading = false;
+        _failed = false;
+      });
+      return;
+    }
+
     final cached = RemoteAwareImage._cache[_cacheKey];
     if (cached != null) {
       setState(() {
@@ -207,98 +282,37 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
       _errorDetail = null;
     });
 
+    final requestedKey = _cacheKey;
+    final requestedPath = widget.path;
     try {
-      final candidates = <String>[];
-      final loc = widget.workspace.location.trim();
-      if (widget.workspace.deployment == DeploymentType.custom ||
-          widget.workspace.deployment == DeploymentType.cloud) {
-        try {
-          final parsed = parseServerAddress(loc).origin;
-          if (parsed.isNotEmpty) candidates.add(parsed);
-        } catch (_) {}
-      }
-      if (kIsWeb) {
-        final base = Uri.base.origin;
-        if (base.isNotEmpty && !candidates.contains(base)) {
-          candidates.add(base);
-        }
-      }
-      if (candidates.isEmpty) {
-        if (mounted) {
-          setState(() {
-            _loading = false;
-            _failed = true;
-            _errorDetail = 'No server URL available';
-          });
-        }
+      final data = await RemoteAwareImage.fetchBytes(
+        ref: ref,
+        workspace: widget.workspace,
+        path: requestedPath,
+      );
+      if (!mounted || _cacheKey != requestedKey) return;
+      if (data != null && data.isNotEmpty) {
+        setState(() {
+          _bytes = data;
+          _loading = false;
+          _failed = false;
+          _errorDetail = null;
+        });
         return;
       }
-
-      final prefs = ref.read(appPrefsStoreProvider);
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 10),
-          receiveTimeout: const Duration(seconds: 20),
-          responseType: ResponseType.bytes,
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-
-      String? lastErr;
-      for (final origin in candidates) {
-        final token = (await prefs.read('remote_token_ws_${widget.workspace.id}') ??
-                await prefs.read('remote_token_$origin') ??
-                '')
-            .trim();
-        final uri = Uri.parse('$origin/api/v1/fs/file').replace(
-          queryParameters: {'path': widget.path},
-        );
-        try {
-          final res = await dio.getUri<List<int>>(
-            uri,
-            options: Options(
-              headers: {
-                if (token.isNotEmpty) 'Authorization': 'Bearer $token',
-              },
-            ),
-          );
-          if (!mounted) return;
-          if (res.statusCode == 200 && res.data != null && res.data!.isNotEmpty) {
-            final data = Uint8List.fromList(res.data!);
-            if (RemoteAwareImage._cache.length > 80) {
-              RemoteAwareImage._cache.remove(RemoteAwareImage._cache.keys.first);
-            }
-            RemoteAwareImage._cache[_cacheKey] = data;
-            setState(() {
-              _bytes = data;
-              _loading = false;
-              _failed = false;
-              _errorDetail = null;
-            });
-            return;
-          }
-          lastErr = 'HTTP ${res.statusCode} from $origin';
-        } catch (e) {
-          lastErr = '$e';
-        }
-      }
-      if (mounted) {
-        debugPrint('[RemoteAwareImage] Failed to load ${widget.path}: $lastErr');
-        setState(() {
-          _loading = false;
-          _failed = true;
-          _errorDetail = lastErr;
-        });
-      }
+      setState(() {
+        _loading = false;
+        _failed = true;
+        _errorDetail = 'Could not load image from server';
+      });
     } catch (e) {
-      if (mounted) {
-        debugPrint('[RemoteAwareImage] Error loading ${widget.path}: $e');
-        setState(() {
-          _loading = false;
-          _failed = true;
-          _errorDetail = '$e';
-        });
-      }
+      if (!mounted || _cacheKey != requestedKey) return;
+      debugPrint('[RemoteAwareImage] Error loading ${widget.path}: $e');
+      setState(() {
+        _loading = false;
+        _failed = true;
+        _errorDetail = '$e';
+      });
     }
   }
 

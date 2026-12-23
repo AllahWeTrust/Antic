@@ -838,11 +838,13 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                         ),
                         Expanded(
                           child: Slider(
-                            value: scale.ramBudgetPercent.toDouble(),
+                            value: scale.ramBudgetPercent
+                                .clamp(50, 100)
+                                .toDouble(),
                             min: 50,
                             max: 100,
                             divisions: 10,
-                            label: '${scale.ramBudgetPercent}%',
+                            label: '${scale.ramBudgetPercent.clamp(50, 100)}%',
                             onChanged: (v) => mgr.setHardwareScale(
                               scale.copyWith(ramBudgetPercent: v.round()),
                             ),

@@ -61,19 +61,6 @@ class WorkspaceSyncService {
   final AppPrefsStore prefsStore;
   final SpeechRepository? speechRepo;
 
-  static const _studioPrefKeys = [
-    'sidebar_dock',
-    'sidebar_edge_offset',
-    'sidebar_expanded',
-    'view_mode',
-    'tree_orientation',
-    'agent_panel_prefs',
-    'node_positions_radial',
-    'node_positions_tree',
-    'node_positions_graph',
-    'workspace_models',
-  ];
-
   /// Exports the complete workspace state as a JSON-serializable map.
   Future<Map<String, dynamic>> exportSnapshot(String workspaceId) async {
     final agents = await agentRepo.listByWorkspace(workspaceId);
@@ -301,14 +288,10 @@ class WorkspaceSyncService {
 
     // Export EVERY studio_pref row for this workspace (captures agent_triggers_*,
     // agent_trigger_history_*, playground_tool_policy, sidebar_*, positions_*,
-    // panel_prefs, view_mode, tree_orientation, workspace_models, etc.).
+    // panel_prefs, view_mode, tree_orientation, workspace_models, etc.),
+    // excluding desktop-local download queues.
     final studioPrefs = await agentRepo.listAllStudioPrefs(workspaceId);
-    for (final key in _studioPrefKeys) {
-      if (!studioPrefs.containsKey(key)) {
-        final v = await agentRepo.readStudioPref(workspaceId, key);
-        if (v != null) studioPrefs[key] = v;
-      }
-    }
+    studioPrefs.remove('model_downloads_v1');
 
     final generatedMedia = await modelRepo.listGeneratedMedia(workspaceId);
 
@@ -1148,7 +1131,13 @@ class WorkspaceSyncService {
   Future<String> resolveToken(Workspace ws, String origin) async {
     final byWs = (await prefsStore.read('remote_token_ws_${ws.id}'))?.trim() ?? '';
     if (byWs.isNotEmpty) return byWs;
-    return (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
+    final byOrigin = (await prefsStore.read('remote_token_$origin'))?.trim() ?? '';
+    if (byOrigin.isNotEmpty) return byOrigin;
+    final host = Uri.tryParse(origin)?.host.toLowerCase() ?? '';
+    if (host == 'localhost' || host == '127.0.0.1' || host == '::1') {
+      return (await prefsStore.read('local_host_access_token_v1'))?.trim() ?? '';
+    }
+    return '';
   }
 
   /// Pulls the full workspace snapshot from a connected remote `antic-server`
@@ -1171,10 +1160,11 @@ class WorkspaceSyncService {
         ),
       );
       final res = await dio.get<dynamic>(
-        '$origin/api/v1/workspaces/${Uri.encodeComponent(ws.id)}/sync',
+        '$origin/api/v1/workspaces/${Uri.encodeComponent(ws.id)}/sync?_ts=${DateTime.now().millisecondsSinceEpoch}',
         options: Options(
           headers: {
             'Accept': 'application/json',
+            'Cache-Control': 'no-cache',
             if (token.isNotEmpty) 'Authorization': 'Bearer $token',
           },
         ),
@@ -1234,10 +1224,12 @@ class WorkspaceSyncService {
   Future<bool> pullFromRemote(Workspace ws) async =>
       (await pullFromRemoteDetailed(ws)).isOk;
 
-  /// Pushes the full workspace snapshot to a connected remote `antic-server`.
-  Future<bool> pushToRemote(Workspace ws) async {
+  /// Pushes the full workspace snapshot to a connected remote `antic-server`
+  /// and returns its stable content signature (excluding `exportedAt`) on
+  /// success, or `null` if not remote or failed.
+  Future<String?> pushToRemoteWithSignature(Workspace ws) async {
     final origin = _remoteOriginOf(ws);
-    if (origin == null) return false;
+    if (origin == null) return null;
     try {
       final token = await resolveToken(ws, origin);
       final snapshot = await exportSnapshot(ws.id);
@@ -1258,14 +1250,23 @@ class WorkspaceSyncService {
           },
         ),
       );
-      return res.statusCode == 200;
+      if (res.statusCode != 200) return null;
+      final sigMap = Map<String, dynamic>.from(snapshot)..remove('exportedAt');
+      return jsonEncode(sigMap);
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
+  /// Pushes the full workspace snapshot to a connected remote `antic-server`.
+  Future<bool> pushToRemote(Workspace ws) async =>
+      (await pushToRemoteWithSignature(ws)) != null;
+
   String? _remoteOriginOf(Workspace ws) {
-    if (ws.deployment != DeploymentType.custom) return null;
+    if (ws.deployment != DeploymentType.custom &&
+        ws.deployment != DeploymentType.cloud) {
+      return null;
+    }
     final loc = ws.location.trim();
     if (loc.isEmpty) return null;
     try {

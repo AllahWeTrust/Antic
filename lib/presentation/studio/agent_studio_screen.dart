@@ -53,25 +53,46 @@ class AgentStudioScreen extends ConsumerWidget {
     final appPrefs = ref.watch(appPrefsProvider);
     final rs = ResponsiveScale.of(context);
 
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): () {
+    bool isEditingText() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      return ctx != null &&
+          ctx.findAncestorStateOfType<EditableTextState>() != null;
+    }
+
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.escape) {
           if (studio.connectingFromId != null) {
             controller.cancelConnecting();
           } else {
             controller.selectAgent(null);
           }
-        },
-        const SingleActivator(LogicalKeyboardKey.digit1): () =>
-            controller.setViewMode(HierarchyViewMode.radial),
-        const SingleActivator(LogicalKeyboardKey.digit2): () =>
-            controller.setViewMode(HierarchyViewMode.tree),
-        const SingleActivator(LogicalKeyboardKey.digit3): () =>
-            controller.setViewMode(HierarchyViewMode.graph),
+          return KeyEventResult.handled;
+        }
+        if (isEditingText() ||
+            HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed ||
+            HardwareKeyboard.instance.isAltPressed) {
+          return KeyEventResult.ignored;
+        }
+        if (key == LogicalKeyboardKey.digit1) {
+          controller.setViewMode(HierarchyViewMode.radial);
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.digit2) {
+          controller.setViewMode(HierarchyViewMode.tree);
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.digit3) {
+          controller.setViewMode(HierarchyViewMode.graph);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
       },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
+      child: Scaffold(
           body: AnticBackdrop(
             child: SafeArea(
               child: workspaceAsync.when(
@@ -196,8 +217,7 @@ class AgentStudioScreen extends ConsumerWidget {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 
   List<WorkspaceModelEntry> _registeredModelEntries(
@@ -406,12 +426,12 @@ class _StudioTopBar extends StatelessWidget {
             const SizedBox(width: 4),
             IconButton(
               key: const ValueKey('studio-toggle-theme'),
-              tooltip: themeMode == ThemeMode.dark
+              tooltip: Theme.of(context).brightness == Brightness.dark
                   ? 'Switch to Light theme'
                   : 'Switch to Dark theme',
               onPressed: onToggleTheme,
               icon: Icon(
-                themeMode == ThemeMode.dark
+                Theme.of(context).brightness == Brightness.dark
                     ? Icons.light_mode_outlined
                     : Icons.dark_mode_outlined,
                 size: 19,
@@ -506,8 +526,13 @@ class _StudioBodyState extends State<_StudioBody> {
         final isHorizSidebar = studio.sidebarDock.isHorizontal;
         final sidebarMargin = rs.gap(12);
         final sidebarW = isHorizSidebar
-            ? (box.maxWidth - sidebarMargin * 2).clamp(44.0, 142.0)
-            : rs.sp(52).clamp(44.0, 56.0);
+            ? (box.maxWidth - sidebarMargin * 2).clamp(
+                44.0,
+                studio.sidebarExpanded ? 320.0 : 142.0,
+              )
+            : (studio.sidebarExpanded
+                ? rs.sp(210).clamp(180.0, 240.0)
+                : rs.sp(52).clamp(44.0, 56.0));
         final sidebarH = isHorizSidebar
             ? rs.sp(48).clamp(42.0, 52.0)
             : 140.0;
@@ -545,17 +570,19 @@ class _StudioBodyState extends State<_StudioBody> {
           },
           onSaveAgent: controller.updateAgent,
           onDelegateToChild: ({
+            required fromAgentId,
             required toAgentId,
             required prompt,
             resumeConversationId,
           }) => controller.delegatePrompt(
-            fromAgentId: panelAgent.id,
+            fromAgentId: fromAgentId,
             toAgentId: toAgentId,
             prompt: prompt,
             resumeConversationId: resumeConversationId,
           ),
-          onExecutionStatusChanged: (status) =>
-              controller.setAgentExecutionStatus(panelAgent.id, status),
+          onExecutionStatusChanged: (agentId, status) =>
+              controller.setAgentExecutionStatus(agentId, status),
+          thinkingAgentIds: studio.thinkingAgentIds,
         );
 
         // Maximized, Minimized (edge squircle), or Floating mode overlays the canvas cleanly.

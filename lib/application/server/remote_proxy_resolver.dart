@@ -100,6 +100,11 @@ abstract final class RemoteProxyResolver {
       proxySegment = '/api/v1/proxy/diffusers';
     } else if (kind == ProviderKind.ollama || uri.port == 11434) {
       proxySegment = '/api/v1/proxy/ollama';
+    } else if (uri.hasPort && uri.port >= 1024 && uri.port <= 65535) {
+      // Any other host-local service (LM Studio :1234, llama.cpp :8080,
+      // vLLM :8000, Piper/Whisper/Kokoro, local MCP, custom local endpoints)
+      // routes through the connected Host server's authenticated loopback proxy.
+      proxySegment = '/api/v1/proxy/local/${uri.port}';
     } else {
       proxySegment = null;
     }
@@ -112,9 +117,15 @@ abstract final class RemoteProxyResolver {
     }
 
     String serverOrigin = '';
-    final webOrigin = isWeb
-        ? (webBaseOrigin ?? Uri.base.origin).trim().replaceAll(RegExp(r'/+$'), '')
-        : '';
+    String rawWebOrigin = '';
+    if (isWeb) {
+      if (webBaseOrigin != null && webBaseOrigin.trim().isNotEmpty) {
+        rawWebOrigin = webBaseOrigin.trim();
+      } else if (Uri.base.scheme == 'http' || Uri.base.scheme == 'https') {
+        rawWebOrigin = Uri.base.origin;
+      }
+    }
+    final webOrigin = rawWebOrigin.replaceAll(RegExp(r'/+$'), '');
     if (isRemoteWorkspace && workspace.location.trim().isNotEmpty) {
       try {
         final parsed = parseServerAddress(workspace.location);

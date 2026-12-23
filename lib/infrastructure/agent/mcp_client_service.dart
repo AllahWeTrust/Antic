@@ -32,10 +32,180 @@ class McpDiscoveryResult {
 ///   reads JSON-RPC responses from stdout with strict timeout)
 ///
 /// Never marks a server as connected unless `initialize` succeeds.
+typedef McpHttpTargetResolver = Future<({String url, Map<String, String> headers})> Function(
+  String rawUrl,
+);
+
 class McpClientService {
-  McpClientService(this._dio);
+  McpClientService(this._dio, {this.targetResolver});
 
   final Dio _dio;
+  final McpHttpTargetResolver? targetResolver;
+
+  Future<(String url, Map<String, String> headers)> _prepareHttpTarget(
+    AgentMcpServer server,
+  ) async {
+    var url = server.endpoint.trim();
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/event-stream',
+      if (server.authHeader.trim().isNotEmpty)
+        'Authorization': server.authHeader.trim().startsWith('Bearer ')
+            ? server.authHeader.trim()
+            : 'Bearer ${server.authHeader.trim()}',
+    };
+    if (targetResolver != null && url.isNotEmpty) {
+      final resolved = await targetResolver!(url);
+      url = resolved.url;
+      headers.addAll(resolved.headers);
+    }
+    return (url, headers);
+  }
+
+  Future<String> callTool({
+    required AgentMcpServer server,
+    required String toolName,
+    required Map<String, dynamic> arguments,
+  }) async {
+    if (server.transport == 'stdio') {
+      if (kIsWeb) {
+        throw Exception('stdio MCP transport is only available on desktop.');
+      }
+      final cmd = server.endpoint.trim();
+      List<String> args = const [];
+      Map<String, String> env = const {};
+      try {
+        final decodedArgs = jsonDecode(server.argsJson);
+        if (decodedArgs is List) {
+          args = decodedArgs.map((e) => e.toString()).toList(growable: false);
+        }
+        final decodedEnv = jsonDecode(server.envJson);
+        if (decodedEnv is Map) {
+          env = decodedEnv.map((k, v) => MapEntry(k.toString(), v.toString()));
+        }
+      } catch (_) {}
+      Process? proc;
+      StreamSubscription<String>? sub;
+      try {
+        proc = await Process.start(cmd, args, environment: env);
+        unawaited(proc.stderr.drain<void>());
+        final pending = <int, Completer<Map<String, dynamic>>>{};
+        sub = proc.stdout
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .listen((line) {
+              try {
+                final map = jsonDecode(line) as Map<String, dynamic>;
+                final id = (map['id'] as num?)?.toInt();
+                if (id != null && pending.containsKey(id)) {
+                  pending.remove(id)!.complete(map);
+                }
+              } catch (_) {}
+            });
+        Future<Map<String, dynamic>> rpc(
+          int id,
+          String method,
+          Map<String, dynamic> params,
+        ) async {
+          final c = Completer<Map<String, dynamic>>();
+          pending[id] = c;
+          proc!.stdin.writeln(
+            jsonEncode({
+              'jsonrpc': '2.0',
+              'id': id,
+              'method': method,
+              'params': params,
+            }),
+          );
+          await proc.stdin.flush();
+          final res = await c.future.timeout(const Duration(seconds: 20));
+          if (res['error'] != null) {
+            throw Exception('MCP $method error: ${res['error']}');
+          }
+          return (res['result'] as Map<String, dynamic>?) ?? const {};
+        }
+
+        await rpc(1, 'initialize', {
+          'protocolVersion': '2024-11-05',
+          'capabilities': {},
+          'clientInfo': {'name': 'ANTIC', 'version': '1.0.0'},
+        });
+        final result = await rpc(2, 'tools/call', {
+          'name': toolName,
+          'arguments': arguments,
+        });
+        return jsonEncode(result);
+      } finally {
+        await sub?.cancel();
+        proc?.kill();
+      }
+    }
+
+    final (url, headers) = await _prepareHttpTarget(server);
+    if (url.isEmpty) {
+      throw Exception('MCP HTTP endpoint URL is empty.');
+    }
+    Future<Map<String, dynamic>> rpc(
+      int id,
+      String method,
+      Map<String, dynamic> params,
+    ) async {
+      final res = await _dio.post<dynamic>(
+        url,
+        data: {'jsonrpc': '2.0', 'id': id, 'method': method, 'params': params},
+        options: Options(
+          headers: headers,
+          receiveTimeout: const Duration(seconds: 20),
+        ),
+      );
+      final sid = res.headers.value('mcp-session-id');
+      if (sid != null && sid.isNotEmpty) {
+        headers['Mcp-Session-Id'] = sid;
+      }
+      final data = res.data;
+      if (data is Map<String, dynamic>) {
+        if (data['error'] != null) {
+          throw Exception('MCP $method error: ${data['error']}');
+        }
+        return (data['result'] as Map<String, dynamic>?) ?? const {};
+      }
+      if (data is String) {
+        for (final line in data.split('\n')) {
+          final t = line.trim();
+          if (t.startsWith('data:')) {
+            final payload = t.substring(5).trim();
+            if (payload.isEmpty) continue;
+            dynamic decoded;
+            try {
+              decoded = jsonDecode(payload);
+            } catch (_) {
+              continue;
+            }
+            if (decoded is Map<String, dynamic>) {
+              if (decoded['error'] != null) {
+                throw Exception('MCP $method error: ${decoded['error']}');
+              }
+              if (decoded['result'] is Map) {
+                return Map<String, dynamic>.from(decoded['result'] as Map);
+              }
+            }
+          }
+        }
+      }
+      throw Exception('Unexpected MCP response for $method.');
+    }
+
+    await rpc(1, 'initialize', {
+      'protocolVersion': '2024-11-05',
+      'capabilities': {},
+      'clientInfo': {'name': 'ANTIC', 'version': '1.0.0'},
+    });
+    final result = await rpc(2, 'tools/call', {
+      'name': toolName,
+      'arguments': arguments,
+    });
+    return jsonEncode(result);
+  }
 
   Future<McpDiscoveryResult> connectAndDiscover(AgentMcpServer server) async {
     if (server.transport == 'stdio') {
@@ -47,7 +217,7 @@ class McpClientService {
   Future<McpDiscoveryResult> _discoverStreamableHttp(
     AgentMcpServer server,
   ) async {
-    final url = server.endpoint.trim();
+    final (url, headers) = await _prepareHttpTarget(server);
     if (url.isEmpty) {
       return const McpDiscoveryResult(
         connected: false,
@@ -55,14 +225,6 @@ class McpClientService {
       );
     }
     final logs = <String>[];
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'Accept': 'application/json, text/event-stream',
-      if (server.authHeader.trim().isNotEmpty)
-        'Authorization': server.authHeader.trim().startsWith('Bearer ')
-            ? server.authHeader.trim()
-            : 'Bearer ${server.authHeader.trim()}',
-    };
 
     Future<Map<String, dynamic>> rpc(
       int id,
@@ -77,6 +239,10 @@ class McpClientService {
           receiveTimeout: const Duration(seconds: 8),
         ),
       );
+      final sid = res.headers.value('mcp-session-id');
+      if (sid != null && sid.isNotEmpty) {
+        headers['Mcp-Session-Id'] = sid;
+      }
       final data = res.data;
       if (data is Map<String, dynamic>) {
         if (data['error'] != null) {
@@ -89,9 +255,21 @@ class McpClientService {
         for (final line in data.split('\n')) {
           final t = line.trim();
           if (t.startsWith('data:')) {
-            final decoded = jsonDecode(t.substring(5).trim());
-            if (decoded is Map<String, dynamic> && decoded['result'] is Map) {
-              return Map<String, dynamic>.from(decoded['result'] as Map);
+            final payload = t.substring(5).trim();
+            if (payload.isEmpty) continue;
+            dynamic decoded;
+            try {
+              decoded = jsonDecode(payload);
+            } catch (_) {
+              continue;
+            }
+            if (decoded is Map<String, dynamic>) {
+              if (decoded['error'] != null) {
+                throw Exception('MCP $method error: ${decoded['error']}');
+              }
+              if (decoded['result'] is Map) {
+                return Map<String, dynamic>.from(decoded['result'] as Map);
+              }
             }
           }
         }
@@ -190,11 +368,13 @@ class McpClientService {
     } catch (_) {}
 
     Process? proc;
+    StreamSubscription<String>? sub;
     try {
       logs.add('Spawning stdio MCP process: $cmd ${args.join(' ')}');
       proc = await Process.start(cmd, args, environment: env);
+      unawaited(proc.stderr.drain<void>());
       final pending = <int, Completer<Map<String, dynamic>>>{};
-      final sub = proc.stdout
+      sub = proc.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .listen((line) {
@@ -261,8 +441,6 @@ class McpClientService {
         }
       } catch (_) {}
 
-      await sub.cancel();
-      proc.kill();
       return McpDiscoveryResult(
         connected: true,
         tools: tools,
@@ -271,10 +449,12 @@ class McpClientService {
         logs: logs,
       );
     } catch (e) {
-      proc?.kill();
       final msg = e.toString().replaceFirst('Exception: ', '');
       logs.add('ERROR: $msg');
       return McpDiscoveryResult(connected: false, error: msg, logs: logs);
+    } finally {
+      await sub?.cancel();
+      proc?.kill();
     }
   }
 }

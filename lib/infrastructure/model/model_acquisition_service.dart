@@ -1170,41 +1170,48 @@ class ModelAcquisitionService {
         throw Exception('Ollama returned an empty response stream.');
       }
 
+      void handleOllamaLine(String line) {
+        final trimmed = line.trim();
+        if (trimmed.isEmpty) return;
+        final map = jsonDecode(trimmed) as Map<String, dynamic>;
+        if (map['error'] != null) {
+          throw Exception(map['error'].toString());
+        }
+        final status = map['status'] as String? ?? 'Pulling…';
+        final total = (map['total'] as num?)?.toInt() ?? 0;
+        final completed = (map['completed'] as num?)?.toInt() ?? 0;
+        final elapsedSec =
+            DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
+        final speed = elapsedSec > 0.2 ? completed / elapsedSec : 0.0;
+        final eta = speed > 10 && total > completed
+            ? ((total - completed) / speed).round()
+            : null;
+
+        onUpdate(
+          (t) => t.copyWith(
+            totalBytes: total > 0 ? total : t.totalBytes,
+            downloadedBytes: completed > 0 ? completed : t.downloadedBytes,
+            speedBytesPerSec: speed,
+            etaSeconds: () => eta,
+            status: status == 'success'
+                ? DownloadStatus.completed
+                : DownloadStatus.downloading,
+            statusDetail: status,
+          ),
+        );
+      }
+
       var buffer = '';
       await for (final chunk in stream) {
         buffer += utf8.decode(chunk, allowMalformed: true);
         final lines = buffer.split('\n');
         buffer = lines.removeLast();
         for (final line in lines) {
-          final trimmed = line.trim();
-          if (trimmed.isEmpty) continue;
-          final map = jsonDecode(trimmed) as Map<String, dynamic>;
-          if (map['error'] != null) {
-            throw Exception(map['error'].toString());
-          }
-          final status = map['status'] as String? ?? 'Pulling…';
-          final total = (map['total'] as num?)?.toInt() ?? 0;
-          final completed = (map['completed'] as num?)?.toInt() ?? 0;
-          final elapsedSec =
-              DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
-          final speed = elapsedSec > 0.2 ? completed / elapsedSec : 0.0;
-          final eta = speed > 10 && total > completed
-              ? ((total - completed) / speed).round()
-              : null;
-
-          onUpdate(
-            (t) => t.copyWith(
-              totalBytes: total > 0 ? total : t.totalBytes,
-              downloadedBytes: completed > 0 ? completed : t.downloadedBytes,
-              speedBytesPerSec: speed,
-              etaSeconds: () => eta,
-              status: status == 'success'
-                  ? DownloadStatus.completed
-                  : DownloadStatus.downloading,
-              statusDetail: status,
-            ),
-          );
+          handleOllamaLine(line);
         }
+      }
+      if (buffer.trim().isNotEmpty) {
+        handleOllamaLine(buffer);
       }
       onUpdate(
         (t) => t.copyWith(
@@ -2427,22 +2434,32 @@ class ModelAcquisitionService {
     for (final rawLine in tarVerboseOutput.split(RegExp(r'\r?\n'))) {
       final line = rawLine.trim();
       if (line.isEmpty) continue;
-      // Reject symlinks / hardlinks (`l` mode prefix or ` -> ` target).
-      if (line.startsWith('l') || line.contains(' -> ')) {
+      // Reject symlinks and hardlinks (`l` / `h` mode prefix, ` -> `, or ` link to `).
+      if (line.startsWith('l') ||
+          line.startsWith('h') ||
+          line.contains(' -> ') ||
+          line.contains(' link to ')) {
         return (
           safe: false,
           estimatedBytes: 0,
           rejectionReason:
-              'Archive rejected for security: symbolic links are not allowed ($line).',
+              'Archive rejected for security: symbolic/hard links are not allowed ($line).',
         );
       }
-      // bsdtar -tvf format: `-rw-r--r--  0 user group  12345 Dec 16 2026 path/to/file`
+      // Support both:
+      // - GNU tar -tvf (6 cols): `-rw-r--r-- user/group 12345 2026-12-16 12:00 path/to/file`
+      // - BSD tar -tvf (9 cols): `-rw-r--r--  0 user group  12345 Dec 16 2026 path/to/file`
       final parts = line.split(RegExp(r'\s+'));
-      if (parts.length < 8) continue;
-      final size = int.tryParse(parts[4]) ?? 0;
+      if (parts.length < 6) continue;
+      final isGnuTar =
+          parts.length >= 6 &&
+          RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(parts[3]);
+      final sizeIdx = isGnuTar ? 2 : 4;
+      final pathStartIdx = isGnuTar ? 5 : 8;
+      if (parts.length <= pathStartIdx) continue;
+      final size = int.tryParse(parts[sizeIdx]) ?? 0;
       totalEstimated += size;
-      // Entry path starts after the date/time tokens (index 8 in standard bsdtar, or 7).
-      final entryPath = parts.sublist(8).join(' ').trim();
+      final entryPath = parts.sublist(pathStartIdx).join(' ').trim();
       if (entryPath.isEmpty) continue;
       final normalized = entryPath.replaceAll('\\', '/');
       if (normalized.startsWith('/') ||

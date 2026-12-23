@@ -285,6 +285,9 @@ class _InMemoryAppPrefsStore implements AppPrefsStore {
 
 class AppPrefsController extends Notifier<AppPrefsState> {
   AppPrefsStore get _store => ref.read(appPrefsStoreProvider);
+  bool _themeEdited = false;
+  bool _darkPaletteEdited = false;
+  bool _lightPaletteEdited = false;
 
   @override
   AppPrefsState build() {
@@ -304,19 +307,23 @@ class AppPrefsController extends Notifier<AppPrefsState> {
         : name;
     state = AppPrefsState(
       profileName: resolvedName,
-      themeMode: modeRaw == 'light' ? ThemeMode.light : ThemeMode.dark,
-      darkPalette:
-          AnticPaletteColors.tryFromJson(
-            darkRaw,
-            fallback: AnticPalettePresets.darkEmerald,
-          ) ??
-          AnticPalettePresets.darkEmerald,
-      lightPalette:
-          AnticPaletteColors.tryFromJson(
-            lightRaw,
-            fallback: AnticPalettePresets.lightEmerald,
-          ) ??
-          AnticPalettePresets.lightEmerald,
+      themeMode: _themeEdited
+          ? state.themeMode
+          : (modeRaw == 'light' ? ThemeMode.light : ThemeMode.dark),
+      darkPalette: _darkPaletteEdited
+          ? state.darkPalette
+          : (AnticPaletteColors.tryFromJson(
+                darkRaw,
+                fallback: AnticPalettePresets.darkEmerald,
+              ) ??
+              AnticPalettePresets.darkEmerald),
+      lightPalette: _lightPaletteEdited
+          ? state.lightPalette
+          : (AnticPaletteColors.tryFromJson(
+                lightRaw,
+                fallback: AnticPalettePresets.lightEmerald,
+              ) ??
+              AnticPalettePresets.lightEmerald),
       loaded: true,
     );
   }
@@ -328,6 +335,7 @@ class AppPrefsController extends Notifier<AppPrefsState> {
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
+    _themeEdited = true;
     state = state.copyWith(themeMode: mode);
     await _store.write(
       'theme_mode',
@@ -336,11 +344,13 @@ class AppPrefsController extends Notifier<AppPrefsState> {
   }
 
   Future<void> setDarkPalette(AnticPaletteColors palette) async {
+    _darkPaletteEdited = true;
     state = state.copyWith(darkPalette: palette);
     await _store.write('dark_palette_json', jsonEncode(palette.toJson()));
   }
 
   Future<void> setLightPalette(AnticPaletteColors palette) async {
+    _lightPaletteEdited = true;
     state = state.copyWith(lightPalette: palette);
     await _store.write('light_palette_json', jsonEncode(palette.toJson()));
   }

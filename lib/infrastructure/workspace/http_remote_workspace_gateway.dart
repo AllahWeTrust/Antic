@@ -22,6 +22,17 @@ class HttpRemoteWorkspaceGateway implements RemoteWorkspaceGateway {
 
   static const int supportedApiVersion = 1;
 
+  static Uri _apiUri(Uri endpoint, String apiPath) {
+    final cleanPrefix = endpoint.path.replaceAll(RegExp(r'/+$'), '');
+    return Uri(
+      scheme: endpoint.scheme,
+      userInfo: endpoint.userInfo,
+      host: endpoint.host,
+      port: endpoint.hasPort ? endpoint.port : null,
+      path: '$cleanPrefix$apiPath',
+    );
+  }
+
   @override
   Future<List<RemoteWorkspaceInfo>> listAccessibleWorkspaces(
     Uri endpoint, {
@@ -29,7 +40,7 @@ class HttpRemoteWorkspaceGateway implements RemoteWorkspaceGateway {
   }) async {
     try {
       final response = await _dio.getUri<Object?>(
-        endpoint.resolve('${endpoint.path}/api/v1/workspaces'),
+        _apiUri(endpoint, '/api/v1/workspaces'),
         options: _options(credential),
       );
       return _parseWorkspaceList(endpoint, response.data);
@@ -46,9 +57,9 @@ class HttpRemoteWorkspaceGateway implements RemoteWorkspaceGateway {
     final parsed = parseInvitation(invitation, cloudEndpoint: cloudEndpoint);
     try {
       final response = await _dio.postUri<Object?>(
-        parsed.endpoint.resolve(
-          '${parsed.endpoint.path}/api/v1/invitations/'
-          '${Uri.encodeComponent(parsed.code)}/resolve',
+        _apiUri(
+          parsed.endpoint,
+          '/api/v1/invitations/${Uri.encodeComponent(parsed.code)}/resolve',
         ),
         options: _options(accessToken),
       );
@@ -69,14 +80,14 @@ class HttpRemoteWorkspaceGateway implements RemoteWorkspaceGateway {
     try {
       // 1. Authenticate and verify workspace provisioning is authorized.
       final authCheck = await _dio.getUri<Object?>(
-        endpoint.resolve('${endpoint.path}/api/v1/provisioning/status'),
+        _apiUri(endpoint, '/api/v1/provisioning/status'),
         options: _options(apiKey),
       );
       _verifyProvisioningAuthorized(authCheck.data);
 
       // 2. Submit workspace creation request inside the existing server.
       final created = await _dio.postUri<Object?>(
-        endpoint.resolve('${endpoint.path}/api/v1/workspaces'),
+        _apiUri(endpoint, '/api/v1/workspaces'),
         data: {
           'name': name,
           'description': ?description,

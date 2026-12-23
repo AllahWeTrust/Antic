@@ -59,27 +59,40 @@ class AttachmentProcessor {
     _ => 'text/plain',
   };
 
-  /// Validates and processes a file on disk into a [PlaygroundAttachment].
+  /// Validates and processes a file on disk (or in-memory [bytes] on Web)
+  /// into a [PlaygroundAttachment].
   /// Throws a descriptive [Exception] if the file type or size is unsupported.
   static Future<PlaygroundAttachment> processFile({
     required String filePath,
     String? fileName,
+    Uint8List? bytes,
   }) async {
-    final file = File(filePath);
-    if (!await file.exists()) {
-      throw Exception('Attachment file does not exist: "$filePath".');
-    }
     final name = (fileName != null && fileName.trim().isNotEmpty)
         ? fileName.trim()
         : p.basename(filePath);
     final ext = p.extension(name).replaceFirst('.', '').toLowerCase();
-    final stat = await file.stat();
-    if (stat.size <= 0) {
+
+    int fileSize;
+    File? diskFile;
+    if (bytes != null) {
+      fileSize = bytes.length;
+    } else {
+      if (kIsWeb || filePath.trim().isEmpty) {
+        throw Exception('Attachment "$name" has no readable bytes or path.');
+      }
+      diskFile = File(filePath);
+      if (!await diskFile.exists()) {
+        throw Exception('Attachment file does not exist: "$filePath".');
+      }
+      fileSize = (await diskFile.stat()).size;
+    }
+
+    if (fileSize <= 0) {
       throw Exception('Attachment "$name" is empty (0 bytes).');
     }
-    if (stat.size > maxFileSizeBytes) {
+    if (fileSize > maxFileSizeBytes) {
       throw Exception(
-        'Attachment "$name" exceeds the 25 MB limit (${(stat.size / (1024 * 1024)).toStringAsFixed(1)} MB).',
+        'Attachment "$name" exceeds the 25 MB limit (${(fileSize / (1024 * 1024)).toStringAsFixed(1)} MB).',
       );
     }
 
@@ -96,30 +109,42 @@ class AttachmentProcessor {
       );
     }
 
+    final mime = mimeTypeForExtension(ext);
     var extracted = '';
     if (kind == PlaygroundAttachmentKind.document) {
-      extracted = await extractDocumentText(file, ext);
+      extracted = bytes != null
+          ? extractDocumentTextFromBytes(bytes, name, ext)
+          : await extractDocumentText(diskFile!, ext);
+    }
+    var storedPath = filePath;
+    if (kind == PlaygroundAttachmentKind.image &&
+        bytes != null &&
+        (kIsWeb || storedPath.trim().isEmpty)) {
+      storedPath = 'data:$mime;base64,${base64Encode(bytes)}';
     }
 
     return PlaygroundAttachment(
       id: _uuid.v4(),
       name: name,
-      path: filePath,
-      mimeType: mimeTypeForExtension(ext),
+      path: storedPath,
+      mimeType: mime,
       kind: kind,
-      sizeBytes: stat.size,
+      sizeBytes: fileSize,
       extractedText: extracted,
     );
   }
 
-  /// Extracts readable text from supported document formats.
-  static Future<String> extractDocumentText(File file, String ext) async {
+  /// Extracts readable text from in-memory bytes (Web & Desktop).
+  static String extractDocumentTextFromBytes(
+    Uint8List bytes,
+    String fileName,
+    String ext,
+  ) {
     try {
       if (ext == 'docx') {
-        final bytes = await file.readAsBytes();
         final xml = _extractDocxDocumentXml(bytes);
         if (xml.isEmpty) {
-          return '[DOCX file "${p.basename(file.path)}" contained no extractable text.]';
+          return '[DOCX file "$fileName" contained no extractable text.]';
         }
         final plain = xml
             .replaceAll(RegExp(r'</w:p>'), '\n')
@@ -132,19 +157,25 @@ class AttachmentProcessor {
             .trim();
         return _truncate(plain);
       }
-
       if (ext == 'pdf') {
-        final bytes = await file.readAsBytes();
         final extracted = _extractBasicPdfText(bytes);
         if (extracted.isEmpty) {
-          return '[PDF "${p.basename(file.path)}" has no extractable text layer (may be scanned or compressed stream).]' ;
+          return '[PDF "$fileName" has no extractable text layer (may be scanned or compressed stream).]';
         }
         return _truncate(extracted);
       }
+      final text = utf8.decode(bytes, allowMalformed: true).trim();
+      return _truncate(text);
+    } catch (e) {
+      return '[Failed to extract text from "$fileName": $e]';
+    }
+  }
 
-      // Plain-text formats (TXT, MD, JSON, CSV, YAML, XML, HTML, LOG)
-      final text = await file.readAsString();
-      return _truncate(text.trim());
+  /// Extracts readable text from supported document formats on disk.
+  static Future<String> extractDocumentText(File file, String ext) async {
+    try {
+      final bytes = await file.readAsBytes();
+      return extractDocumentTextFromBytes(bytes, p.basename(file.path), ext);
     } catch (e) {
       return '[Failed to extract text from "${p.basename(file.path)}": $e]';
     }
@@ -185,16 +216,28 @@ class AttachmentProcessor {
     }
 
     for (final a in attachments) {
-      if (!kIsWeb && a.kind == PlaygroundAttachmentKind.image && a.path.isNotEmpty) {
-        final f = File(a.path);
-        if (await f.exists()) {
-          final bytes = await f.readAsBytes();
-          parts.add(
-            AnticContentPart.imageBase64(
-              base64Encode(bytes),
-              mimeType: a.mimeType,
-            ),
-          );
+      if (a.kind == PlaygroundAttachmentKind.image && a.path.isNotEmpty) {
+        if (a.path.startsWith('data:')) {
+          final comma = a.path.indexOf(',');
+          if (comma > 0) {
+            final b64 = a.path.substring(comma + 1);
+            parts.add(
+              AnticContentPart.imageBase64(b64, mimeType: a.mimeType),
+            );
+          }
+          continue;
+        }
+        if (!kIsWeb) {
+          final f = File(a.path);
+          if (await f.exists()) {
+            final bytes = await f.readAsBytes();
+            parts.add(
+              AnticContentPart.imageBase64(
+                base64Encode(bytes),
+                mimeType: a.mimeType,
+              ),
+            );
+          }
         }
       }
     }

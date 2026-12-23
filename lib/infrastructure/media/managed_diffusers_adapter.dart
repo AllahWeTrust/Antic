@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
@@ -29,6 +30,9 @@ class ManagedDiffusersMediaAdapter {
     required MediaGenerationRequest request,
     void Function(MediaGenerationProgress progress)? onProgress,
     CancelToken? cancelToken,
+    String? remoteProxyBaseUrl,
+    Map<String, String> remoteProxyHeaders = const {},
+    String? remoteOutputDir,
   }) async {
     if (request.task.isVideo) {
       throw Exception(
@@ -46,20 +50,35 @@ class ManagedDiffusersMediaAdapter {
       throw Exception('${request.task.label} requires an input image.');
     }
 
-    onProgress?.call(
-      const MediaGenerationProgress(
-        stage: 'Ensuring ANTIC Managed Runtime is running…',
-        progress: 0.04,
-      ),
-    );
-    await _runtimeManager.start();
-    final isRemote = _runtimeManager.state.isUsingRemoteWorker;
-    final base = _runtimeManager.state.activeEndpointUrl;
-    final authHeaders = _runtimeManager.remoteAuthHeaders();
+    final viaHostProxy =
+        remoteProxyBaseUrl != null && remoteProxyBaseUrl.trim().isNotEmpty;
+    late final bool isRemoteWorker;
+    late final String base;
+    late final Map<String, String> authHeaders;
+    late final String outputDirPath;
 
-    final mediaDir = Directory(p.join(workspaceRootPath, 'media'));
-    if (!await mediaDir.exists()) {
-      await mediaDir.create(recursive: true);
+    if (viaHostProxy) {
+      isRemoteWorker = false;
+      base = remoteProxyBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+      authHeaders = remoteProxyHeaders;
+      outputDirPath = (remoteOutputDir ?? '').trim();
+    } else {
+      onProgress?.call(
+        const MediaGenerationProgress(
+          stage: 'Ensuring ANTIC Managed Runtime is running…',
+          progress: 0.04,
+        ),
+      );
+      await _runtimeManager.start();
+      isRemoteWorker = _runtimeManager.state.isUsingRemoteWorker;
+      base = _runtimeManager.state.activeEndpointUrl;
+      authHeaders = _runtimeManager.remoteAuthHeaders();
+
+      final mediaDir = Directory(p.join(workspaceRootPath, 'media'));
+      if (!await mediaDir.exists()) {
+        await mediaDir.create(recursive: true);
+      }
+      outputDirPath = mediaDir.path;
     }
 
     onProgress?.call(
@@ -88,8 +107,8 @@ class ManagedDiffusersMediaAdapter {
         if (request.task.needsInputImage)
           'input_image_path': request.inputImagePath,
         'cpu_offload': request.cpuOffload,
-        'output_dir': mediaDir.path,
-        if (isRemote) 'return_base64': true,
+        if (outputDirPath.isNotEmpty) 'output_dir': outputDirPath,
+        if (isRemoteWorker) 'return_base64': true,
       },
       cancelToken: cancelToken,
       options: Options(
@@ -160,12 +179,12 @@ class ManagedDiffusersMediaAdapter {
             item.toString(),
         ];
         final b64Images = job['output_images_b64'];
-        if (b64Images is List && b64Images.isNotEmpty) {
+        if (!kIsWeb && !viaHostProxy && b64Images is List && b64Images.isNotEmpty) {
           final ts = DateTime.now().millisecondsSinceEpoch;
           final savedLocal = <String>[];
           for (var idx = 0; idx < b64Images.length; idx++) {
             final bytes = base64Decode(b64Images[idx].toString());
-            final localFile = File(p.join(mediaDir.path, 'antic_${ts}_$idx.png'));
+            final localFile = File(p.join(outputDirPath, 'antic_${ts}_$idx.png'));
             await localFile.writeAsBytes(bytes, flush: true);
             savedLocal.add(localFile.path);
           }
@@ -211,7 +230,7 @@ class ManagedDiffusersMediaAdapter {
 
     final items = <GeneratedMediaItem>[];
     for (final path in outputPaths) {
-      if (!await File(path).exists()) {
+      if (!kIsWeb && !viaHostProxy && !await File(path).exists()) {
         throw Exception('Expected generated output file not found: $path');
       }
       items.add(
