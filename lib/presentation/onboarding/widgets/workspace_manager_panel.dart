@@ -1,5 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:dio/dio.dart';
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,7 +12,10 @@ import '../../../app/routes.dart';
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
 import '../../../application/server/host_panel_sync_controller.dart';
+import '../../../application/server/workspace_bundle_service.dart';
+import '../../../application/server/workspace_sync_service.dart';
 import '../../../application/workspace/workspace_list_controller.dart';
+import '../../../application/workspace/workspace_service.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
@@ -106,13 +111,11 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
         return;
       }
 
-      // Close any active overlay before opening the native modal folder picker
-      // to avoid Win32 modal focus deadlocks.
+      // Use out-of-process Windows folder picker via nativeFilePickerProvider
+      // so Win32 modal dialogs never freeze Flutter's main UI thread.
       _closeOverlay();
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      final path = await getDirectoryPath(
-        confirmButtonText: 'Open Workspace Folder',
-      );
+      final path = await ref.read(nativeFilePickerProvider).pickDirectory();
       if (path == null || path.trim().isEmpty || !mounted) return;
       final service = ref.read(workspaceServiceProvider);
       try {
@@ -134,6 +137,19 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
       }
     } finally {
       _pickingFolder = false;
+    }
+  }
+
+  Future<void> _openImportBundleDialog() async {
+    _closeOverlay();
+    final ws = await showDialog<Workspace>(
+      context: context,
+      barrierColor: AnticColors.barrier,
+      builder: (_) => const _ImportWorkspaceBundleDialog(),
+    );
+    if (ws != null && mounted) {
+      await ref.read(workspaceListControllerProvider.notifier).refresh();
+      if (mounted) _open(ws);
     }
   }
 
@@ -341,6 +357,7 @@ class _WorkspaceManagerPanelState extends ConsumerState<WorkspaceManagerPanel> {
                 supportsOpenFolder: true,
                 onSelect: _toggleForm,
                 onOpenFolder: _openExistingFolder,
+                onImportBundle: _openImportBundleDialog,
               ),
               SizedBox(height: widget.compact ? Gap.md : Gap.xl),
               Stack(
@@ -464,6 +481,7 @@ class _ActionRow extends StatelessWidget {
     required this.supportsOpenFolder,
     required this.onSelect,
     required this.onOpenFolder,
+    required this.onImportBundle,
   });
 
   final WorkspaceActionForm? activeForm;
@@ -471,6 +489,7 @@ class _ActionRow extends StatelessWidget {
   final bool supportsOpenFolder;
   final ValueChanged<WorkspaceActionForm> onSelect;
   final VoidCallback onOpenFolder;
+  final VoidCallback onImportBundle;
 
   @override
   Widget build(BuildContext context) {
@@ -523,6 +542,19 @@ class _ActionRow extends StatelessWidget {
           Icons.link_rounded,
           'Connect to Workspace',
           'Connect',
+        ),
+        SizedBox(width: gap),
+        Expanded(
+          child: _ActionTab(
+            key: const ValueKey('action-import-bundle'),
+            icon: Icons.file_upload_outlined,
+            label: compact ? 'Import' : 'Import Workspace',
+            semanticLabel: 'Import Workspace',
+            selected: false,
+            emphasized: false,
+            compact: compact,
+            onTap: onImportBundle,
+          ),
         ),
       ],
     );
@@ -958,6 +990,287 @@ class _ServerFolderBrowserDialogState
           icon: Icons.check_rounded,
           busy: _opening,
           onPressed: _currentPath.isEmpty ? null : _openCurrentFolder,
+        ),
+      ],
+    );
+  }
+}
+
+/// Dialog for importing a portable `.antic.json` workspace bundle into either:
+/// - The connected ANTIC Host Server (`POST /api/v1/workspaces/import`) on Web
+/// - A new local workspace on Desktop (`WorkspaceService.create` + `importSnapshot`)
+class _ImportWorkspaceBundleDialog extends ConsumerStatefulWidget {
+  const _ImportWorkspaceBundleDialog();
+
+  @override
+  ConsumerState<_ImportWorkspaceBundleDialog> createState() =>
+      _ImportWorkspaceBundleDialogState();
+}
+
+class _ImportWorkspaceBundleDialogState
+    extends ConsumerState<_ImportWorkspaceBundleDialog> {
+  final _nameCtrl = TextEditingController();
+  final _rawCtrl = TextEditingController();
+  ParsedWorkspaceBundle? _parsed;
+  String? _fileName;
+  String? _error;
+  bool _importing = false;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _rawCtrl.dispose();
+    super.dispose();
+  }
+
+  void _parseRaw(String raw, {String? fileName}) {
+    if (raw.trim().isEmpty) {
+      setState(() {
+        _parsed = null;
+        _error = null;
+      });
+      return;
+    }
+    try {
+      final parsed = WorkspaceBundleHelper.parseBundle(raw);
+      setState(() {
+        _parsed = parsed;
+        _fileName = fileName ?? _fileName;
+        if (_nameCtrl.text.trim().isEmpty || fileName != null) {
+          _nameCtrl.text = parsed.name;
+        }
+        _error = null;
+      });
+    } catch (e) {
+      setState(() {
+        _parsed = null;
+        _error = e.toString().replaceFirst('FormatException: ', '');
+      });
+    }
+  }
+
+  Future<void> _pickFile() async {
+    try {
+      final files = await ref
+          .read(nativeFilePickerProvider)
+          .pickFiles(allowMultiple: false, allowedExtensions: ['json']);
+      if (files.isEmpty || !mounted) return;
+      final f = files.first;
+      String? content;
+      if (f.bytes != null) {
+        content = utf8.decode(f.bytes!, allowMalformed: true);
+      } else if (!kIsWeb && f.path.isNotEmpty) {
+        content = await File(f.path).readAsString();
+      }
+      if (content == null || !mounted) return;
+      _rawCtrl.text = content;
+      _parseRaw(content, fileName: f.name);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+      }
+    }
+  }
+
+  Future<void> _import() async {
+    final parsed = _parsed;
+    if (parsed == null || _importing) return;
+    final targetName = _nameCtrl.text.trim().isEmpty
+        ? parsed.name
+        : _nameCtrl.text.trim();
+    setState(() {
+      _importing = true;
+      _error = null;
+    });
+    try {
+      final auth = ref.read(webAuthSessionProvider);
+      if (kIsWeb && auth.serverBacked) {
+        final origin = Uri.base.origin;
+        final dio = Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 10),
+            receiveTimeout: const Duration(seconds: 30),
+            validateStatus: (s) => s != null && s < 600,
+          ),
+        );
+        final res = await dio.post<dynamic>(
+          '$origin/api/v1/workspaces/import',
+          data: {
+            ...WorkspaceBundleHelper.buildBundle(
+              name: targetName,
+              description: parsed.description,
+              snapshot: parsed.snapshot,
+              filesBase64: parsed.filesBase64,
+            ),
+            'name': targetName,
+          },
+          options: Options(headers: {'Accept': 'application/json'}),
+        );
+        if ((res.statusCode == 200 || res.statusCode == 201) &&
+            res.data is Map &&
+            (res.data as Map)['workspace'] is Map) {
+          final w = (res.data as Map)['workspace'] as Map;
+          final info = RemoteWorkspaceInfo(
+            id: w['id']?.toString() ?? '',
+            name: w['name']?.toString() ?? targetName,
+            description: w['description']?.toString(),
+            endpoint: Uri.parse(origin),
+            apiVersion: 1,
+          );
+          final ws = await ref
+              .read(workspaceServiceProvider)
+              .connectSelectedWorkspace(info);
+          if (mounted) Navigator.of(context).pop(ws);
+          return;
+        }
+        final err = (res.data is Map)
+            ? (res.data['error']?.toString() ?? 'Import failed.')
+            : 'Server returned HTTP ${res.statusCode}.';
+        setState(() {
+          _error = err;
+          _importing = false;
+        });
+        return;
+      }
+
+      // Desktop Local OR Static Web local DB import
+      final ws = await ref.read(workspaceServiceProvider).create(
+            CreateWorkspaceRequest(
+              name: targetName,
+              deployment: DeploymentType.local,
+              description: parsed.description,
+            ),
+          );
+      final rewritten = WorkspaceBundleHelper.rewriteSnapshotWorkspaceId(
+        parsed.snapshot,
+        ws.id,
+        newWorkspaceName: ws.name,
+        newWorkspaceDescription: ws.description,
+      );
+      final sync = WorkspaceSyncService(
+        agentRepo: ref.read(agentRepositoryProvider),
+        modelRepo: ref.read(modelRepositoryProvider),
+        prefsStore: ref.read(appPrefsStoreProvider),
+        speechRepo: ref.read(speechRepositoryProvider),
+        workspaceRepo: ref.read(workspaceRepositoryProvider),
+      );
+      await sync.importSnapshot(ws.id, rewritten);
+      if (mounted) Navigator.of(context).pop(ws);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString().replaceFirst('Exception: ', '');
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = ref.watch(webAuthSessionProvider);
+    return AlertDialog(
+      backgroundColor: AnticColors.surface,
+      title: const Text('Import Workspace Bundle (.antic.json)'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                kIsWeb && auth.serverBacked
+                    ? 'Upload an exported .antic.json bundle from your computer to import a full workspace onto this server.'
+                    : 'Select an exported .antic.json workspace bundle to import agents, chats, triggers, models, and settings.',
+                style: TextStyle(fontSize: 12, color: AnticColors.textSecondary),
+              ),
+              const SizedBox(height: Gap.md),
+              Row(
+                children: [
+                  AnticButton(
+                    key: const ValueKey('import-bundle-pick-file'),
+                    label: 'Choose .antic.json File',
+                    icon: Icons.folder_open_rounded,
+                    variant: AnticButtonVariant.outline,
+                    onPressed: _importing ? null : _pickFile,
+                  ),
+                  if (_fileName != null) ...[
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: Text(
+                        _fileName!,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AnticColors.emerald,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: Gap.sm),
+              TextField(
+                key: const ValueKey('import-bundle-json-input'),
+                controller: _rawCtrl,
+                maxLines: 4,
+                onChanged: (v) => _parseRaw(v),
+                decoration: const InputDecoration(
+                  labelText: 'Or paste workspace bundle JSON',
+                  hintText: '{"format": "antic.workspace.bundle", ...}',
+                ),
+              ),
+              if (_parsed != null) ...[
+                const SizedBox(height: Gap.md),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AnticColors.emerald.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(AnticRadii.control),
+                    border: Border.all(
+                      color: AnticColors.emerald.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    'Ready to import: ${_parsed!.agentCount} agents · '
+                    '${_parsed!.modelCount} models · ${_parsed!.chatCount} chats',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AnticColors.emerald,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: Gap.sm),
+                TextField(
+                  key: const ValueKey('import-bundle-name-input'),
+                  controller: _nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Imported Workspace Name',
+                  ),
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: Gap.sm),
+                InlineMessage.error(_error!),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _importing ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        AnticButton(
+          key: const ValueKey('import-bundle-submit'),
+          label: 'Import Workspace',
+          icon: Icons.file_upload_outlined,
+          busy: _importing,
+          onPressed: _parsed == null || _importing ? null : _import,
         ),
       ],
     );

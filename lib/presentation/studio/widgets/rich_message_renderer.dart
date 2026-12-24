@@ -784,6 +784,9 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
     if (widget.isStreaming) _startTimer();
   }
 
+  bool _pointerDown = false;
+  bool _followTail = true;
+
   void _startTimer() {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -810,10 +813,15 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
     }
     if (widget.isStreaming &&
         _expanded &&
+        _followTail &&
+        !_pointerDown &&
         widget.thinkingText.length > oldWidget.thinkingText.length) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scrollCtrl.hasClients) {
-          _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+        if (mounted && _followTail && !_pointerDown && _scrollCtrl.hasClients) {
+          final pos = _scrollCtrl.position;
+          if (pos.maxScrollExtent - pos.pixels <= 64) {
+            _scrollCtrl.jumpTo(pos.maxScrollExtent);
+          }
         }
       });
     }
@@ -937,17 +945,32 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                   ),
                 ),
               ),
-              child: Scrollbar(
-                controller: _scrollCtrl,
-                thumbVisibility: true,
-                child: SingleChildScrollView(
-                  controller: _scrollCtrl,
-                  child: Text(
-                    trimmedThinking,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AnticColors.textSecondary,
-                      height: 1.5,
+              child: Listener(
+                onPointerDown: (_) => _pointerDown = true,
+                onPointerUp: (_) => _pointerDown = false,
+                onPointerCancel: (_) => _pointerDown = false,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (n) {
+                    if (n is UserScrollNotification ||
+                        n is ScrollUpdateNotification) {
+                      final m = n.metrics;
+                      _followTail = (m.maxScrollExtent - m.pixels) <= 24;
+                    }
+                    return false;
+                  },
+                  child: Scrollbar(
+                    controller: _scrollCtrl,
+                    thumbVisibility: true,
+                    child: SingleChildScrollView(
+                      controller: _scrollCtrl,
+                      child: Text(
+                        trimmedThinking,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AnticColors.textSecondary,
+                          height: 1.5,
+                        ),
+                      ),
                     ),
                   ),
                 ),

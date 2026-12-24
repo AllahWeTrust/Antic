@@ -354,25 +354,6 @@ class _VoiceSpeechSettingsViewState
                   value: speech.isVoiceEnabled,
                   onChanged: (v) => ctrl.setVoiceEnabled(v),
                 ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text(
-                    'Automatically speak assistant responses',
-                    style: TextStyle(fontSize: 12.5),
-                  ),
-                  subtitle: Text(
-                    'Interrupts automatically when you start speaking or click Stop.',
-                    style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
-                  ),
-                  value: speech.isVoiceEnabled &&
-                      speech.settings.autoSpeakResponses,
-                  onChanged: speech.isVoiceEnabled
-                      ? (v) => ctrl.updateSettings(
-                            (s) => s.copyWith(autoSpeakResponses: v),
-                          )
-                      : null,
-                ),
                 const SizedBox(height: Gap.sm),
                 Row(
                   children: [

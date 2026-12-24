@@ -439,25 +439,6 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       workspaceName: widget.workspace.name,
       imageParams: imgParams,
     );
-    if (!mounted) return;
-    final speechState = ref.read(
-      workspaceSpeechControllerProvider(widget.workspace.id),
-    );
-    if (speechState.settings.autoSpeakResponses) {
-      final msgs = ref
-          .read(modelHubControllerProvider(widget.workspace.id))
-          .activePlaygroundMessages;
-      final last = msgs.lastOrNull;
-      if (last != null && last.role == 'assistant' && last.content.isNotEmpty) {
-        unawaited(
-          ref
-              .read(
-                workspaceSpeechControllerProvider(widget.workspace.id).notifier,
-              )
-              .speakMessage(messageId: last.id, text: last.content),
-        );
-      }
-    }
   }
 
   List<PlaygroundAttachment> _relevantInputAttachments(WorkspaceModel? model) {
@@ -1084,6 +1065,33 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                           messages: items,
                           emptyText:
                               'Direct human-to-model Playground. Switch models anytime — history stays preserved.',
+                          emptyWidget: AnticChatWelcomeView(
+                            cacheKey:
+                                'pg:${widget.workspace.id}:${model?.id ?? 'none'}:${widget.hub.activePlaygroundConvId ?? 'new'}',
+                            userName: ref
+                                .watch(appPrefsProvider)
+                                .displayName,
+                            recentConversationTitles: [
+                              for (final c
+                                  in widget.hub.playgroundConversations)
+                                c.title,
+                            ],
+                            onGenerateGreeting: model != null
+                                ? (cancel) =>
+                                    widget.controller.generateWelcomeGreeting(
+                                      preferredModel: model,
+                                      userName: ref
+                                          .read(appPrefsProvider)
+                                          .displayName,
+                                      recentTitles: [
+                                        for (final c in widget
+                                            .hub.playgroundConversations)
+                                          c.title,
+                                      ],
+                                      cancelToken: cancel,
+                                    )
+                                : null,
+                          ),
                           isStreaming: isStreaming,
                           streamingModelLabel: model?.name ?? '',
                           streamingText: streamingText,

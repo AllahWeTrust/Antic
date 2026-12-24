@@ -445,7 +445,7 @@ class SyncingAgentRepository implements AgentRepository {
     String value,
   ) async {
     await _inner.writeStudioPref(workspaceId, key, value);
-    if (key != 'model_downloads_v1') {
+    if (key != 'model_downloads_v1' && key != 'agent_panel_prefs') {
       WorkspaceSyncBus.instance.emit(workspaceId);
     }
   }

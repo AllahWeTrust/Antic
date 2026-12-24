@@ -166,7 +166,7 @@ class HardwareProfile {
     availableDiskBytes: (j['availableDiskBytes'] as num?)?.toInt() ?? 0,
     gpus: [
       for (final item in (j['gpus'] as List? ?? const []))
-        if (item is Map<String, dynamic>) GpuDeviceInfo.fromJson(item),
+        if (item is Map) GpuDeviceInfo.fromJson(Map<String, dynamic>.from(item)),
     ],
     detectedAt:
         DateTime.tryParse(j['detectedAt']?.toString() ?? '') ?? DateTime.now(),

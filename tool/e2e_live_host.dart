@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:antic/application/server/workspace_bundle_service.dart';
 import 'package:antic/server/antic_http_server.dart';
 
 /// Pure-Dart live E2E Host + Cross-Origin Remote Web harness for Playwright.
@@ -377,33 +378,64 @@ Future<void> main(List<String> args) async {
     'theme_mode': 'dark',
   };
   var hostRuntimeStatus = 'installed_stopped';
+  var hostRuntimeAutoUpdate = true;
+  var hostRuntimeExtraMemGb = 0.0;
   Map<String, dynamic> runtimePayload() => {
+    'runtimeId': 'antic-diffusers-v1',
+    'version': '1.0.0',
     'status': hostRuntimeStatus,
     'statusLabel': hostRuntimeStatus == 'running_healthy'
         ? 'Running (Healthy)'
         : 'Installed (Stopped)',
-    'isInstalled': true,
-    'isBusy': false,
-    'backend': 'cuda',
+    'backend': 'cuda124',
+    'installPath': 'C:\\ANTIC\\runtime',
+    'endpointUrl': 'http://127.0.0.1:18420',
     'activeEndpointUrl': hostRuntimeStatus == 'running_healthy'
         ? 'http://127.0.0.1:18420'
-        : '',
+        : 'http://127.0.0.1:18420',
     'remoteWorkerUrl': '',
-    'installedPackages': {'torch': '2.6.0', 'diffusers': '0.32.2'},
-    'hardware': {
+    'installedPackages': {
+      'diffusers': '0.43.0',
+      'transformers': '5.27.1',
+      'torch': '2.6.0+cu124',
+      'accelerate': '1.16.0',
+    },
+    'versionPreferences': {
+      'diffusersVersion': 'latest',
+      'transformersVersion': 'latest',
+      'torchVersion': 'latest',
+      'autoUpdate': hostRuntimeAutoUpdate,
+    },
+    'hardwareScale': {
+      'extraMemoryGb': hostRuntimeExtraMemGb,
+      'vramOverrideGb': 0.0,
+      'ramBudgetPercent': 85,
+    },
+    'hardwareProfile': {
       'osName': 'windows',
       'osVersion': 'Windows 11',
       'cpuArch': 'x86_64',
       'cpuCores': 16,
       'totalRamMb': 32768,
+      'availableRamMb': 16384,
+      'availableDiskBytes': 120 * 1024 * 1024 * 1024,
       'gpus': [
-        {'name': 'NVIDIA RTX 4070', 'vendor': 'nvidia', 'vramMb': 12288},
+        {
+          'name': 'NVIDIA RTX 4070',
+          'vendor': 'nvidia',
+          'vramMb': 12288,
+          'driverVersion': '566.14',
+          'maxCudaVersion': '12.6',
+        },
       ],
+      'detectedAt': nowIso,
+      'notes': <String>[],
     },
     'logs': ['[host] Managed runtime initialized'],
     'canManage': true,
   };
-  final hostServer = AnticServer(
+  late final AnticServer hostServer;
+  hostServer = AnticServer(
     host: '127.0.0.1',
     port: 0,
     dataDir: tempDir,
@@ -422,19 +454,31 @@ Future<void> main(List<String> args) async {
         hostRuntimeStatus = 'running_healthy';
       } else if (action == 'stop') {
         hostRuntimeStatus = 'installed_stopped';
+      } else if (action == 'set_version_prefs') {
+        final p = params['preferences'];
+        if (p is Map && p.containsKey('autoUpdate')) {
+          hostRuntimeAutoUpdate = p['autoUpdate'] == true;
+        }
+      } else if (action == 'set_hardware_scale') {
+        final s = params['hardwareScale'];
+        if (s is Map && s['extraMemoryGb'] is num) {
+          hostRuntimeExtraMemGb = (s['extraMemoryGb'] as num).toDouble();
+        }
       }
+      hostServer.broadcastRuntimeChanged();
       return runtimePayload();
     },
     onListWorkspaces: () async => [
       for (final w in hostWorkspaces) Map<String, dynamic>.from(w),
     ],
     onCreateWorkspace: ({required String name, String? description}) async {
+      final newId = 'ws-web-${DateTime.now().millisecondsSinceEpoch}';
       final created = {
-        'id': 'ws-web-${DateTime.now().millisecondsSinceEpoch}',
+        'id': newId,
         'name': name,
         'description': description,
         'deployment': 'local',
-        'location': tempDir.path,
+        'location': '${tempDir.path}${Platform.pathSeparator}$newId',
         'createdAt': DateTime.now().toUtc().toIso8601String(),
       };
       hostWorkspaces.insert(0, created);
@@ -450,6 +494,49 @@ Future<void> main(List<String> args) async {
         'studioPrefs': <String, dynamic>{},
         'speechConnections': <Map<String, dynamic>>[],
       };
+      return created;
+    },
+    onOpenWorkspaceFolder: (folderPath) async {
+      String norm(String raw) =>
+          raw.trim().replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '').toLowerCase();
+      final target = norm(folderPath);
+      for (final w in hostWorkspaces) {
+        if (norm(w['location']?.toString() ?? '') == target) {
+          return Map<String, dynamic>.from(w);
+        }
+      }
+      final created = {
+        'id': 'ws-folder-${DateTime.now().millisecondsSinceEpoch}',
+        'name': folderPath.split(RegExp(r'[/\\]')).last,
+        'deployment': 'local',
+        'location': folderPath,
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+      };
+      hostWorkspaces.insert(0, created);
+      return created;
+    },
+    onImportWorkspaceBundle: ({
+      required String name,
+      String? description,
+      required Map<String, dynamic> snapshot,
+      Map<String, String> filesBase64 = const {},
+    }) async {
+      final id = 'ws-imported-${DateTime.now().millisecondsSinceEpoch}';
+      final created = {
+        'id': id,
+        'name': name,
+        'description': description,
+        'deployment': 'local',
+        'location': tempDir.path,
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+      };
+      hostWorkspaces.insert(0, created);
+      snapshots[id] = WorkspaceBundleHelper.rewriteSnapshotWorkspaceId(
+        snapshot,
+        id,
+        newWorkspaceName: name,
+        newWorkspaceDescription: description,
+      );
       return created;
     },
     onUpdateWorkspace: (id, {required String name, String? description}) async {
@@ -707,14 +794,33 @@ Future<void> main(List<String> args) async {
         await req.response.close();
         continue;
       }
+      if (req.uri.path == '/host/update-runtime' && req.method == 'POST') {
+        final rawBody = await utf8.decoder.bind(req).join();
+        final body = rawBody.trim().isEmpty
+            ? <String, dynamic>{}
+            : (jsonDecode(rawBody) as Map<String, dynamic>);
+        if (body['status'] is String) {
+          hostRuntimeStatus = body['status'] as String;
+        }
+        if (body['autoUpdate'] is bool) {
+          hostRuntimeAutoUpdate = body['autoUpdate'] as bool;
+        }
+        hostServer.broadcastRuntimeChanged();
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true, 'runtime': runtimePayload()}));
+        await req.response.close();
+        continue;
+      }
       if (req.uri.path == '/host/state' && req.method == 'GET') {
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({
           'ollamaCalls': ollamaCalls,
           'messages': msgs,
+          'playgroundConversations': snapshots[wsAlphaId]!['playgroundConversations'],
           'speechSettings': snapshots[wsAlphaId]!['speechSettings'],
           'hostPrefs': hostPrefs,
           'workspaces': hostWorkspaces,
+          'runtime': runtimePayload(),
         }));
         await req.response.close();
         continue;

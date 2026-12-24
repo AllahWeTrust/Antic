@@ -1,14 +1,24 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/agent/studio_controller.dart';
+import '../../../application/app_prefs_provider.dart';
 import '../../../application/model/model_hub_controller.dart';
+import '../../../application/providers.dart';
+import '../../../application/server/workspace_bundle_service.dart';
+import '../../../application/server/workspace_sync_service.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/deployment_style.dart';
+import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
+import '../../../infrastructure/platform/file_download_helper.dart';
 import 'managed_runtime_section.dart';
 import 'voice_speech_settings_view.dart';
 
@@ -98,12 +108,27 @@ class WorkspaceSectionView extends ConsumerWidget {
                       ),
                     ],
                     const SizedBox(height: Gap.md),
-                    Text(
-                      '${studio.agents.length} agents · '
-                      '${studio.relationships.length} relationships · '
-                      '${hub.models.length} registered models · '
-                      '${hub.providers.length} provider connections',
-                      style: Theme.of(context).textTheme.bodySmall,
+                    Wrap(
+                      spacing: Gap.md,
+                      runSpacing: Gap.sm,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '${studio.agents.length} agents · '
+                          '${studio.relationships.length} relationships · '
+                          '${hub.models.length} registered models · '
+                          '${hub.providers.length} provider connections',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        AnticButton(
+                          key: const ValueKey('workspace-export-bundle'),
+                          label: 'Export Workspace',
+                          icon: Icons.file_download_outlined,
+                          variant: AnticButtonVariant.outline,
+                          onPressed: () => _exportWorkspaceBundle(context, ref),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -122,5 +147,55 @@ class WorkspaceSectionView extends ConsumerWidget {
       ),
       ),
     );
+  }
+
+  Future<void> _exportWorkspaceBundle(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    try {
+      final sync = WorkspaceSyncService(
+        agentRepo: ref.read(agentRepositoryProvider),
+        modelRepo: ref.read(modelRepositoryProvider),
+        prefsStore: ref.read(appPrefsStoreProvider),
+        speechRepo: ref.read(speechRepositoryProvider),
+        workspaceRepo: ref.read(workspaceRepositoryProvider),
+      );
+      final snap = await sync.exportSnapshot(workspace.id);
+      final bundle = WorkspaceBundleHelper.buildBundle(
+        name: workspace.name,
+        description: workspace.description,
+        snapshot: snap,
+      );
+      final jsonStr = const JsonEncoder.withIndent('  ').convert(bundle);
+      final filename = WorkspaceBundleHelper.suggestedFileName(workspace.name);
+      final saved = await saveTextFileDownload(
+        filename: filename,
+        content: jsonStr,
+        preferredDirectory:
+            !kIsWeb && workspace.deployment == DeploymentType.local
+                ? workspace.location
+                : null,
+      );
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            kIsWeb
+                ? 'Exported workspace bundle ($saved).'
+                : 'Exported workspace bundle to $saved',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Export failed: ${e.toString().replaceFirst("Exception: ", "")}',
+          ),
+        ),
+      );
+    }
   }
 }

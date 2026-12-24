@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -662,6 +665,7 @@ class AnticChatConversationView extends StatelessWidget {
     required this.scrollController,
     required this.messages,
     required this.emptyText,
+    this.emptyWidget,
     this.isStreaming = false,
     this.streamingModelLabel = '',
     this.streamingText = '',
@@ -674,6 +678,7 @@ class AnticChatConversationView extends StatelessWidget {
   final ScrollController scrollController;
   final List<AnticChatMessageItem> messages;
   final String emptyText;
+  final Widget? emptyWidget;
   final bool isStreaming;
   final String streamingModelLabel;
   final String streamingText;
@@ -694,6 +699,7 @@ class AnticChatConversationView extends StatelessWidget {
         final maxHumanW = (contentMaxW * 0.77).clamp(minHumanW, contentMaxW);
 
         if (messages.isEmpty && !isStreaming) {
+          if (emptyWidget != null) return emptyWidget!;
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(Gap.lg),
@@ -1048,6 +1054,285 @@ class _AnticCopyChatButtonState extends State<AnticCopyChatButton> {
                   ),
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared Antigravity / ChatGPT-style pre-conversation welcome state displayed
+/// before any messages are sent (only when at least one model is available).
+///
+/// Renders the trimmed ANTIC emblem (`assets/brand/antic_mark.png`, without text)
+/// plus a greeting tailored to the current time of day, the user's name, and
+/// recent conversation context. When [onGenerateGreeting] is provided, asks the
+/// active model to generate a fresh 1-line greeting and animates it typing out
+/// smoothly (with automatic cancellation if the user starts chatting).
+class AnticChatWelcomeView extends StatefulWidget {
+  const AnticChatWelcomeView({
+    super.key,
+    required this.userName,
+    this.subjectName,
+    this.recentConversationTitles = const [],
+    this.cacheKey,
+    this.onGenerateGreeting,
+    this.now,
+  });
+
+  final String userName;
+  final String? subjectName;
+  final List<String> recentConversationTitles;
+  final String? cacheKey;
+  final Future<String?> Function(CancelToken cancel)? onGenerateGreeting;
+  final DateTime? now;
+
+  @override
+  State<AnticChatWelcomeView> createState() => _AnticChatWelcomeViewState();
+}
+
+class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
+    with SingleTickerProviderStateMixin {
+  static final Map<String, String> _greetingCache = {};
+
+  CancelToken? _cancel;
+  Timer? _typeTimer;
+  late final AnimationController _pulseCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat(reverse: true);
+
+  bool _generating = false;
+  String _fullHeadline = '';
+  int _visibleChars = 0;
+
+  static bool _isGenericTitle(String t) {
+    final low = t.trim().toLowerCase();
+    return low.isEmpty ||
+        low == 'new chat' ||
+        low == 'new model chat' ||
+        low == 'new conversation' ||
+        low == 'chat';
+  }
+
+  String _fallbackHeadline(DateTime dt, String name) {
+    final h = dt.hour;
+    final hasName = name.isNotEmpty;
+    final who = hasName ? ', $name' : '';
+    final subj = (widget.subjectName ?? '').trim();
+    if (subj.isNotEmpty) {
+      if (h >= 5 && h < 12) return 'Good morning$who — $subj is ready.';
+      if (h >= 12 && h < 18) return 'Good afternoon$who — $subj is ready.';
+      if (h >= 18 && h < 23) return 'Good evening$who — $subj is ready.';
+      return 'Working late$who — $subj is ready.';
+    }
+    if (h >= 5 && h < 12) {
+      return 'Good morning$who, what should we build today?';
+    }
+    if (h >= 12 && h < 18) {
+      return 'Good afternoon$who, what\'s on your mind?';
+    }
+    if (h >= 18 && h < 23) {
+      return 'Good evening$who, ready to dive in?';
+    }
+    return 'Working late$who — what are we tackling?';
+  }
+
+  String _buildSubtitle() {
+    final recent = widget.recentConversationTitles
+        .map((t) => t.trim())
+        .where((t) => !_isGenericTitle(t))
+        .firstOrNull;
+    if (recent != null) {
+      final clipped =
+          recent.length > 44 ? '${recent.substring(0, 44)}…' : recent;
+      return 'Picking up after "$clipped", or starting something new?';
+    }
+    final subj = (widget.subjectName ?? '').trim();
+    if (subj.isNotEmpty) {
+      return 'Ask $subj anything or delegate a task below.';
+    }
+    return 'Switch models anytime — your conversation history stays preserved.';
+  }
+
+  String get _effectiveCacheKey {
+    final dt = widget.now ?? DateTime.now();
+    final bucket = dt.hour ~/ 3;
+    return '${widget.cacheKey ?? ''}|${widget.userName.trim()}|${widget.subjectName ?? ''}|$bucket';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _initGreeting();
+  }
+
+  @override
+  void didUpdateWidget(covariant AnticChatWelcomeView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cacheKey != widget.cacheKey ||
+        oldWidget.subjectName != widget.subjectName ||
+        oldWidget.userName != widget.userName) {
+      _cancel?.cancel('Welcome view updated');
+      _typeTimer?.cancel();
+      _initGreeting();
+    }
+  }
+
+  void _initGreeting() {
+    final dt = widget.now ?? DateTime.now();
+    final fallback = _fallbackHeadline(dt, widget.userName.trim());
+    final key = _effectiveCacheKey;
+    final cached = _greetingCache[key];
+    if (cached != null && cached.isNotEmpty) {
+      _generating = false;
+      _fullHeadline = cached;
+      _visibleChars = cached.length;
+      return;
+    }
+    final gen = widget.onGenerateGreeting;
+    if (gen == null) {
+      _generating = false;
+      _startTypewriter(fallback);
+      return;
+    }
+    _generating = true;
+    _fullHeadline = '';
+    _visibleChars = 0;
+    final token = CancelToken();
+    _cancel = token;
+    unawaited(() async {
+      final produced = await gen(token);
+      if (!mounted || token.isCancelled) return;
+      final finalText =
+          (produced != null && produced.trim().isNotEmpty) ? produced.trim() : fallback;
+      if (produced != null && produced.trim().isNotEmpty) {
+        _greetingCache[key] = finalText;
+      }
+      setState(() => _generating = false);
+      _startTypewriter(finalText);
+    }());
+  }
+
+  void _startTypewriter(String text) {
+    _typeTimer?.cancel();
+    _fullHeadline = text;
+    _visibleChars = 0;
+    if (text.isEmpty) return;
+    _typeTimer = Timer.periodic(const Duration(milliseconds: 22), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_visibleChars >= _fullHeadline.length) {
+        t.cancel();
+        return;
+      }
+      setState(() => _visibleChars++);
+    });
+  }
+
+  @override
+  void dispose() {
+    _cancel?.cancel('Disposed');
+    _typeTimer?.cancel();
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final subtitle = _buildSubtitle();
+    final shown = _fullHeadline.isEmpty
+        ? ''
+        : _fullHeadline.substring(0, _visibleChars.clamp(0, _fullHeadline.length));
+    final isTyping = !_generating && _visibleChars < _fullHeadline.length;
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: Gap.xl, vertical: Gap.lg),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 540),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Opacity(
+                opacity: 0.88,
+                child: Image.asset(
+                  'assets/brand/antic_mark.png',
+                  height: 54,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                  errorBuilder: (_, _, _) => ClipRect(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      heightFactor: 0.715,
+                      child: Image.asset(
+                        'assets/brand/antic_logo.png',
+                        height: 76,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: Gap.md),
+              if (_generating)
+                AnimatedBuilder(
+                  animation: _pulseCtrl,
+                  builder: (_, _) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: List.generate(3, (i) {
+                      final phase = (_pulseCtrl.value + i * 0.25) % 1.0;
+                      final alpha = 0.28 + 0.65 * (1.0 - (phase - 0.5).abs() * 2);
+                      return Container(
+                        width: 6,
+                        height: 6,
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AnticColors.emerald.withValues(alpha: alpha),
+                        ),
+                      );
+                    }),
+                  ),
+                )
+              else
+                RichText(
+                  key: const ValueKey('antic-chat-welcome-headline'),
+                  textAlign: TextAlign.center,
+                  text: TextSpan(
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: -0.2,
+                      color: AnticColors.textPrimary,
+                    ),
+                    children: [
+                      TextSpan(text: shown),
+                      if (isTyping)
+                        TextSpan(
+                          text: '▍',
+                          style: TextStyle(
+                            color: AnticColors.emerald.withValues(alpha: 0.8),
+                            fontWeight: FontWeight.w300,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: Gap.xs),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: AnticColors.textMuted,
+                ),
+              ),
             ],
           ),
         ),

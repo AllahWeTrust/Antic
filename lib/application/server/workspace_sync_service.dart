@@ -1010,18 +1010,18 @@ class WorkspaceSyncService {
             if (mid.isEmpty || existingIds.contains(mid)) continue;
             final atts = m['attachments'] is List
                 ? [
-                    for (final a
-                        in (m['attachments'] as List)
-                            .whereType<Map<String, dynamic>>())
-                      PlaygroundAttachment.fromJson(a),
+                    for (final a in (m['attachments'] as List).whereType<Map>())
+                      PlaygroundAttachment.fromJson(
+                        Map<String, dynamic>.from(a),
+                      ),
                   ]
                 : const <PlaygroundAttachment>[];
             final teList = m['toolEvents'] is List
                 ? [
-                    for (final t
-                        in (m['toolEvents'] as List)
-                            .whereType<Map<String, dynamic>>())
-                      PlaygroundToolExecutionRecord.fromJson(t),
+                    for (final t in (m['toolEvents'] as List).whereType<Map>())
+                      PlaygroundToolExecutionRecord.fromJson(
+                        Map<String, dynamic>.from(t),
+                      ),
                   ]
                 : const <PlaygroundToolExecutionRecord>[];
             await modelRepo.addPlaygroundMessage(

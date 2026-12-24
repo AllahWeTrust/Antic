@@ -310,8 +310,8 @@ class ManagedRuntimeState {
 
   factory ManagedRuntimeState.fromPersistedJson(Map<String, dynamic> j) {
     final hwRaw = j['hardwareProfile'];
-    final hw = hwRaw is Map<String, dynamic>
-        ? HardwareProfile.fromJson(hwRaw)
+    final hw = hwRaw is Map
+        ? HardwareProfile.fromJson(Map<String, dynamic>.from(hwRaw))
         : null;
     final assessment =
         hw != null ? HardwareCompatibilityAnalyzer.assess(hw) : null;
@@ -332,14 +332,14 @@ class ManagedRuntimeState {
         for (final e in (j['installedPackages'] as Map? ?? const {}).entries)
           e.key.toString(): e.value.toString(),
       },
-      versionPreferences: j['versionPreferences'] is Map<String, dynamic>
+      versionPreferences: j['versionPreferences'] is Map
           ? RuntimeVersionPreferences.fromJson(
-              j['versionPreferences'] as Map<String, dynamic>,
+              Map<String, dynamic>.from(j['versionPreferences'] as Map),
             )
           : const RuntimeVersionPreferences(),
-      hardwareScale: j['hardwareScale'] is Map<String, dynamic>
+      hardwareScale: j['hardwareScale'] is Map
           ? HardwareScaleConfig.fromJson(
-              j['hardwareScale'] as Map<String, dynamic>,
+              Map<String, dynamic>.from(j['hardwareScale'] as Map),
             )
           : const HardwareScaleConfig(),
       hardwareProfile: hw,

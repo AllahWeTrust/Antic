@@ -1212,7 +1212,6 @@ class StudioController extends Notifier<StudioState> {
       'agent_panel_prefs',
       jsonEncode(panel.toPrefsJson()),
     );
-    _scheduleRemotePush();
   }
 
   void toggleBranchCollapse(String agentId) {

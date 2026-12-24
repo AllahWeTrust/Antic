@@ -2548,11 +2548,37 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         ),
     ];
 
+    final hasAvailableModels = ref
+        .watch(modelHubControllerProvider(widget.workspaceId))
+        .models
+        .isNotEmpty;
     return AnticChatConversationView(
       scrollController: _messagesScrollCtrl,
       messages: items,
       emptyText:
           'Start a conversation with ${widget.agent.name} or delegate a task below.',
+      emptyWidget: AnticChatWelcomeView(
+        cacheKey:
+            'ag:${widget.workspaceId}:${widget.agent.id}:${_activeConvId ?? 'new'}',
+        userName: ref.watch(appPrefsProvider).displayName,
+        subjectName: widget.agent.name,
+        recentConversationTitles: [
+          for (final c in agentRes?.conversations ?? const []) c.title,
+        ],
+        onGenerateGreeting: hasAvailableModels
+            ? (cancel) => ref
+                .read(modelHubControllerProvider(widget.workspaceId).notifier)
+                .generateWelcomeGreeting(
+                  userName: ref.read(appPrefsProvider).displayName,
+                  subjectName: widget.agent.name,
+                  recentTitles: [
+                    for (final c in agentRes?.conversations ?? const [])
+                      c.title,
+                  ],
+                  cancelToken: cancel,
+                )
+            : null,
+      ),
       isStreaming: showThinking,
       streamingModelLabel: modelLabel,
       streamingText: _streamingText,

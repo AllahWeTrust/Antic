@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
+import '../application/server/workspace_bundle_service.dart';
 import 'antic_server_store.dart';
 
 /// Pure-Dart headless ANTIC server (zero Flutter dependencies; AOT-compilable
@@ -45,6 +46,8 @@ class AnticServer {
     this.storeOverride,
     this.onListWorkspaces,
     this.onCreateWorkspace,
+    this.onOpenWorkspaceFolder,
+    this.onImportWorkspaceBundle,
     this.onUpdateWorkspace,
     this.onDeleteWorkspace,
     this.onGetHostPrefs,
@@ -89,6 +92,14 @@ class AnticServer {
     required String name,
     String? description,
   })? onCreateWorkspace;
+  final Future<Map<String, dynamic>> Function(String folderPath)?
+      onOpenWorkspaceFolder;
+  final Future<Map<String, dynamic>> Function({
+    required String name,
+    String? description,
+    required Map<String, dynamic> snapshot,
+    Map<String, String> filesBase64,
+  })? onImportWorkspaceBundle;
   final Future<Map<String, dynamic>?> Function(
     String id, {
     required String name,
@@ -981,7 +992,10 @@ class AnticServer {
 
         if (path == '/api/v1/auth/tokens' && req.method == 'GET') {
           final tokens = await _store!.listApiTokens();
-          await _sendJson(res, HttpStatus.ok, {'tokens': tokens});
+          await _sendJson(res, HttpStatus.ok, {
+            'accessToken': accessToken,
+            'tokens': tokens,
+          });
           return;
         }
 
@@ -1344,6 +1358,64 @@ class AnticServer {
             });
             return;
           }
+          if (onOpenWorkspaceFolder != null) {
+            final opened = await onOpenWorkspaceFolder!(folderPath);
+            broadcastHostWorkspacesChanged();
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'workspace': opened,
+            });
+            return;
+          }
+          String normPath(String raw) {
+            final cleaned = raw.trim().replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+            return Platform.isWindows ? cleaned.toLowerCase() : cleaned;
+          }
+          final targetNorm = normPath(folderPath);
+          final existingList = await _store!.listWorkspaces();
+          // 1. Reuse existing workspace if folder already registered.
+          for (final w in existingList) {
+            if (normPath(w['location']?.toString() ?? '') == targetNorm) {
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'apiVersion': 1,
+                'workspace': w,
+              });
+              return;
+            }
+          }
+          // 2. Check `.antic-workspace.json` inside folder to preserve original ID/name.
+          String? manifestId;
+          String? manifestName;
+          String? manifestDesc;
+          final manifestFile = File(
+            '$folderPath${Platform.pathSeparator}.antic-workspace.json',
+          );
+          if (await manifestFile.exists()) {
+            try {
+              final decoded = jsonDecode(await manifestFile.readAsString());
+              if (decoded is Map) {
+                final idVal = decoded['id']?.toString().trim() ?? '';
+                final nameVal = decoded['name']?.toString().trim() ?? '';
+                if (idVal.isNotEmpty) manifestId = idVal;
+                if (nameVal.isNotEmpty) manifestName = nameVal;
+                manifestDesc = decoded['description']?.toString().trim();
+              }
+            } catch (_) {}
+          }
+          if (manifestId != null) {
+            for (final w in existingList) {
+              if (w['id']?.toString() == manifestId) {
+                await _sendJson(res, HttpStatus.ok, {
+                  'service': 'antic',
+                  'apiVersion': 1,
+                  'workspace': w,
+                });
+                return;
+              }
+            }
+          }
           final folderName = folderPath
               .replaceAll(RegExp(r'[/\\]+$'), '')
               .split(RegExp(r'[/\\]'))
@@ -1352,16 +1424,117 @@ class AnticServer {
               .toLowerCase()
               .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
               .replaceAll(RegExp(r'^-|-$'), '');
-          final id =
+          final id = manifestId ??
               'ws-${slug.isEmpty ? 'folder' : slug}-${DateTime.now().millisecondsSinceEpoch}';
           final entry = {
             'id': id,
-            'name': folderName.isEmpty ? 'Workspace' : folderName,
+            'name': manifestName ?? (folderName.isEmpty ? 'Workspace' : folderName),
+            if (manifestDesc != null && manifestDesc.isNotEmpty)
+              'description': manifestDesc,
             'deployment': 'self_hosted',
             'location': folderPath,
             'createdAt': DateTime.now().toUtc().toIso8601String(),
           };
           await _store!.insertWorkspace(entry);
+          broadcastHostWorkspacesChanged();
+          await _sendJson(res, HttpStatus.created, {
+            'service': 'antic',
+            'apiVersion': 1,
+            'workspace': entry,
+          });
+          return;
+        }
+
+        if (path == '/api/v1/workspaces/import' && req.method == 'POST') {
+          final rawBody = await utf8.decoder.bind(req).join();
+          if (rawBody.trim().isEmpty) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Provide a workspace bundle JSON payload.',
+            });
+            return;
+          }
+          late final ParsedWorkspaceBundle parsed;
+          try {
+            parsed = WorkspaceBundleHelper.parseBundle(rawBody);
+          } catch (e) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': e.toString().replaceFirst('FormatException: ', ''),
+            });
+            return;
+          }
+          final decoded = jsonDecode(rawBody) as Map<String, dynamic>;
+          final overrideName = (decoded['name']?.toString() ?? '').trim();
+          final overrideDesc = decoded['description']?.toString().trim();
+          final finalName = overrideName.isNotEmpty ? overrideName : parsed.name;
+          final finalDesc = (overrideDesc != null && overrideDesc.isNotEmpty)
+              ? overrideDesc
+              : parsed.description;
+
+          if (onImportWorkspaceBundle != null) {
+            final imported = await onImportWorkspaceBundle!(
+              name: finalName,
+              description: finalDesc,
+              snapshot: parsed.snapshot,
+              filesBase64: parsed.filesBase64,
+            );
+            broadcastHostWorkspacesChanged();
+            await _sendJson(res, HttpStatus.created, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'workspace': imported,
+            });
+            return;
+          }
+
+          final slug = finalName
+              .toLowerCase()
+              .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+              .replaceAll(RegExp(r'^-|-$'), '');
+          final id =
+              'ws-${slug.isEmpty ? 'imported' : slug}-${DateTime.now().millisecondsSinceEpoch}';
+          final wsPath =
+              '${dataDir.path}${Platform.pathSeparator}workspaces${Platform.pathSeparator}$id';
+          final mediaDir = Directory('$wsPath${Platform.pathSeparator}media');
+          await Directory('$wsPath${Platform.pathSeparator}models')
+              .create(recursive: true);
+          await mediaDir.create(recursive: true);
+
+          final rewrittenFiles = <String, String>{};
+          for (final e in parsed.filesBase64.entries) {
+            final safeName = e.key
+                .replaceAll('\\', '/')
+                .split('/')
+                .last
+                .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+            if (safeName.isEmpty) continue;
+            try {
+              final bytes = base64Decode(e.value);
+              final dest = File('${mediaDir.path}${Platform.pathSeparator}$safeName');
+              await dest.writeAsBytes(bytes, flush: true);
+              rewrittenFiles[e.key] = dest.path;
+            } catch (_) {}
+          }
+
+          final rewrittenSnap = WorkspaceBundleHelper.rewriteSnapshotWorkspaceId(
+            parsed.snapshot,
+            id,
+            newWorkspaceName: finalName,
+            newWorkspaceDescription: finalDesc,
+            rewrittenFilePaths: rewrittenFiles,
+          );
+          final snapshotFile = File('$wsPath${Platform.pathSeparator}snapshot.json');
+          await snapshotFile.writeAsString(jsonEncode(rewrittenSnap));
+
+          final entry = {
+            'id': id,
+            'name': finalName,
+            if (finalDesc != null && finalDesc.isNotEmpty) 'description': finalDesc,
+            'deployment': 'self_hosted',
+            'location': wsPath,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+          };
+          await _store!.insertWorkspace(entry);
+          broadcastHostWorkspacesChanged();
           await _sendJson(res, HttpStatus.created, {
             'service': 'antic',
             'apiVersion': 1,
@@ -1683,6 +1856,8 @@ class AnticServer {
           await _sendJson(res, HttpStatus.ok, {
             'service': 'antic',
             'ok': true,
+            'runtimeId': 'antic-diffusers-v1',
+            'version': '1.0.0',
             'status': diffusersHost.isNotEmpty || _dynamicDiffusersHost.isNotEmpty
                 ? 'running_healthy'
                 : 'not_installed',
@@ -1690,16 +1865,26 @@ class AnticServer {
                 diffusersHost.isNotEmpty || _dynamicDiffusersHost.isNotEmpty
                 ? 'Running (External)'
                 : 'Not Installed',
+            'endpointUrl': _dynamicDiffusersHost.isNotEmpty
+                ? _dynamicDiffusersHost
+                : (diffusersHost.isNotEmpty
+                    ? diffusersHost
+                    : 'http://127.0.0.1:18420'),
             'activeEndpointUrl': _dynamicDiffusersHost.isNotEmpty
                 ? _dynamicDiffusersHost
                 : diffusersHost,
             'backend': 'cpu',
-            'hardware': {
+            'hardwareProfile': {
               'osName': Platform.operatingSystem,
               'osVersion': Platform.operatingSystemVersion,
+              'cpuArch': 'x86_64',
               'cpuCores': Platform.numberOfProcessors,
               'totalRamMb': 0,
+              'availableRamMb': 0,
+              'availableDiskBytes': 0,
               'gpus': const <Object>[],
+              'detectedAt': DateTime.now().toUtc().toIso8601String(),
+              'notes': const <String>[],
             },
             'installedPackages': const <String, String>{},
             'remoteWorkerUrl': '',

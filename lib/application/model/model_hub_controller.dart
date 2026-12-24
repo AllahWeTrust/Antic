@@ -3467,14 +3467,8 @@ class ModelHubController extends Notifier<ModelHubState> {
       } else {
         final streamBuf = StringBuffer();
         final reasoningBuf = StringBuffer();
-        final rawUserCtx = AnticRuntimePromptBuilder.userWorkspaceContext(
-          userName: userName,
-          workspaceName: workspaceName,
-        );
-        final composedRawSys = [
-          if (rawUserCtx.isNotEmpty) rawUserCtx,
-          if (systemPrompt.trim().isNotEmpty) systemPrompt.trim(),
-        ].join('\n\n');
+        // Raw Model mode stays 100% unopinionated (no hidden user/workspace prompt injection).
+        final composedRawSys = systemPrompt.trim();
         final response = await _gateway.executeInteraction(
           provider: provider,
           cancelToken: cancelToken,
@@ -4159,6 +4153,99 @@ class ModelHubController extends Notifier<ModelHubState> {
       );
       await _load();
       rethrow;
+    }
+  }
+
+  /// Generates a short, fresh 1-line pre-chat welcome greeting using the active
+  /// text model (with reasoning disabled & small token cap so it stays fast).
+  Future<String?> generateWelcomeGreeting({
+    WorkspaceModel? preferredModel,
+    required String userName,
+    String? subjectName,
+    List<String> recentTitles = const [],
+    CancelToken? cancelToken,
+  }) async {
+    final targetModel = preferredModel ??
+        state.models
+            .where((m) => m.inferenceStatus == InferenceConfigStatus.ready)
+            .firstOrNull ??
+        state.models.firstOrNull;
+    if (targetModel == null) return null;
+    final provider = targetModel.providerConnectionId == null
+        ? null
+        : state.providers
+            .where((p) => p.id == targetModel.providerConnectionId)
+            .firstOrNull;
+    if (provider == null) return null;
+    final caps = ModelCapabilitiesResolver.resolve(
+      targetModel,
+      connection: provider,
+    );
+    if (caps.supports(ModelModalityCapability.imageGeneration) &&
+        !caps.supports(ModelModalityCapability.textGeneration)) {
+      return null;
+    }
+
+    final hour = DateTime.now().hour;
+    final tod = hour >= 5 && hour < 12
+        ? 'morning'
+        : (hour >= 12 && hour < 18
+            ? 'afternoon'
+            : (hour >= 18 && hour < 23 ? 'evening' : 'late night'));
+    final cleanUser = userName.trim();
+    final cleanSubj = (subjectName ?? '').trim();
+    final topics = recentTitles
+        .map((t) => t.trim())
+        .where((t) {
+          final l = t.toLowerCase();
+          return l.isNotEmpty &&
+              l != 'new chat' &&
+              l != 'new model chat' &&
+              l != 'new conversation' &&
+              l != 'chat';
+        })
+        .take(3)
+        .toList();
+
+    final prompt = StringBuffer()
+      ..write('Write one short, natural, single-sentence chat greeting (max 12 words)')
+      ..write(cleanUser.isNotEmpty ? ' for $cleanUser' : '')
+      ..write(' ($tod).');
+    if (cleanSubj.isNotEmpty) {
+      prompt.write(' You are agent "$cleanSubj".');
+    }
+    if (topics.isNotEmpty) {
+      prompt.write(' Recent chats: ${topics.join(", ")}.');
+    }
+    prompt.write(' Return ONLY the greeting sentence, no quotes, no emojis, no explanation.');
+
+    try {
+      final res = await _gateway
+          .executeInteraction(
+            provider: provider,
+            cancelToken: cancelToken,
+            request: AnticInteractionRequest(
+              modelIdentifier: targetModel.modelIdentifier,
+              systemInstructions: '',
+              temperature: 0.8,
+              maxTokens: 48,
+              reasoning: const AnticReasoningConfig(enabled: false, effort: 'off'),
+              stream: false,
+              messages: [AnticInteractionMessage.human(prompt.toString())],
+            ),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (cancelToken?.isCancelled == true) return null;
+      final cleaned = _extractThinkTags(res.text)
+          .body
+          .replaceAll(RegExp(r'^["\u201C\u2018\s]+|["\u201D\u2019\s]+$'), '')
+          .split(RegExp(r'[\r\n]+'))
+          .first
+          .trim();
+      if (cleaned.length < 4 || cleaned.length > 140) return null;
+      return cleaned;
+    } catch (_) {
+      return null;
     }
   }
 }

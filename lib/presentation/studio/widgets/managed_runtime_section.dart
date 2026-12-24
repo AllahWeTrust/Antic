@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../application/app_prefs_provider.dart';
 import '../../../application/providers.dart';
 import '../../../application/server/remote_proxy_resolver.dart';
+import '../../../application/server/workspace_sync_bus.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
@@ -16,11 +20,16 @@ import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
 import '../../../infrastructure/runtime/managed_runtime_worker_script.dart';
 
-/// Infrastructure-only ANTIC Managed Inference Runtime management panel
+/// Unified, 100% DRY ANTIC Managed Inference Runtime management panel
 /// placed in Host / Workspace Settings (never inside model acquisition).
 ///
-/// Respects deployment boundaries: manages local host runtimes for Local
-/// workspaces, and clearly scopes Self-Hosted workspaces to their remote server.
+/// Renders the exact same controls, version picker, hardware scale sliders,
+/// remote GPU connector, and developer diagnostics on BOTH Local Desktop and
+/// Web/Remote workspaces:
+/// - Local Desktop: reads/mutates [managedRuntimeManagerProvider] directly.
+/// - Web / Remote: reads `/api/v1/runtime/status`, executes every control via
+///   `/api/v1/runtime/action`, and updates live over `runtime_changed`
+///   WebSocket events without refreshing.
 class ManagedRuntimeSection extends ConsumerStatefulWidget {
   const ManagedRuntimeSection({
     super.key,
@@ -52,11 +61,226 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   String? _draftTransformers;
   String? _draftTorch;
 
+  // Remote host live state (used when _isRemote is true)
+  ManagedRuntimeState? _remoteState;
+  bool _remoteLoading = false;
+  bool _remoteActionBusy = false;
+  bool _remoteCanManage = true;
+  String? _remoteFetchError;
+  StreamSubscription<void>? _remoteRuntimeSub;
+  Timer? _hardwareScaleDebounce;
+
+  bool get _isRemote => kIsWeb || widget.deployment != DeploymentType.local;
+  bool get _canMutate => !_isRemote || _remoteCanManage;
+
+  String get _effectiveHostLabel {
+    final trimmed = widget.remoteHostLabel.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    return kIsWeb ? Uri.base.origin : '';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isRemote) {
+      _remoteLoading = true;
+      _subscribeRemote();
+      Future.microtask(_refreshRemote);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ManagedRuntimeSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.workspaceId != widget.workspaceId ||
+        oldWidget.deployment != widget.deployment ||
+        oldWidget.remoteHostLabel != widget.remoteHostLabel) {
+      _remoteRuntimeSub?.cancel();
+      _remoteRuntimeSub = null;
+      _hardwareScaleDebounce?.cancel();
+      _remoteState = null;
+      _remoteFetchError = null;
+      if (_isRemote) {
+        _remoteLoading = true;
+        _subscribeRemote();
+        Future.microtask(_refreshRemote);
+      }
+    }
+  }
+
+  void _subscribeRemote() {
+    _remoteRuntimeSub?.cancel();
+    _remoteRuntimeSub = WorkspaceSyncBus.instance.remoteRuntimeChangedStream
+        .listen((_) {
+          if (mounted && _isRemote) {
+            _refreshRemote(silent: true);
+          }
+        });
+  }
+
   @override
   void dispose() {
+    _remoteRuntimeSub?.cancel();
+    _hardwareScaleDebounce?.cancel();
     _remoteUrlCtrl.dispose();
     _remoteKeyCtrl.dispose();
     super.dispose();
+  }
+
+  Future<({String origin, String token})?> _resolveHost() async {
+    final loc = _effectiveHostLabel;
+    if (loc.isEmpty) return null;
+    String origin;
+    try {
+      origin = parseServerAddress(loc).origin;
+    } catch (_) {
+      return null;
+    }
+    final ws = widget.workspaceId != null
+        ? await ref
+            .read(workspaceRepositoryProvider)
+            .findById(widget.workspaceId!)
+        : null;
+    final token = await RemoteProxyResolver.resolveAuthToken(
+      prefsStore: ref.read(appPrefsStoreProvider),
+      workspace: ws,
+      serverOrigin: origin,
+    );
+    return (origin: origin, token: token);
+  }
+
+  Future<void> _refreshRemote({bool silent = false}) async {
+    if (!mounted || !_isRemote) return;
+    if (!silent) {
+      setState(() {
+        _remoteLoading = _remoteState == null;
+        _remoteFetchError = null;
+      });
+    }
+    final host = await _resolveHost();
+    if (host == null) {
+      if (mounted) {
+        setState(() {
+          _remoteLoading = false;
+          _remoteFetchError =
+              'Invalid host address (${_effectiveHostLabel.isEmpty ? "empty" : _effectiveHostLabel}).';
+        });
+      }
+      return;
+    }
+    try {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 15),
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final res = await dio.get<dynamic>(
+        '${host.origin}/api/v1/runtime/status?_ts=${DateTime.now().millisecondsSinceEpoch}',
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+          },
+        ),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200 && res.data is Map) {
+        final map = Map<String, dynamic>.from(res.data as Map);
+        setState(() {
+          _remoteState = ManagedRuntimeState.fromLiveWireJson(map);
+          _remoteCanManage = map['canManage'] != false;
+          _remoteLoading = false;
+          _remoteFetchError = null;
+        });
+      } else {
+        setState(() {
+          _remoteLoading = false;
+          _remoteFetchError =
+              (res.data is Map ? (res.data as Map)['error']?.toString() : null) ??
+              'Host returned HTTP ${res.statusCode}';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _remoteLoading = false;
+        _remoteFetchError =
+            'Could not query host runtime: ${e.toString().replaceFirst('Exception: ', '')}';
+      });
+    }
+  }
+
+  Future<ManagedRuntimeState?> _runRemoteAction(
+    String action, {
+    Map<String, dynamic> extra = const {},
+    bool showBusy = true,
+    bool rethrowOnError = false,
+  }) async {
+    final host = await _resolveHost();
+    if (host == null || !mounted) return null;
+    if (showBusy) {
+      setState(() {
+        _remoteActionBusy = true;
+        _remoteFetchError = null;
+      });
+    }
+    try {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(minutes: 10),
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final res = await dio.post<dynamic>(
+        '${host.origin}/api/v1/runtime/action',
+        data: {'action': action, ...extra},
+        options: Options(
+          headers: {
+            'Accept': 'application/json',
+            if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+          },
+        ),
+      );
+      if (!mounted) return null;
+      if (res.statusCode == 200 && res.data is Map) {
+        final map = Map<String, dynamic>.from(res.data as Map);
+        final next = ManagedRuntimeState.fromLiveWireJson(map);
+        setState(() {
+          _remoteState = next;
+          _remoteCanManage = map['canManage'] != false;
+          _remoteActionBusy = false;
+          _remoteFetchError = null;
+        });
+        return next;
+      }
+      final err =
+          (res.data is Map ? (res.data as Map)['error']?.toString() : null) ??
+          'Action "$action" failed (HTTP ${res.statusCode}).';
+      if (rethrowOnError) {
+        if (mounted) setState(() => _remoteActionBusy = false);
+        throw Exception(err);
+      }
+      setState(() {
+        _remoteActionBusy = false;
+        _remoteFetchError = err;
+      });
+      return null;
+    } catch (e) {
+      if (rethrowOnError) {
+        if (mounted) setState(() => _remoteActionBusy = false);
+        rethrow;
+      }
+      if (mounted) {
+        setState(() {
+          _remoteActionBusy = false;
+          _remoteFetchError = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
+      return null;
+    }
   }
 
   String _fmtGb(int bytes) =>
@@ -76,6 +300,12 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   };
 
   Future<void> _installOrRepair({bool repair = false, bool update = false}) async {
+    if (_isRemote) {
+      await _runRemoteAction(
+        update ? 'update' : (repair ? 'repair' : 'install'),
+      );
+      return;
+    }
     final mgr = ref.read(managedRuntimeManagerProvider);
     final cancel = CancelToken();
     setState(() => _installCancel = cancel);
@@ -99,14 +329,176 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
     }
   }
 
+  Future<void> _startRuntime() async {
+    if (_isRemote) {
+      await _runRemoteAction('start');
+      return;
+    }
+    await ref.read(managedRuntimeManagerProvider).start();
+  }
+
+  Future<void> _stopRuntime() async {
+    if (_isRemote) {
+      await _runRemoteAction('stop');
+      return;
+    }
+    await ref.read(managedRuntimeManagerProvider).stop();
+  }
+
+  Future<void> _checkUpdates() async {
+    if (_isRemote) {
+      await _runRemoteAction('check_updates');
+      return;
+    }
+    await ref
+        .read(managedRuntimeManagerProvider)
+        .checkForUpdates(applyIfAutoUpdate: false);
+  }
+
+  Future<void> _setVersionPrefs(RuntimeVersionPreferences prefs) async {
+    if (_isRemote) {
+      setState(() {
+        _remoteState = (_remoteState ?? const ManagedRuntimeState()).copyWith(
+          versionPreferences: prefs,
+        );
+      });
+      await _runRemoteAction(
+        'set_version_prefs',
+        extra: {'preferences': prefs.toJson()},
+        showBusy: false,
+      );
+      return;
+    }
+    await ref.read(managedRuntimeManagerProvider).setVersionPreferences(prefs);
+  }
+
+  void _setHardwareScale(HardwareScaleConfig scale) {
+    if (_isRemote) {
+      setState(() {
+        _remoteState = (_remoteState ?? const ManagedRuntimeState()).copyWith(
+          hardwareScale: scale,
+        );
+      });
+      _hardwareScaleDebounce?.cancel();
+      _hardwareScaleDebounce = Timer(const Duration(milliseconds: 220), () {
+        if (!mounted) return;
+        _runRemoteAction(
+          'set_hardware_scale',
+          extra: {'hardwareScale': scale.toJson()},
+          showBusy: false,
+        );
+      });
+      return;
+    }
+    ref.read(managedRuntimeManagerProvider).setHardwareScale(scale);
+  }
+
+  Future<void> _uninstallRuntime() async {
+    final ok = await confirmAnticDelete(
+      context,
+      title: 'Uninstall Managed Runtime?',
+      message:
+          'Removes only ANTIC\'s isolated Python/Diffusers runtime. '
+          'Your downloaded model weights and Ollama models will NOT be deleted.',
+      confirmLabel: 'Uninstall',
+    );
+    if (!ok) return;
+    if (_isRemote) {
+      await _runRemoteAction('uninstall');
+      return;
+    }
+    await ref.read(managedRuntimeManagerProvider).uninstall();
+  }
+
+  Future<void> _disconnectRemoteGpu() async {
+    if (_isRemote) {
+      final next = await _runRemoteAction('disconnect_remote');
+      if (mounted && next != null) {
+        setState(() => _remoteGpuMessage = 'Switched back to host runtime.');
+      }
+      return;
+    }
+    await ref.read(managedRuntimeManagerProvider).disconnectRemoteGpuWorker();
+    if (mounted) {
+      setState(() => _remoteGpuMessage = 'Switched back to local runtime.');
+    }
+  }
+
+  Future<void> _connectRemoteGpu() async {
+    setState(() {
+      _connectingRemote = true;
+      _remoteGpuMessage = null;
+    });
+    try {
+      if (_isRemote) {
+        final next = await _runRemoteAction(
+          'connect_remote',
+          extra: {
+            'url': _remoteUrlCtrl.text.trim(),
+            'apiKey': _remoteKeyCtrl.text.trim(),
+          },
+          showBusy: false,
+          rethrowOnError: true,
+        );
+        if (mounted && next != null) {
+          final h = next.lastHealth;
+          setState(
+            () => _remoteGpuMessage = h != null
+                ? 'Connected (${h.device}, torch ${h.torchVersion}, diffusers ${h.diffusersVersion}).'
+                : 'Connected to remote GPU worker.',
+          );
+        }
+      } else {
+        final h = await ref
+            .read(managedRuntimeManagerProvider)
+            .connectRemoteGpuWorker(
+              url: _remoteUrlCtrl.text,
+              apiKey: _remoteKeyCtrl.text,
+            );
+        if (mounted) {
+          setState(
+            () => _remoteGpuMessage =
+                'Connected (${h.device}, torch ${h.torchVersion}, diffusers ${h.diffusersVersion}).',
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _remoteGpuMessage =
+              e.toString().replaceFirst('Exception: ', ''),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _connectingRemote = false);
+    }
+  }
+
   Future<void> _applySelectedVersions(ManagedRuntimeState rt) async {
-    final mgr = ref.read(managedRuntimeManagerProvider);
     final nextPrefs = rt.versionPreferences.copyWith(
       diffusersVersion: _draftDiffusers ?? rt.versionPreferences.diffusersVersion,
       transformersVersion:
           _draftTransformers ?? rt.versionPreferences.transformersVersion,
       torchVersion: _draftTorch ?? rt.versionPreferences.torchVersion,
     );
+    if (_isRemote) {
+      try {
+        await _runRemoteAction(
+          'upgrade_packages',
+          extra: {'preferences': nextPrefs.toJson()},
+        );
+      } finally {
+        if (mounted) {
+          setState(() {
+            _draftDiffusers = null;
+            _draftTransformers = null;
+            _draftTorch = null;
+          });
+        }
+      }
+      return;
+    }
+    final mgr = ref.read(managedRuntimeManagerProvider);
     final cancel = CancelToken();
     setState(() => _installCancel = cancel);
     try {
@@ -208,19 +600,24 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
-    if (widget.deployment != DeploymentType.local) {
-      return _RemoteHostRuntimePanel(
-        workspaceId: widget.workspaceId,
-        remoteHostLabel: widget.remoteHostLabel,
-      );
-    }
-    final asyncState = ref.watch(managedRuntimeStateProvider);
-    final rt = asyncState.asData?.value ??
-        ref.read(managedRuntimeManagerProvider).state;
-    final mgr = ref.read(managedRuntimeManagerProvider);
+    final rt = _isRemote
+        ? (_remoteState ?? const ManagedRuntimeState())
+        : (ref.watch(managedRuntimeStateProvider).asData?.value ??
+            ref.read(managedRuntimeManagerProvider).state);
     final hw = rt.hardwareProfile;
     final assess = rt.assessment;
     final statusCol = _statusColor(rt.status);
+    final isBusy = rt.status.isBusy || _remoteActionBusy;
+    final hostLabel = _effectiveHostLabel;
+    final subtitleText = _isRemote
+        ? (_remoteLoading && _remoteState == null
+            ? 'Connecting to workspace host ($hostLabel)…'
+            : (assess != null
+                ? '${assess.summary} · Host ($hostLabel)'
+                : 'Runs on workspace host ($hostLabel)'))
+        : (assess != null
+            ? '${assess.summary} · Shared across all local workspaces'
+            : 'Detecting local GPU, VRAM, and driver compatibility…');
 
     return Container(
       key: const ValueKey('managed-runtime-panel'),
@@ -257,29 +654,53 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   ),
                 ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: statusCol.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(AnticRadii.pill),
-                  border: Border.all(color: statusCol.withValues(alpha: 0.5)),
-                ),
-                child: Text(
-                  rt.status.label,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    color: statusCol,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: statusCol.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(AnticRadii.pill),
+                      border: Border.all(
+                        color: statusCol.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Text(
+                      _isRemote && _remoteLoading && _remoteState == null
+                          ? 'Checking…'
+                          : rt.status.label,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: statusCol,
+                      ),
+                    ),
                   ),
-                ),
+                  if (_isRemote) ...[
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Refresh host runtime status',
+                      icon: const Icon(Icons.refresh_rounded, size: 15),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 26,
+                        minHeight: 26,
+                      ),
+                      onPressed: isBusy ? null : _refreshRemote,
+                    ),
+                  ],
+                ],
               ),
             ],
           ),
           const SizedBox(height: 6),
           Text(
-            assess != null
-                ? '${assess.summary} · Shared across all local workspaces'
-                : 'Detecting local GPU, VRAM, and driver compatibility…',
+            subtitleText,
             style: TextStyle(fontSize: 11.5, color: AnticColors.textSecondary),
           ),
           if (assess != null &&
@@ -347,7 +768,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   ),
                   AnticButton(
                     label: 'Update Now',
-                    onPressed: rt.status.isBusy
+                    onPressed: isBusy || !_canMutate
                         ? null
                         : () => _installOrRepair(update: true),
                   ),
@@ -356,40 +777,39 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
             ),
           ],
           const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Auto-update runtime packages',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                        color: AnticColors.textPrimary,
-                      ),
-                    ),
-                    Text(
-                      'Automatically upgrades Diffusers & Transformers when newer model architectures require them.',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: AnticColors.textMuted,
-                      ),
-                    ),
-                  ],
+          Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              key: const ValueKey('managed-rt-auto-update-switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(
+                'Auto-update runtime packages',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: AnticColors.textPrimary,
                 ),
               ),
-              Switch(
-                key: const ValueKey('managed-rt-auto-update-switch'),
-                value: rt.versionPreferences.autoUpdate,
-                onChanged: (v) => mgr.setVersionPreferences(
-                  rt.versionPreferences.copyWith(autoUpdate: v),
+              subtitle: Text(
+                'Automatically upgrades Diffusers & Transformers when newer model architectures require them.',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: AnticColors.textMuted,
                 ),
               ),
-            ],
+              value: rt.versionPreferences.autoUpdate,
+              onChanged: _canMutate
+                  ? (v) => _setVersionPrefs(
+                      rt.versionPreferences.copyWith(autoUpdate: v),
+                    )
+                  : null,
+            ),
           ),
-          if (assess != null && assess.blockingIssues.isNotEmpty) ...[
+          if (_remoteFetchError != null) ...[
+            const SizedBox(height: 6),
+            InlineMessage.error(_remoteFetchError!),
+          ] else if (assess != null && assess.blockingIssues.isNotEmpty) ...[
             const SizedBox(height: 6),
             InlineMessage.error(assess.blockingIssues.join(' ')),
           ] else if (rt.lastError != null && rt.lastError!.isNotEmpty) ...[
@@ -465,7 +885,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              if (!rt.status.isInstalled && !rt.status.isBusy)
+              if (_canMutate && !rt.status.isInstalled && !isBusy)
                 AnticButton(
                   key: const ValueKey('managed-rt-install-btn'),
                   label: 'Install Runtime',
@@ -474,20 +894,24 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                       ? () => _installOrRepair(repair: false)
                       : null,
                 ),
-              if (rt.status == ManagedRuntimeStatus.installedStopped)
+              if (_canMutate &&
+                  rt.status == ManagedRuntimeStatus.installedStopped)
                 AnticButton(
                   label: 'Start Runtime',
                   icon: Icons.play_arrow_rounded,
-                  onPressed: () => mgr.start(),
+                  busy: _remoteActionBusy,
+                  onPressed: isBusy ? null : _startRuntime,
                 ),
-              if (rt.status == ManagedRuntimeStatus.runningHealthy)
+              if (_canMutate &&
+                  rt.status == ManagedRuntimeStatus.runningHealthy)
                 AnticButton(
                   label: 'Stop Runtime',
                   icon: Icons.stop_rounded,
                   variant: AnticButtonVariant.outline,
-                  onPressed: () => mgr.stop(),
+                  busy: _remoteActionBusy,
+                  onPressed: isBusy ? null : _stopRuntime,
                 ),
-              if (rt.status.isInstalled && !rt.status.isBusy)
+              if (_canMutate && rt.status.isInstalled && !isBusy)
                 AnticButton(
                   key: const ValueKey('managed-rt-update-btn'),
                   label: 'Update',
@@ -495,84 +919,78 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   variant: AnticButtonVariant.outline,
                   onPressed: () => _installOrRepair(update: true),
                 ),
-              if (!rt.status.isBusy)
+              if (_canMutate && !isBusy)
                 AnticButton(
                   key: const ValueKey('managed-rt-check-updates-btn'),
                   label: rt.checkingUpdates ? 'Checking…' : 'Check Updates',
                   icon: Icons.refresh_rounded,
                   variant: AnticButtonVariant.ghost,
-                  onPressed: rt.checkingUpdates
-                      ? null
-                      : () => mgr.checkForUpdates(applyIfAutoUpdate: false),
+                  onPressed: rt.checkingUpdates ? null : _checkUpdates,
                 ),
-              AnticButton(
-                key: const ValueKey('managed-rt-versions-btn'),
-                label: _showVersionPicker ? 'Hide Versions' : 'Versions',
-                icon: Icons.tune_rounded,
-                variant: AnticButtonVariant.ghost,
-                onPressed: () {
-                  final opening = !_showVersionPicker;
-                  setState(() => _showVersionPicker = opening);
-                  if (opening && rt.availableVersions.isEmpty) {
-                    mgr.checkForUpdates(applyIfAutoUpdate: false);
-                  }
-                },
-              ),
-              AnticButton(
-                key: const ValueKey('managed-rt-hw-scale-btn'),
-                label: _showHardwareScale
-                    ? 'Hide Hardware Scale'
-                    : (rt.hardwareScale.hasOverrides
-                        ? 'Hardware Scale (Custom)'
-                        : 'Hardware Scale'),
-                icon: Icons.speed_rounded,
-                variant: AnticButtonVariant.ghost,
-                onPressed: () =>
-                    setState(() => _showHardwareScale = !_showHardwareScale),
-              ),
-              AnticButton(
-                key: const ValueKey('managed-rt-remote-gpu-btn'),
-                label: _showRemoteGpu
-                    ? 'Hide Remote GPU'
-                    : (rt.isUsingRemoteWorker
-                        ? 'Remote GPU (Connected)'
-                        : 'Remote GPU'),
-                icon: Icons.cloud_outlined,
-                variant: AnticButtonVariant.ghost,
-                onPressed: () {
-                  final opening = !_showRemoteGpu;
-                  if (opening && _remoteUrlCtrl.text.isEmpty && rt.remoteWorkerUrl.isNotEmpty) {
-                    _remoteUrlCtrl.text = rt.remoteWorkerUrl;
-                    _remoteKeyCtrl.text = rt.remoteWorkerApiKey;
-                  }
-                  setState(() => _showRemoteGpu = opening);
-                },
-              ),
-              if (rt.status == ManagedRuntimeStatus.degraded ||
-                  rt.status == ManagedRuntimeStatus.error ||
-                  (rt.status.isInstalled && !rt.status.isBusy))
+              if (_canMutate)
+                AnticButton(
+                  key: const ValueKey('managed-rt-versions-btn'),
+                  label: _showVersionPicker ? 'Hide Versions' : 'Versions',
+                  icon: Icons.tune_rounded,
+                  variant: AnticButtonVariant.ghost,
+                  onPressed: () {
+                    final opening = !_showVersionPicker;
+                    setState(() => _showVersionPicker = opening);
+                    if (opening && rt.availableVersions.isEmpty) {
+                      _checkUpdates();
+                    }
+                  },
+                ),
+              if (_canMutate)
+                AnticButton(
+                  key: const ValueKey('managed-rt-hw-scale-btn'),
+                  label: _showHardwareScale
+                      ? 'Hide Hardware Scale'
+                      : (rt.hardwareScale.hasOverrides
+                          ? 'Hardware Scale (Custom)'
+                          : 'Hardware Scale'),
+                  icon: Icons.speed_rounded,
+                  variant: AnticButtonVariant.ghost,
+                  onPressed: () =>
+                      setState(() => _showHardwareScale = !_showHardwareScale),
+                ),
+              if (_canMutate)
+                AnticButton(
+                  key: const ValueKey('managed-rt-remote-gpu-btn'),
+                  label: _showRemoteGpu
+                      ? 'Hide Remote GPU'
+                      : (rt.isUsingRemoteWorker
+                          ? 'Remote GPU (Connected)'
+                          : 'Remote GPU'),
+                  icon: Icons.cloud_outlined,
+                  variant: AnticButtonVariant.ghost,
+                  onPressed: () {
+                    final opening = !_showRemoteGpu;
+                    if (opening &&
+                        _remoteUrlCtrl.text.isEmpty &&
+                        rt.remoteWorkerUrl.isNotEmpty) {
+                      _remoteUrlCtrl.text = rt.remoteWorkerUrl;
+                      _remoteKeyCtrl.text = rt.remoteWorkerApiKey;
+                    }
+                    setState(() => _showRemoteGpu = opening);
+                  },
+                ),
+              if (_canMutate &&
+                  (rt.status == ManagedRuntimeStatus.degraded ||
+                      rt.status == ManagedRuntimeStatus.error ||
+                      (rt.status.isInstalled && !isBusy)))
                 AnticButton(
                   label: 'Repair',
                   icon: Icons.build_rounded,
                   variant: AnticButtonVariant.outline,
-                  onPressed: () => _installOrRepair(repair: true),
+                  onPressed: isBusy ? null : () => _installOrRepair(repair: true),
                 ),
-              if (rt.status.isInstalled && !rt.status.isBusy)
+              if (_canMutate && rt.status.isInstalled && !isBusy)
                 AnticButton(
                   label: 'Uninstall',
                   icon: Icons.delete_outline_rounded,
                   variant: AnticButtonVariant.ghost,
-                  onPressed: () async {
-                    final ok = await confirmAnticDelete(
-                      context,
-                      title: 'Uninstall Managed Runtime?',
-                      message:
-                          'Removes only ANTIC\'s isolated Python/Diffusers runtime. '
-                          'Your downloaded model weights and Ollama models will NOT be deleted.',
-                      confirmLabel: 'Uninstall',
-                    );
-                    if (ok) await mgr.uninstall();
-                  },
+                  onPressed: _uninstallRuntime,
                 ),
               AnticButton(
                 label: _showDiagnostics ? 'Hide Diagnostics' : 'Diagnostics',
@@ -617,7 +1035,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
               selectedValue:
                   _draftDiffusers ?? rt.versionPreferences.diffusersVersion,
               available: rt.availableVersions['diffusers'] ?? const [],
-              enabled: !rt.status.isBusy,
+              enabled: !isBusy && _canMutate,
               onChanged: (v) => setState(() => _draftDiffusers = v),
             ),
             const SizedBox(height: 6),
@@ -627,7 +1045,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
               selectedValue: _draftTransformers ??
                   rt.versionPreferences.transformersVersion,
               available: rt.availableVersions['transformers'] ?? const [],
-              enabled: !rt.status.isBusy,
+              enabled: !isBusy && _canMutate,
               onChanged: (v) => setState(() => _draftTransformers = v),
             ),
             const SizedBox(height: 6),
@@ -637,7 +1055,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
               selectedValue:
                   _draftTorch ?? rt.versionPreferences.torchVersion,
               available: rt.availableVersions['torch'] ?? const [],
-              enabled: !rt.status.isBusy,
+              enabled: !isBusy && _canMutate,
               onChanged: (v) => setState(() => _draftTorch = v),
             ),
             const SizedBox(height: 8),
@@ -647,7 +1065,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                 AnticButton(
                   label: 'Reset to Latest',
                   variant: AnticButtonVariant.ghost,
-                  onPressed: rt.status.isBusy
+                  onPressed: isBusy
                       ? null
                       : () {
                           setState(() {
@@ -664,13 +1082,13 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                       ? 'Apply & Upgrade'
                       : 'Save Versions',
                   icon: Icons.check_rounded,
-                  onPressed: rt.status.isBusy
+                  onPressed: isBusy
                       ? null
                       : () async {
                           if (rt.status.isInstalled) {
                             await _applySelectedVersions(rt);
                           } else {
-                            await mgr.setVersionPreferences(
+                            await _setVersionPrefs(
                               rt.versionPreferences.copyWith(
                                 diffusersVersion: _draftDiffusers ??
                                     rt.versionPreferences.diffusersVersion,
@@ -707,7 +1125,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   AnticButton(
                     label: 'Reset to Auto',
                     variant: AnticButtonVariant.ghost,
-                    onPressed: () => mgr.setHardwareScale(
+                    onPressed: () => _setHardwareScale(
                       const HardwareScaleConfig(),
                     ),
                   ),
@@ -765,7 +1183,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                             max: 128,
                             divisions: 32,
                             label: '+${scale.extraMemoryGb.toStringAsFixed(0)} GB',
-                            onChanged: (v) => mgr.setHardwareScale(
+                            onChanged: (v) => _setHardwareScale(
                               scale.copyWith(extraMemoryGb: v),
                             ),
                           ),
@@ -795,7 +1213,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                             label: scale.vramOverrideGb > 0
                                 ? '${scale.vramOverrideGb.toStringAsFixed(0)} GB'
                                 : 'Auto',
-                            onChanged: (v) => mgr.setHardwareScale(
+                            onChanged: (v) => _setHardwareScale(
                               scale.copyWith(vramOverrideGb: v),
                             ),
                           ),
@@ -823,7 +1241,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                             max: 100,
                             divisions: 10,
                             label: '${scale.ramBudgetPercent.clamp(50, 100)}%',
-                            onChanged: (v) => mgr.setHardwareScale(
+                            onChanged: (v) => _setHardwareScale(
                               scale.copyWith(ramBudgetPercent: v.round()),
                             ),
                           ),
@@ -856,18 +1274,13 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   AnticButton(
                     label: 'Disconnect (Use Local)',
                     variant: AnticButtonVariant.ghost,
-                    onPressed: () async {
-                      await mgr.disconnectRemoteGpuWorker();
-                      if (mounted) {
-                        setState(() => _remoteGpuMessage = 'Switched back to local runtime.');
-                      }
-                    },
+                    onPressed: _disconnectRemoteGpu,
                   ),
               ],
             ),
             const SizedBox(height: 4),
             Text(
-              'Keep your Local Workspace on this machine while running Diffusers inference '
+              'Keep your Workspace on the host while running Diffusers inference '
               'on a rented GPU (RunPod, Vast.ai, Lambda, or SSH tunnel).',
               style: TextStyle(fontSize: 10.5, color: AnticColors.textMuted),
             ),
@@ -914,33 +1327,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   label: 'Test & Connect GPU',
                   icon: Icons.link_rounded,
                   busy: _connectingRemote,
-                  onPressed: () async {
-                    setState(() {
-                      _connectingRemote = true;
-                      _remoteGpuMessage = null;
-                    });
-                    try {
-                      final h = await mgr.connectRemoteGpuWorker(
-                        url: _remoteUrlCtrl.text,
-                        apiKey: _remoteKeyCtrl.text,
-                      );
-                      if (mounted) {
-                        setState(
-                          () => _remoteGpuMessage =
-                              'Connected (${h.device}, torch ${h.torchVersion}, diffusers ${h.diffusersVersion}).',
-                        );
-                      }
-                    } catch (e) {
-                      if (mounted) {
-                        setState(
-                          () => _remoteGpuMessage =
-                              e.toString().replaceFirst('Exception: ', ''),
-                        );
-                      }
-                    } finally {
-                      if (mounted) setState(() => _connectingRemote = false);
-                    }
-                  },
+                  onPressed: _connectRemoteGpu,
                 ),
                 AnticButton(
                   label: 'Copy Worker Script',
@@ -983,7 +1370,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
               'Backend: ${rt.backend.label}\n'
               'Install Path: ${rt.installPath.isEmpty ? "(not installed)" : rt.installPath}\n'
               'Wheel Cache: ${rt.wheelCachePath.isEmpty ? "(default)" : rt.wheelCachePath}\n'
-              'Endpoint: ${rt.endpointUrl}\n'
+              'Endpoint: ${rt.activeEndpointUrl}\n'
               'Host: ${hw != null ? "${hw.osName} (${hw.cpuArch}, ${hw.cpuCores} cores, ${hw.totalRamGb.toStringAsFixed(0)} GB RAM, ${hw.availableDiskGb.toStringAsFixed(1)} GB free)" : "probing…"}',
               style: TextStyle(
                 fontSize: 10.5,
@@ -1006,491 +1393,6 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                     rt.logs.reversed.take(30).toList().reversed.join('\n'),
                     style: TextStyle(
                       fontSize: 10,
-                      fontFamily: 'monospace',
-                      color: AnticColors.textSecondary,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// Interactive Host Inference Runtime controller for Web & remote workspaces.
-/// Queries `/api/v1/runtime/status` and executes install/start/stop/update/
-/// repair/remote-GPU actions directly on the connected workspace host via
-/// `/api/v1/runtime/action`.
-class _RemoteHostRuntimePanel extends ConsumerStatefulWidget {
-  const _RemoteHostRuntimePanel({
-    required this.workspaceId,
-    required this.remoteHostLabel,
-  });
-
-  final String? workspaceId;
-  final String remoteHostLabel;
-
-  @override
-  ConsumerState<_RemoteHostRuntimePanel> createState() =>
-      _RemoteHostRuntimePanelState();
-}
-
-class _RemoteHostRuntimePanelState
-    extends ConsumerState<_RemoteHostRuntimePanel> {
-  bool _loading = true;
-  bool _busy = false;
-  bool _showRemoteGpu = false;
-  bool _showLogs = false;
-  String? _error;
-  Map<String, dynamic>? _data;
-  final _remoteUrlCtrl = TextEditingController();
-  final _remoteKeyCtrl = TextEditingController();
-
-  @override
-  void initState() {
-    super.initState();
-    Future.microtask(_refresh);
-  }
-
-  @override
-  void dispose() {
-    _remoteUrlCtrl.dispose();
-    _remoteKeyCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<({String origin, String token})?> _resolveHost() async {
-    final loc = widget.remoteHostLabel.trim();
-    if (loc.isEmpty) return null;
-    String origin;
-    try {
-      origin = parseServerAddress(loc).origin;
-    } catch (_) {
-      return null;
-    }
-    final ws = widget.workspaceId != null
-        ? await ref
-            .read(workspaceRepositoryProvider)
-            .findById(widget.workspaceId!)
-        : null;
-    final token = await RemoteProxyResolver.resolveAuthToken(
-      prefsStore: ref.read(appPrefsStoreProvider),
-      workspace: ws,
-      serverOrigin: origin,
-    );
-    return (origin: origin, token: token);
-  }
-
-  Future<void> _refresh() async {
-    if (!mounted) return;
-    setState(() {
-      _loading = _data == null;
-      _error = null;
-    });
-    final host = await _resolveHost();
-    if (host == null) {
-      if (mounted) {
-        setState(() {
-          _loading = false;
-          _error = 'Invalid host address (${widget.remoteHostLabel}).';
-        });
-      }
-      return;
-    }
-    try {
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 8),
-          receiveTimeout: const Duration(seconds: 15),
-          validateStatus: (s) => s != null && s < 600,
-        ),
-      );
-      final res = await dio.get<dynamic>(
-        '${host.origin}/api/v1/runtime/status?_ts=${DateTime.now().millisecondsSinceEpoch}',
-        options: Options(
-          headers: {
-            'Accept': 'application/json',
-            if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
-          },
-        ),
-      );
-      if (!mounted) return;
-      if (res.statusCode == 200 && res.data is Map) {
-        setState(() {
-          _data = Map<String, dynamic>.from(res.data as Map);
-          _loading = false;
-          _error = null;
-        });
-      } else {
-        setState(() {
-          _loading = false;
-          _error = (res.data is Map ? (res.data as Map)['error']?.toString() : null) ??
-              'Host returned HTTP ${res.statusCode}';
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = 'Could not query host runtime: ${e.toString().replaceFirst('Exception: ', '')}';
-      });
-    }
-  }
-
-  Future<void> _runAction(
-    String action, {
-    Map<String, dynamic> extra = const {},
-  }) async {
-    final host = await _resolveHost();
-    if (host == null || !mounted) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 10),
-          receiveTimeout: const Duration(minutes: 10),
-          validateStatus: (s) => s != null && s < 600,
-        ),
-      );
-      final res = await dio.post<dynamic>(
-        '${host.origin}/api/v1/runtime/action',
-        data: {'action': action, ...extra},
-        options: Options(
-          headers: {
-            'Accept': 'application/json',
-            if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
-          },
-        ),
-      );
-      if (!mounted) return;
-      if (res.statusCode == 200 && res.data is Map) {
-        setState(() {
-          _data = Map<String, dynamic>.from(res.data as Map);
-          _busy = false;
-          _error = null;
-        });
-      } else {
-        setState(() {
-          _busy = false;
-          _error = (res.data is Map ? (res.data as Map)['error']?.toString() : null) ??
-              'Action "$action" failed (HTTP ${res.statusCode}).';
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = e.toString().replaceFirst('Exception: ', '');
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    AnticColors.of(context);
-    final statusWire = _data?['status']?.toString() ?? 'not_installed';
-    final status = ManagedRuntimeStatus.fromWire(statusWire);
-    final statusLabel = _data?['statusLabel']?.toString() ?? status.label;
-    final canManage = _data?['canManage'] == true;
-    final activeEndpoint = _data?['activeEndpointUrl']?.toString() ?? '';
-    final remoteWorkerUrl = _data?['remoteWorkerUrl']?.toString() ?? '';
-    final hostLastError = _data?['lastError']?.toString();
-    final hw = _data?['hardware'] is Map
-        ? Map<String, dynamic>.from(_data!['hardware'] as Map)
-        : null;
-    final pkgs = _data?['installedPackages'] is Map
-        ? Map<String, dynamic>.from(_data!['installedPackages'] as Map)
-        : const <String, dynamic>{};
-    final logs = _data?['logs'] is List
-        ? (_data!['logs'] as List).map((e) => e.toString()).toList()
-        : const <String>[];
-
-    final statusCol = switch (status) {
-      ManagedRuntimeStatus.runningHealthy => AnticColors.emerald,
-      ManagedRuntimeStatus.installedStopped => AnticColors.softEmerald,
-      ManagedRuntimeStatus.installing ||
-      ManagedRuntimeStatus.starting ||
-      ManagedRuntimeStatus.updating ||
-      ManagedRuntimeStatus.repairing => AnticColors.heritageGold,
-      ManagedRuntimeStatus.degraded ||
-      ManagedRuntimeStatus.error ||
-      ManagedRuntimeStatus.unsupportedHardware => AnticColors.danger,
-      _ => AnticColors.textMuted,
-    };
-
-    final gpus = hw?['gpus'] is List
-        ? (hw!['gpus'] as List).whereType<Map>().toList()
-        : const <Map>[];
-    final hwSummary = hw == null
-        ? null
-        : [
-            if ((hw['osName']?.toString() ?? '').isNotEmpty)
-              hw['osName'].toString().toUpperCase(),
-            if ((hw['cpuCores'] as num? ?? 0) > 0) '${hw['cpuCores']} CPU cores',
-            if ((hw['totalRamMb'] as num? ?? 0) > 0)
-              '${((hw['totalRamMb'] as num) / 1024).toStringAsFixed(0)} GB RAM',
-            if (gpus.isNotEmpty)
-              gpus
-                  .map(
-                    (g) =>
-                        '${g['name'] ?? 'GPU'}${(g['vramMb'] as num? ?? 0) > 0 ? ' (${((g['vramMb'] as num) / 1024).toStringAsFixed(0)} GB)' : ''}',
-                  )
-                  .join(', '),
-          ].join(' · ');
-
-    return Container(
-      key: const ValueKey('managed-runtime-panel'),
-      padding: const EdgeInsets.all(Gap.md),
-      decoration: BoxDecoration(
-        color: AnticColors.surfaceInput,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AnticColors.hairline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.dns_outlined, size: 16, color: AnticColors.emerald),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'Host Inference Runtimes',
-                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: statusCol.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(AnticRadii.pill),
-                      border: Border.all(
-                        color: statusCol.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: Text(
-                      _loading ? 'Checking…' : statusLabel,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: statusCol,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: 'Refresh host runtime status',
-                    icon: const Icon(Icons.refresh_rounded, size: 16),
-                    onPressed: _busy ? null : _refresh,
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Runs on workspace host (${widget.remoteHostLabel}) — configurable directly from Web.',
-            style: TextStyle(fontSize: 11.5, color: AnticColors.textSecondary),
-          ),
-          if (hwSummary != null && hwSummary.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Host Hardware: $hwSummary',
-              style: TextStyle(
-                fontSize: 11.5,
-                color: AnticColors.textPrimary,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-          if (activeEndpoint.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Active Runtime Endpoint: $activeEndpoint',
-              style: TextStyle(
-                fontSize: 11,
-                fontFamily: 'monospace',
-                color: AnticColors.textMuted,
-              ),
-            ),
-          ],
-          if (pkgs.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Packages: ${pkgs.entries.map((e) => '${e.key} ${e.value}').join(' · ')}',
-              style: TextStyle(fontSize: 11, color: AnticColors.textMuted),
-            ),
-          ],
-          if (_error != null || (hostLastError != null && hostLastError.isNotEmpty)) ...[
-            const SizedBox(height: Gap.sm),
-            InlineMessage.error(_error ?? hostLastError!),
-          ],
-          if (canManage) ...[
-            const SizedBox(height: Gap.md),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (!status.isInstalled)
-                  AnticButton(
-                    key: const ValueKey('remote-runtime-install'),
-                    label: 'Install Runtime on Host',
-                    icon: Icons.download_rounded,
-                    busy: _busy,
-                    onPressed: _busy ? null : () => _runAction('install'),
-                  )
-                else if (status != ManagedRuntimeStatus.runningHealthy)
-                  AnticButton(
-                    key: const ValueKey('remote-runtime-start'),
-                    label: 'Start Runtime',
-                    icon: Icons.play_arrow_rounded,
-                    busy: _busy,
-                    onPressed: _busy ? null : () => _runAction('start'),
-                  )
-                else
-                  AnticButton(
-                    key: const ValueKey('remote-runtime-stop'),
-                    label: 'Stop Runtime',
-                    icon: Icons.stop_rounded,
-                    variant: AnticButtonVariant.outline,
-                    busy: _busy,
-                    onPressed: _busy ? null : () => _runAction('stop'),
-                  ),
-                if (status.isInstalled) ...[
-                  AnticButton(
-                    label: 'Update',
-                    icon: Icons.system_update_alt_rounded,
-                    variant: AnticButtonVariant.outline,
-                    onPressed: _busy ? null : () => _runAction('update'),
-                  ),
-                  AnticButton(
-                    label: 'Repair',
-                    icon: Icons.build_outlined,
-                    variant: AnticButtonVariant.outline,
-                    onPressed: _busy ? null : () => _runAction('repair'),
-                  ),
-                ],
-                AnticButton(
-                  label: _showRemoteGpu ? 'Hide Remote GPU' : 'Remote GPU Worker',
-                  icon: Icons.cloud_outlined,
-                  variant: AnticButtonVariant.ghost,
-                  onPressed: () =>
-                      setState(() => _showRemoteGpu = !_showRemoteGpu),
-                ),
-                if (logs.isNotEmpty)
-                  AnticButton(
-                    label: _showLogs ? 'Hide Logs' : 'Host Logs',
-                    icon: Icons.terminal_rounded,
-                    variant: AnticButtonVariant.ghost,
-                    onPressed: () => setState(() => _showLogs = !_showLogs),
-                  ),
-              ],
-            ),
-            if (_showRemoteGpu) ...[
-              const SizedBox(height: Gap.sm),
-              Container(
-                padding: const EdgeInsets.all(Gap.sm),
-                decoration: BoxDecoration(
-                  color: AnticColors.obsidian.withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AnticColors.hairline),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (remoteWorkerUrl.isNotEmpty) ...[
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Connected Remote GPU: $remoteWorkerUrl',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: AnticColors.emerald,
-                              ),
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: _busy
-                                ? null
-                                : () => _runAction('disconnect_remote'),
-                            child: const Text('Disconnect'),
-                          ),
-                        ],
-                      ),
-                    ] else ...[
-                      TextField(
-                        controller: _remoteUrlCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Remote GPU Worker URL',
-                          hintText: 'https://gpu-worker.yourdomain.com',
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _remoteKeyCtrl,
-                        obscureText: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Worker API Key (optional)',
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: AnticButton(
-                          label: 'Connect Remote GPU',
-                          icon: Icons.link_rounded,
-                          busy: _busy,
-                          onPressed: _busy
-                              ? null
-                              : () => _runAction(
-                                    'connect_remote',
-                                    extra: {
-                                      'url': _remoteUrlCtrl.text.trim(),
-                                      'apiKey': _remoteKeyCtrl.text.trim(),
-                                    },
-                                  ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-            if (_showLogs && logs.isNotEmpty) ...[
-              const SizedBox(height: Gap.sm),
-              Container(
-                constraints: const BoxConstraints(maxHeight: 140),
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: AnticColors.obsidian,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: AnticColors.hairline),
-                ),
-                child: SingleChildScrollView(
-                  child: SelectableText(
-                    logs.join('\n'),
-                    style: TextStyle(
-                      fontSize: 10.5,
                       fontFamily: 'monospace',
                       color: AnticColors.textSecondary,
                     ),

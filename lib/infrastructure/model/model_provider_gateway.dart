@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -486,14 +487,64 @@ class ModelProviderGateway {
           final decodedStream = const Utf8Decoder(
             allowMalformed: true,
           ).bind(stream);
-          await for (final textChunk in decodedStream) {
-            lineBuf += textChunk;
-            final lines = lineBuf.split('\n');
-            lineBuf = lines.removeLast();
-            for (final line in lines) {
-              handleStreamLine(line);
-            }
+          final streamDone = Completer<void>();
+          late final StreamSubscription<String> sub;
+          sub = decodedStream.listen(
+            (textChunk) {
+              if (cancelToken?.isCancelled == true) {
+                unawaited(sub.cancel());
+                if (!streamDone.isCompleted) {
+                  streamDone.completeError(
+                    DioException.requestCancelled(
+                      requestOptions: RequestOptions(path: prepared.url),
+                      reason: cancelToken!.cancelError ?? 'Cancelled',
+                    ),
+                  );
+                }
+                return;
+              }
+              try {
+                lineBuf += textChunk;
+                final lines = lineBuf.split('\n');
+                lineBuf = lines.removeLast();
+                for (final line in lines) {
+                  handleStreamLine(line);
+                }
+              } catch (e, st) {
+                unawaited(sub.cancel());
+                if (!streamDone.isCompleted) {
+                  streamDone.completeError(e, st);
+                }
+              }
+            },
+            onError: (Object e, StackTrace st) {
+              if (!streamDone.isCompleted) {
+                streamDone.completeError(e, st);
+              }
+            },
+            onDone: () {
+              if (!streamDone.isCompleted) {
+                streamDone.complete();
+              }
+            },
+            cancelOnError: true,
+          );
+          if (cancelToken != null) {
+            unawaited(
+              cancelToken.whenCancel.then((err) {
+                unawaited(sub.cancel());
+                if (!streamDone.isCompleted) {
+                  streamDone.completeError(
+                    DioException.requestCancelled(
+                      requestOptions: RequestOptions(path: prepared.url),
+                      reason: err,
+                    ),
+                  );
+                }
+              }),
+            );
           }
+          await streamDone.future;
           // Preserve cancellation semantics on Web where AbortError closes the
           // stream without throwing.
           if (cancelToken?.isCancelled == true) {

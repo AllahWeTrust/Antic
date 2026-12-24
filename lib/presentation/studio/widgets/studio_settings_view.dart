@@ -271,32 +271,40 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
               ],
 
               // 5. Inference Runtimes & Diagnostics (advanced infrastructure)
-              AnticPanel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      'Inference Runtimes & Diagnostics',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
+              if (!kIsWeb ||
+                  widget.workspace != null ||
+                  ref.watch(webAuthSessionProvider).serverBacked) ...[
+                AnticPanel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Inference Runtimes & Diagnostics',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: Gap.xs),
-                    Text(
-                      'ANTIC manages inference runtimes automatically under the hood. Inspect status, hardware compatibility, logs, repair, or uninstall here.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: Gap.md),
-                    ManagedRuntimeSection(
-                      deployment:
-                          widget.workspace?.deployment ?? DeploymentType.local,
-                      remoteHostLabel: widget.workspace?.location ?? '',
-                    ),
-                  ],
+                      const SizedBox(height: Gap.xs),
+                      Text(
+                        'ANTIC manages inference runtimes automatically under the hood. Inspect status, hardware compatibility, logs, repair, or uninstall here.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: Gap.md),
+                      ManagedRuntimeSection(
+                        workspaceId: widget.workspace?.id,
+                        deployment: widget.workspace?.deployment ??
+                            (kIsWeb
+                                ? DeploymentType.custom
+                                : DeploymentType.local),
+                        remoteHostLabel: widget.workspace?.location ??
+                            (kIsWeb ? Uri.base.origin : ''),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: Gap.lg),
+                const SizedBox(height: Gap.lg),
+              ],
 
               // 6. Settings & Workspace Configuration Export / Import
               AnticPanel(
@@ -1552,6 +1560,7 @@ class _WebRemoteAccessCardState extends ConsumerState<_WebRemoteAccessCard> {
   bool _creating = false;
   String? _error;
   String? _newlyCreatedToken;
+  String _serverAccessToken = '';
   final _tokenNameCtrl = TextEditingController();
   final Set<String> _revealedKeys = {};
   List<Map<String, dynamic>> _serverTokens = const [];
@@ -1603,11 +1612,14 @@ class _WebRemoteAccessCardState extends ConsumerState<_WebRemoteAccessCard> {
         final res = await dio.get<dynamic>('$_serverRoot/api/v1/auth/tokens');
         if (!mounted) return;
         if (res.statusCode == 200 && res.data is Map) {
-          final raw = (res.data as Map)['tokens'];
+          final dataMap = res.data as Map;
+          final raw = dataMap['tokens'];
+          final serverTok = dataMap['accessToken']?.toString().trim() ?? '';
           final list = raw is List
               ? raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList()
               : <Map<String, dynamic>>[];
           setState(() {
+            _serverAccessToken = serverTok;
             _serverTokens = list;
             _loading = false;
           });
@@ -1760,6 +1772,34 @@ class _WebRemoteAccessCardState extends ConsumerState<_WebRemoteAccessCard> {
                 highlight: true,
                 onCopy: () => _copy('Server URL', _serverRoot),
               ),
+              if (_serverAccessToken.isNotEmpty) ...[
+                const SizedBox(height: Gap.sm),
+                _CopyableFieldRow(
+                  label: 'Access Token',
+                  value: _revealedKeys.contains('server_access_token')
+                      ? _serverAccessToken
+                      : '${_serverAccessToken.substring(0, _serverAccessToken.length >= 10 ? 10 : _serverAccessToken.length)}••••••••••••••',
+                  onCopy: () => _copy('Access Token', _serverAccessToken),
+                  trailing: [
+                    IconButton(
+                      tooltip: _revealedKeys.contains('server_access_token')
+                          ? 'Hide'
+                          : 'Reveal',
+                      icon: Icon(
+                        _revealedKeys.contains('server_access_token')
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        size: 16,
+                      ),
+                      onPressed: () => setState(() {
+                        if (!_revealedKeys.remove('server_access_token')) {
+                          _revealedKeys.add('server_access_token');
+                        }
+                      }),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: Gap.md),
               Row(
                 children: [

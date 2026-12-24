@@ -226,6 +226,8 @@ def main():
         proxy_ollama_hits = []
         fs_file_hits = []
 
+        ws_trace = []
+
         def attach_listeners(page, tag: str):
             def on_pageerr(e):
                 detail = f"[{tag}] {e} | stack={getattr(e, 'stack', '')}"
@@ -240,9 +242,19 @@ def main():
                 else None,
             )
 
+            def on_ws(ws):
+                ws_trace.append(f"[{tag} WS OPEN] {ws.url}")
+                ws.on("framesent", lambda payload: ws_trace.append(f"[{tag} WS->] {str(payload)[:140]}"))
+                ws.on("framereceived", lambda payload: ws_trace.append(f"[{tag} WS<-] {str(payload)[:140]}"))
+                ws.on("close", lambda _: ws_trace.append(f"[{tag} WS CLOSE] {ws.url}"))
+
+            page.on("websocket", on_ws)
+
             def on_response(resp):
                 u = resp.url
                 st = resp.status
+                if "/sync" in u or "/runtime" in u:
+                    ws_trace.append(f"[{tag} HTTP] {resp.request.method} {st} {u}")
                 if "/api/v1/proxy/ollama" in u:
                     proxy_ollama_hits.append((st, u))
                 if "/api/v1/fs/file" in u:
@@ -526,7 +538,8 @@ def main():
                 time.sleep(0.5)
                 http_json(f"{ctrl_url}/host/seed-long-chat", method="POST")
                 assert wait_for_text(remote_page, "SCROLL_BOTTOM_ANCHOR_MARKER", timeout_s=10), (
-                    "Long chat messages did not sync!"
+                    f"Long chat messages did not sync! host_msgs={len(http_json(f'{ctrl_url}/host/state').get('messages', []))} "
+                    f"semantics={semantics_text(remote_page)[:1400]}"
                 )
                 # Blur any text field so Home/End scroll the chat list
                 remote_page.mouse.click(900, 400)
@@ -554,15 +567,42 @@ def main():
                     remote_page.keyboard.press("Escape")
                     time.sleep(0.5)
                 click_semantic(remote_page, "Workspace", exact=True)
-                assert wait_for_text(remote_page, "Host Inference Runtimes", timeout_s=12), (
-                    f"Interactive Host Inference Runtimes panel did not load!\n{semantics_text(remote_page)[:1200]}"
+                assert wait_for_text(remote_page, "ANTIC Managed Runtime (v1.0.0)", timeout_s=12), (
+                    f"Unified DRY ANTIC Managed Runtime panel did not load on Web!\n{semantics_text(remote_page)[:1200]}"
                 )
                 assert wait_for_text(remote_page, "NVIDIA RTX 4070", timeout_s=8), (
-                    f"Host GPU hardware summary missing in Web runtime panel!\n{semantics_text(remote_page)[:1200]}"
+                    f"Host GPU hardware summary missing in unified Web runtime panel!\n{semantics_text(remote_page)[:1200]}"
                 )
+                for expected_ctrl in (
+                    "Auto-update runtime packages",
+                    "Check Updates",
+                    "Versions",
+                    "Hardware Scale",
+                    "Remote GPU",
+                    "Repair",
+                    "Uninstall",
+                    "Diagnostics",
+                ):
+                    assert wait_for_text(remote_page, expected_ctrl, timeout_s=4), (
+                        f"Missing unified runtime control '{expected_ctrl}' on Web!\n{semantics_text(remote_page)[:1200]}"
+                    )
                 click_semantic(remote_page, "Start Runtime")
                 assert wait_for_text(remote_page, "Running (Healthy)", timeout_s=8), (
                     f"Start Runtime on Web did not transition Host runtime to Running (Healthy)!\n{semantics_text(remote_page)[:1200]}"
+                )
+                # Toggle Auto-update runtime packages OFF on Web -> must persist on Host!
+                click_semantic(remote_page, "Auto-update runtime packages")
+                rt_deadline = time.time() + 6.0
+                rt_auto_off = False
+                while time.time() < rt_deadline:
+                    hs = http_json(f"{ctrl_url}/host/state")
+                    vp = ((hs.get("runtime") or {}).get("versionPreferences") or {})
+                    if vp.get("autoUpdate") is False:
+                        rt_auto_off = True
+                        break
+                    time.sleep(0.3)
+                assert rt_auto_off, (
+                    f"Web Auto-update runtime packages toggle did not sync to Host! runtime={http_json(f'{ctrl_url}/host/state').get('runtime')}"
                 )
                 assert wait_for_text(remote_page, "Enable voice output (TTS)", timeout_s=12), (
                     f"Voice & Speech settings did not load!\n{semantics_text(remote_page)[:1200]}"
@@ -607,14 +647,14 @@ def main():
                         }
                     }"""
                 )
+                # Scroll down so Discover Voices & Test Playback are inside the viewport
+                remote_page.mouse.move(680, 500)
+                remote_page.mouse.wheel(0, 500)
+                time.sleep(0.4)
                 click_semantic(remote_page, "Discover Voices")
                 assert wait_for_text(remote_page, "voice(s) discovered locally", timeout_s=8), (
                     f"Discover Voices did not report browser voices!\n{semantics_text(remote_page)[:1200]}"
                 )
-                # Scroll down so Test Playback button is inside the viewport
-                remote_page.mouse.move(680, 500)
-                remote_page.mouse.wheel(0, 500)
-                time.sleep(0.4)
                 click_semantic(remote_page, "Test Playback")
                 tts_deadline = time.time() + 6.0
                 spoken = []
@@ -664,6 +704,18 @@ def main():
                     f"Remote Access & API Keys card missing on Host Web Panel!\n{semantics_text(host_page)[:1200]}"
                 )
                 assert wait_for_text(host_page, "Connected Server", timeout_s=8)
+                assert wait_for_text(host_page, "Access Token", timeout_s=8), (
+                    f"Existing server Access Token row missing in Host Web Panel App Settings!\n{semantics_text(host_page)[:1200]}"
+                )
+                click_semantic(host_page, "Copy Access Token")
+                time.sleep(0.3)
+                copied_server_tok = host_page.evaluate("() => navigator.clipboard.readText()")
+                assert copied_server_tok == token, (
+                    f"Copied server Access Token mismatch! Expected {token!r}, got {copied_server_tok!r}"
+                )
+                assert wait_for_text(host_page, "ANTIC Managed Runtime (v1.0.0)", timeout_s=10), (
+                    f"Unified Managed Runtime panel missing in Host Web Panel App Settings!\n{semantics_text(host_page)[:1200]}"
+                )
                 fill_semantic_input(host_page, "New API Key Name", "Playwright CI Key")
                 click_semantic(host_page, "Create Key")
                 assert wait_for_text(host_page, "New API Key (copy now", timeout_s=10), (
@@ -718,6 +770,8 @@ def main():
                 host_page.keyboard.press("Control+c")
                 time.sleep(0.3)
                 selected_clip = host_page.evaluate("() => navigator.clipboard.readText()")
+                host_page.keyboard.press("Escape")
+                time.sleep(0.2)
                 assert len(selected_clip.strip()) >= 10 and not selected_clip.startswith("antic_"), (
                     f"Drag-select + Ctrl+C did not copy text from SelectionArea! Clipboard: {selected_clip!r}"
                 )
@@ -741,7 +795,10 @@ def main():
                     host_page, "ACTIVE", timeout_s=6
                 ), f"Host prefs update did not propagate live to Host Web Panel!"
                 # Switch theme BACK to Dark Theme from Host Web Panel -> must PUT to Host!
-                click_semantic(host_page, "Dark Theme")
+                host_page.mouse.move(680, 400)
+                host_page.mouse.wheel(0, 350)
+                time.sleep(0.4)
+                click_semantic(host_page, "Dark Theme", exact=True)
                 pref_deadline = time.time() + 8.0
                 host_theme = ""
                 while time.time() < pref_deadline:
@@ -812,8 +869,16 @@ def main():
                 click_semantic(host_page, "Alpha Host WS")
                 assert wait_for_text(host_page, "Abdullah", timeout_s=15)
                 click_semantic(host_page, "Workspace", exact=True, prefer_bottom=True)
-                assert wait_for_text(host_page, "Host Inference Runtimes", timeout_s=12), (
-                    f"Host Inference Runtimes did not load on same-origin Host Web Panel!\n{semantics_text(host_page)[:1200]}"
+                assert wait_for_text(host_page, "ANTIC Managed Runtime (v1.0.0)", timeout_s=12), (
+                    f"Unified DRY ANTIC Managed Runtime did not load on same-origin Host Web Panel!\n{semantics_text(host_page)[:1200]}"
+                )
+                assert wait_for_text(host_page, "Running (Healthy)", timeout_s=8), (
+                    f"Host Web Panel did not reflect Running (Healthy) state!\n{semantics_text(host_page)[:1200]}"
+                )
+                # Mutate runtime status on Host -> must update LIVE on cookie-auth Host Web Panel over WS!
+                http_json(f"{ctrl_url}/host/update-runtime", method="POST", body={"status": "installed_stopped"})
+                assert wait_for_text(host_page, "Installed (Stopped)", timeout_s=10), (
+                    f"Host runtime status update did NOT propagate LIVE over cookie-auth WS!\n{semantics_text(host_page)[:1200]}"
                 )
                 assert wait_for_text(host_page, "Speed: 1.50x", timeout_s=10), (
                     f"Synced Speed: 1.50x missing on same-origin Host Web Panel!\n{semantics_text(host_page)[:1200]}"
@@ -829,7 +894,126 @@ def main():
                     "19_host_same_origin_workspace_sync.png",
                     "Verified same-origin cookie-auth Host Web Panel received live Speed: 0.80x over RFC-clean WS without refresh.",
                 )
+
+                # ── STEP 20: Export Workspace Bundle (.antic.json) & Import on Web ─
+                with host_page.expect_download(timeout=15000) as dl_info:
+                    click_semantic(host_page, "Export Workspace", exact=True)
+                dl = dl_info.value
+                assert dl.suggested_filename.endswith(".antic.json"), (
+                    f"Expected .antic.json download, got {dl.suggested_filename!r}"
+                )
+                bundle_path = out_dir / dl.suggested_filename
+                dl.save_as(str(bundle_path))
+                bundle_text = bundle_path.read_text(encoding="utf-8")
+                bundle_json = json.loads(bundle_text)
+                assert bundle_json.get("format") == "antic.workspace.bundle", (
+                    f"Invalid exported bundle format: {bundle_json.get('format')}"
+                )
+                assert len((bundle_json.get("snapshot") or {}).get("agents", [])) >= 1, (
+                    "Exported workspace bundle missing agents!"
+                )
+                record_step(
+                    "20. Export Workspace Bundle (.antic.json Download)",
+                    host_page,
+                    "20_host_export_workspace_bundle.png",
+                    f"Downloaded portable workspace bundle {dl.suggested_filename} with agents, models, chats, and settings.",
+                )
+
+                # Return to Workspaces, verify Open Existing Folder does NOT duplicate,
+                # then Import the exported .antic.json bundle as a new workspace on Host!
+                click_semantic(host_page, "Alpha Host WS")
+                assert wait_for_text(host_page, "Import Workspace", timeout_s=12), (
+                    f"Import Workspace button missing on Workspaces screen!\n{semantics_text(host_page)[:1200]}"
+                )
+                before_ws_count = len(http_json(f"{ctrl_url}/host/state").get("workspaces", []))
+                # Open Existing Folder on Host -> must reuse existing Alpha Host WS (zero duplicate!)
+                click_semantic(host_page, "Open Existing Folder")
+                assert wait_for_text(host_page, "antic_pw_e2e_", timeout_s=10), (
+                    f"Server folder browser dialog did not load host directory!\n{semantics_text(host_page)[:1200]}"
+                )
+                click_semantic(host_page, "Open This Folder")
+                assert wait_for_text(host_page, "Abdullah", timeout_s=12), (
+                    "Opening existing folder on Web did not open existing workspace with Abdullah!"
+                )
+                after_open_count = len(http_json(f"{ctrl_url}/host/state").get("workspaces", []))
+                assert after_open_count == before_ws_count, (
+                    f"Open Existing Folder created a duplicate workspace! before={before_ws_count} after={after_open_count}"
+                )
+
+                # Now return to Workspaces and Import the exported .antic.json bundle!
+                click_semantic(host_page, "Alpha Host WS")
+                assert wait_for_text(host_page, "Import Workspace", timeout_s=12)
+                click_semantic(host_page, "Import Workspace", exact=True)
+                assert wait_for_text(host_page, "Import Workspace Bundle", timeout_s=10), (
+                    f"Import Workspace dialog did not open!\n{semantics_text(host_page)[:1200]}"
+                )
+                # Paste exported bundle JSON cleanly via clipboard (instant)
+                host_page.evaluate("(txt) => navigator.clipboard.writeText(txt)", bundle_text)
+                fill_semantic_input(host_page, "Or paste workspace bundle JSON", "")
+                host_page.keyboard.press("Control+v")
+                assert wait_for_text(host_page, "Ready to import:", timeout_s=8), (
+                    f"Bundle preview did not parse!\n{semantics_text(host_page)[:1200]}"
+                )
+                fill_semantic_input(host_page, "Imported Workspace Name", "Imported E2E WS")
+                click_semantic(host_page, "Import Workspace", exact=True, prefer_bottom=True)
+                assert wait_for_text(host_page, "Imported E2E WS", timeout_s=15), (
+                    f"Imported workspace did not open!\n{semantics_text(host_page)[:1200]}"
+                )
+                assert wait_for_text(host_page, "Abdullah", timeout_s=12), (
+                    f"Imported workspace missing agent Abdullah!\n{semantics_text(host_page)[:1200]}"
+                )
+                host_ws_names = [
+                    w.get("name", "")
+                    for w in http_json(f"{ctrl_url}/host/state").get("workspaces", [])
+                ]
+                assert "Imported E2E WS" in host_ws_names, (
+                    f"Imported workspace not persisted on Host! Got: {host_ws_names}"
+                )
+                record_step(
+                    "21. Open Existing Folder (No Duplicate) + Import Workspace Bundle",
+                    host_page,
+                    "21_host_import_workspace_bundle.png",
+                    "Verified Open Existing Folder reuses existing workspace without duplicating, and Import Workspace created 'Imported E2E WS' on Host with all agents intact.",
+                )
+
+                # ── STEP 22: Model Playground "+ New" Chat Instant Sync ──────────
+                click_semantic(host_page, "Imported E2E WS")
+                assert wait_for_text(host_page, "Alpha Host WS", timeout_s=10)
+                click_semantic(host_page, "Alpha Host WS")
+                assert wait_for_text(host_page, "Abdullah", timeout_s=15)
+                click_semantic(host_page, "Models", exact=True, prefer_bottom=True)
+                assert wait_for_text(host_page, "Workspace Model Registry", timeout_s=12), (
+                    f"Models Hub did not open!\n{semantics_text(host_page)[:1200]}"
+                )
+                click_semantic(host_page, "Prompt model in Playground")
+                assert wait_for_text(host_page, "Model Chats", timeout_s=12), (
+                    f"Model Playground did not open!\n{semantics_text(host_page)[:1200]}"
+                )
+                pg_before = len(http_json(f"{ctrl_url}/host/state").get("playgroundConversations") or [])
+                click_semantic(host_page, "New", exact=True)
+                assert wait_for_text(host_page, "Picking up after \"Image Gallery Check\"", timeout_s=8), (
+                    f"Pre-chat welcome template with recent conversation context missing!\n{semantics_text(host_page)[:1200]}"
+                )
+                pg_deadline = time.time() + 8.0
+                pg_after = pg_before
+                while time.time() < pg_deadline:
+                    pg_after = len(http_json(f"{ctrl_url}/host/state").get("playgroundConversations") or [])
+                    if pg_after > pg_before:
+                        break
+                    time.sleep(0.3)
+                assert pg_after > pg_before, (
+                    f"Model Playground '+ New' chat did not sync immediately to Host! before={pg_before} after={pg_after}"
+                )
+                record_step(
+                    "22. Model Playground '+ New' Chat Instant Sync to Host",
+                    host_page,
+                    "22_host_playground_new_chat_sync.png",
+                    f"Created new Model Playground chat on Web and verified immediate sync to Host ({pg_before} -> {pg_after} chats).",
+                )
             except Exception:
+                print("\n[E2E TRACE - last 40 WS/HTTP events]:")
+                for line in ws_trace[-40:]:
+                    print("  ", line)
                 if remote_page:
                     remote_page.screenshot(path=str(out_dir / "failure_remote.png"))
                 if host_page:

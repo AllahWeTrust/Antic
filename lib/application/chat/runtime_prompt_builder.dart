@@ -21,14 +21,12 @@ class AnticRuntimePromptBuilder {
     final cleanWs = (workspaceName ?? '').trim();
     if (cleanUser.isEmpty && cleanWs.isEmpty) return '';
     if (cleanUser.isNotEmpty && cleanWs.isNotEmpty) {
-      return 'You are speaking with $cleanUser (the active user) in workspace "$cleanWs". '
-          'Address $cleanUser naturally by name occasionally (such as in greetings or helpful replies), without overusing it.';
+      return 'User: $cleanUser (use their name in greetings) | Workspace: $cleanWs';
     }
     if (cleanUser.isNotEmpty) {
-      return 'You are speaking with $cleanUser (the active user). '
-          'Address $cleanUser naturally by name occasionally (such as in greetings or helpful replies), without overusing it.';
+      return 'User: $cleanUser (use their name in greetings)';
     }
-    return 'Active workspace: "$cleanWs".';
+    return 'Workspace: $cleanWs';
   }
 
   /// Native OS & shell instruction matching the host machine.
@@ -147,6 +145,8 @@ class AnticRuntimePromptBuilder {
         isModelPlayground: true,
       ),
       richAndInteractivePrompt,
+      if ((userName ?? '').trim().isNotEmpty)
+        'Active user: ${(userName ?? '').trim()}. Greet them by name on the first reply and occasionally when natural.',
     ];
     return parts.join('\n\n');
   }

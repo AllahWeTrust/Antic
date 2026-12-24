@@ -16,6 +16,7 @@ import '../app_prefs_provider.dart';
 import '../providers.dart';
 import '../workspace/workspace_service.dart';
 import 'local_host_controller.dart';
+import 'workspace_bundle_service.dart';
 import 'workspace_sync_bus.dart';
 import 'workspace_sync_service.dart';
 
@@ -241,6 +242,83 @@ class _IoLocalHostController extends LocalHostControllerBase {
                   ),
                 ),
           );
+          WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
+          return {
+            'id': ws.id,
+            'name': ws.name,
+            'description': ws.description,
+            'deployment': ws.deployment.name,
+            'location': ws.location,
+            'createdAt': ws.createdAt.toIso8601String(),
+          };
+        },
+        onOpenWorkspaceFolder: (folderPath) async {
+          final ws = await WorkspaceSyncBus.instance.runHostSuppressed(
+            () => ref
+                .read(workspaceServiceProvider)
+                .openExistingLocalFolder(location: folderPath),
+          );
+          WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
+          return {
+            'id': ws.id,
+            'name': ws.name,
+            'description': ws.description,
+            'deployment': ws.deployment.name,
+            'location': ws.location,
+            'createdAt': ws.createdAt.toIso8601String(),
+          };
+        },
+        onImportWorkspaceBundle: ({
+          required String name,
+          String? description,
+          required Map<String, dynamic> snapshot,
+          Map<String, String> filesBase64 = const {},
+        }) async {
+          final ws = await WorkspaceSyncBus.instance.runHostSuppressed(
+            () => ref.read(workspaceServiceProvider).create(
+                  CreateWorkspaceRequest(
+                    name: name,
+                    deployment: DeploymentType.local,
+                    description: description,
+                  ),
+                ),
+          );
+          final rewrittenFiles = <String, String>{};
+          if (filesBase64.isNotEmpty && ws.location.trim().isNotEmpty) {
+            final mediaDir = Directory(p.join(ws.location.trim(), 'media'));
+            if (!await mediaDir.exists()) {
+              await mediaDir.create(recursive: true);
+            }
+            for (final e in filesBase64.entries) {
+              final safeName = e.key
+                  .replaceAll('\\', '/')
+                  .split('/')
+                  .last
+                  .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+              if (safeName.isEmpty) continue;
+              try {
+                final bytes = base64Decode(e.value);
+                final dest = File(p.join(mediaDir.path, safeName));
+                await dest.writeAsBytes(bytes, flush: true);
+                rewrittenFiles[e.key] = dest.path;
+              } catch (_) {}
+            }
+          }
+          final rewritten = WorkspaceBundleHelper.rewriteSnapshotWorkspaceId(
+            snapshot,
+            ws.id,
+            newWorkspaceName: ws.name,
+            newWorkspaceDescription: ws.description,
+            rewrittenFilePaths: rewrittenFiles,
+          );
+          final sync = WorkspaceSyncService(
+            agentRepo: ref.read(agentRepositoryProvider),
+            modelRepo: ref.read(modelRepositoryProvider),
+            prefsStore: ref.read(appPrefsStoreProvider),
+            speechRepo: ref.read(speechRepositoryProvider),
+            workspaceRepo: ref.read(workspaceRepositoryProvider),
+          );
+          await sync.importSnapshot(ws.id, rewritten);
           WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
           return {
             'id': ws.id,
