@@ -52,8 +52,24 @@ class _EditModelDialogState extends ConsumerState<_EditModelDialog> {
   String? _providerId;
   bool _saving = false;
   bool _moving = false;
+  bool _pathExistsOnDisk = false;
   String? _statusMsg;
   bool _isError = false;
+
+  Future<void> _refreshPathExists() async {
+    final trimmed = _current.localPath.trim();
+    if (kIsWeb || trimmed.isEmpty) {
+      if (mounted && _pathExistsOnDisk) {
+        setState(() => _pathExistsOnDisk = false);
+      }
+      return;
+    }
+    final exists =
+        await FileSystemEntity.type(trimmed) != FileSystemEntityType.notFound;
+    if (mounted && exists != _pathExistsOnDisk) {
+      setState(() => _pathExistsOnDisk = exists);
+    }
+  }
 
   @override
   void initState() {
@@ -70,6 +86,7 @@ class _EditModelDialogState extends ConsumerState<_EditModelDialog> {
     _notesCtrl = TextEditingController(text: m.inferenceNotes);
     _format = m.format;
     _providerId = m.providerConnectionId;
+    _refreshPathExists();
   }
 
   @override
@@ -90,12 +107,6 @@ class _EditModelDialogState extends ConsumerState<_EditModelDialog> {
       !kIsWeb &&
       _current.format != ModelFormat.ollamaBlob &&
       _current.category != ModelCategory.remoteApi;
-
-  bool get _pathExistsOnDisk =>
-      !kIsWeb &&
-      _current.localPath.trim().isNotEmpty &&
-      FileSystemEntity.typeSync(_current.localPath.trim()) !=
-          FileSystemEntityType.notFound;
 
   Future<void> _moveFiles() async {
     final destDir = await ref
@@ -118,6 +129,7 @@ class _EditModelDialogState extends ConsumerState<_EditModelDialog> {
           _statusMsg = 'Moved model files to ${updated.localPath}';
           _isError = false;
         });
+        await _refreshPathExists();
       }
     } catch (e) {
       if (mounted) {

@@ -107,13 +107,14 @@ LayoutResult computeRadialLayout(
     return sum == 0 ? 1 : sum;
   }
 
+  final placedRadial = <String>{};
   void layoutSubtree(
     AgentEntity parent,
     Offset center,
     double parentAngle,
     int depth,
   ) {
-    if (collapsedIds.contains(parent.id)) return;
+    if (collapsedIds.contains(parent.id) || depth > 64) return;
     final kids = idx.childrenMap[parent.id] ?? const <AgentEntity>[];
     if (kids.isEmpty) return;
 
@@ -123,6 +124,7 @@ LayoutResult computeRadialLayout(
       const ringRadius = 238.0;
       var cursor = -math.pi / 2;
       for (final child in kids) {
+        if (!placedRadial.add(child.id)) continue;
         final share = (math.max(1, weight(child.id)) / totalW) * (math.pi * 2);
         final angle = cursor + share / 2;
         final pos = Offset(
@@ -136,7 +138,12 @@ LayoutResult computeRadialLayout(
     } else {
       // Outward fan arc around the parent node.
       final radius = depth == 1 ? 164.0 : 138.0;
-      final n = kids.length;
+      final unplaced = [
+        for (final k in kids)
+          if (placedRadial.add(k.id)) k,
+      ];
+      final n = unplaced.length;
+      if (n == 0) return;
       final spread = (n == 1)
           ? 0.0
           : math.min(math.pi * 0.78, (n - 1) * 0.52);
@@ -147,16 +154,23 @@ LayoutResult computeRadialLayout(
           center.dx + math.cos(angle) * radius,
           center.dy + math.sin(angle) * radius,
         );
-        positions[kids[i].id] = pos;
-        layoutSubtree(kids[i], pos, angle, depth + 1);
+        positions[unplaced[i].id] = pos;
+        layoutSubtree(unplaced[i], pos, angle, depth + 1);
       }
     }
   }
 
-  // Place primary root at origin; any additional disconnected roots to the side.
+  // Place roots symmetrically centered around origin so multiple roots stay
+  // visible inside the viewport instead of being pushed off the right edge.
+  final hasSubtreeKids = idx.roots.any(
+    (r) => (idx.childrenMap[r.id] ?? const []).isNotEmpty,
+  );
+  final rootSpacing = hasSubtreeKids ? 520.0 : 280.0;
+  final centerOffset = (idx.roots.length - 1) / 2.0;
   for (var i = 0; i < idx.roots.length; i++) {
     final root = idx.roots[i];
-    final origin = Offset(i * 680.0, 0);
+    if (!placedRadial.add(root.id)) continue;
+    final origin = Offset((i - centerOffset) * rootSpacing, 0);
     positions[root.id] = origin;
     layoutSubtree(root, origin, -math.pi / 2, 0);
   }
@@ -191,7 +205,11 @@ LayoutResult computeTreeLayout(
   final levelGap = isVert ? 168.0 : 236.0;
 
   final widths = <String, double>{};
+  final measuring = <String>{};
   double measure(AgentEntity node) {
+    final existing = widths[node.id];
+    if (existing != null) return existing;
+    if (!measuring.add(node.id)) return slotGap;
     if (collapsedIds.contains(node.id)) {
       return widths[node.id] = slotGap;
     }
@@ -211,7 +229,9 @@ LayoutResult computeTreeLayout(
     totalSpan += measure(r);
   }
 
+  final placedTree = <String>{};
   void place(AgentEntity node, double startSlot, int depth) {
+    if (!placedTree.add(node.id) || depth > 64) return;
     final w = widths[node.id] ?? slotGap;
     final centerSlot = startSlot + w / 2 - totalSpan / 2;
     final depthCoord = depth * levelGap - levelGap;

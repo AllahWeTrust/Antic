@@ -154,6 +154,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
   WorkspaceSpeechController(this.workspaceId);
 
   final String workspaceId;
+  String? get currentError => state.lastError;
   static const _uuid = Uuid();
   CancelToken? _ttsCancel;
   CancelToken? _sttCancel;

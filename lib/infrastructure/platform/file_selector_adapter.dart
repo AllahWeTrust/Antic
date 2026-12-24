@@ -175,6 +175,44 @@ if (\$dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
   }
 
+  Future<String?> _pickSaveFileWindows({
+    required String suggestedName,
+    String? initialDirectory,
+  }) async {
+    final safeName = suggestedName.replaceAll("'", "''");
+    final safeInit = (initialDirectory ?? '').replaceAll("'", "''");
+    final initLine = safeInit.isNotEmpty
+        ? "\$dlg.InitialDirectory = '$safeInit'"
+        : '';
+    final script = '''
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+\$dlg = New-Object System.Windows.Forms.SaveFileDialog
+\$dlg.AutoUpgradeEnabled = \$true
+\$dlg.FileName = '$safeName'
+\$dlg.Filter = 'All files (*.*)|*.*'
+\$dlg.RestoreDirectory = \$true
+$initLine
+if (\$dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output \$dlg.FileName
+}
+''';
+    final proc = await Process.start('powershell.exe', [
+      '-STA',
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-EncodedCommand',
+      _encodePsUtf16Le(script),
+    ]);
+    unawaited(proc.stderr.drain<void>());
+    final out = await utf8.decoder.bind(proc.stdout).join();
+    await proc.exitCode;
+    final trimmed = out.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   @override
   Future<String?> pickDirectory({String? initialDirectory}) async {
     if (_inFlight) return null;
@@ -184,6 +222,30 @@ if (\$dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         return await _pickDirectoryWindows(initialDirectory: initialDirectory);
       }
       return await getDirectoryPath(initialDirectory: initialDirectory);
+    } finally {
+      _inFlight = false;
+    }
+  }
+
+  @override
+  Future<String?> pickSaveFile({
+    required String suggestedName,
+    String? initialDirectory,
+  }) async {
+    if (_inFlight) return null;
+    _inFlight = true;
+    try {
+      if (!kIsWeb && Platform.isWindows) {
+        return await _pickSaveFileWindows(
+          suggestedName: suggestedName,
+          initialDirectory: initialDirectory,
+        );
+      }
+      final loc = await getSaveLocation(
+        suggestedName: suggestedName,
+        initialDirectory: initialDirectory,
+      );
+      return loc?.path;
     } finally {
       _inFlight = false;
     }

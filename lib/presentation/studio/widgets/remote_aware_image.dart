@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/app_prefs_provider.dart';
+import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
@@ -191,13 +192,15 @@ class RemoteAwareImage extends ConsumerStatefulWidget {
       await xfile.saveTo(suggestedName);
       return true;
     }
-    final loc = await getSaveLocation(suggestedName: suggestedName);
-    if (loc == null || loc.path.isEmpty) return false;
+    final savePath = await ref
+        .read(nativeFilePickerProvider)
+        .pickSaveFile(suggestedName: suggestedName);
+    if (savePath == null || savePath.isEmpty) return false;
     if (!path.startsWith('data:') &&
         !path.startsWith('http://') &&
         !path.startsWith('https://') &&
-        File(path).existsSync()) {
-      await File(path).copy(loc.path);
+        await File(path).exists()) {
+      await File(path).copy(savePath);
       return true;
     }
     final bytes = await fetchBytes(
@@ -206,7 +209,7 @@ class RemoteAwareImage extends ConsumerStatefulWidget {
       path: path,
     );
     if (bytes == null) return false;
-    await File(loc.path).writeAsBytes(bytes);
+    await File(savePath).writeAsBytes(bytes);
     return true;
   }
 
@@ -216,17 +219,17 @@ class RemoteAwareImage extends ConsumerStatefulWidget {
 
 class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
   Uint8List? _bytes;
+  bool _hasLocalFile = false;
   bool _loading = false;
   bool _failed = false;
   String? _errorDetail;
 
-  bool get _hasLocalFile =>
+  bool get _isPotentialLocalPath =>
       !kIsWeb &&
       widget.path.isNotEmpty &&
       !widget.path.startsWith('data:') &&
       !widget.path.startsWith('http://') &&
-      !widget.path.startsWith('https://') &&
-      File(widget.path).existsSync();
+      !widget.path.startsWith('https://');
 
   bool get _isDirectUrl =>
       (widget.path.startsWith('http://') ||
@@ -249,13 +252,31 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
         oldWidget.workspace.id != widget.workspace.id ||
         oldWidget.workspace.location != widget.workspace.location) {
       _bytes = null;
+      _hasLocalFile = false;
       _failed = false;
       _loadIfNeeded();
     }
   }
 
   Future<void> _loadIfNeeded() async {
-    if (_hasLocalFile || _isDirectUrl || widget.path.trim().isEmpty) return;
+    if (_isDirectUrl || widget.path.trim().isEmpty) return;
+
+    final requestedKey = _cacheKey;
+    final requestedPath = widget.path;
+    if (_isPotentialLocalPath) {
+      try {
+        if (await File(requestedPath).exists()) {
+          if (!mounted || _cacheKey != requestedKey) return;
+          setState(() {
+            _hasLocalFile = true;
+            _loading = false;
+            _failed = false;
+          });
+          return;
+        }
+      } catch (_) {}
+      if (!mounted || _cacheKey != requestedKey) return;
+    }
 
     final inlineBytes = RemoteAwareImage._decodeDataUri(widget.path);
     if (inlineBytes != null) {
@@ -282,8 +303,6 @@ class _RemoteAwareImageState extends ConsumerState<RemoteAwareImage> {
       _errorDetail = null;
     });
 
-    final requestedKey = _cacheKey;
-    final requestedPath = widget.path;
     try {
       final data = await RemoteAwareImage.fetchBytes(
         ref: ref,

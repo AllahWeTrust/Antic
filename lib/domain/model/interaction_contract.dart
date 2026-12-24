@@ -499,7 +499,14 @@ class AnticTokenUsage {
   };
 }
 
-enum AnticStreamEventType { textDelta, reasoningDelta, toolCall, done, error }
+enum AnticStreamEventType {
+  textDelta,
+  reasoningDelta,
+  reasoningReset,
+  toolCall,
+  done,
+  error,
+}
 
 class AnticStreamEvent {
   const AnticStreamEvent({

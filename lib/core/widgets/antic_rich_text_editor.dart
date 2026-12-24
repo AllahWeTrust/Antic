@@ -49,10 +49,14 @@ class _AnticRichTextEditorState extends State<AnticRichTextEditor> {
 
   bool _focused = false;
   bool _copied = false;
+  String _lastObservedText = '';
+  int _lastObservedActiveLine = 1;
 
   @override
   void initState() {
     super.initState();
+    _lastObservedText = widget.controller.text;
+    _lastObservedActiveLine = _activeLineNumber();
     widget.controller.addListener(_onControllerChanged);
     _focusNode.addListener(_onFocusChanged);
     _textScrollCtrl.addListener(_syncGutterScroll);
@@ -63,6 +67,8 @@ class _AnticRichTextEditorState extends State<AnticRichTextEditor> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
+      _lastObservedText = widget.controller.text;
+      _lastObservedActiveLine = _activeLineNumber();
       widget.controller.addListener(_onControllerChanged);
     }
   }
@@ -79,7 +85,15 @@ class _AnticRichTextEditorState extends State<AnticRichTextEditor> {
   }
 
   void _onControllerChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final text = widget.controller.text;
+    final activeLine = _activeLineNumber();
+    if (text == _lastObservedText && activeLine == _lastObservedActiveLine) {
+      return;
+    }
+    _lastObservedText = text;
+    _lastObservedActiveLine = activeLine;
+    setState(() {});
   }
 
   void _onFocusChanged() {
@@ -161,6 +175,21 @@ class _AnticRichTextEditorState extends State<AnticRichTextEditor> {
       _cachedWrapScaler = scaler;
       _cachedWrapCounts = res;
       return res;
+    }
+    // For huge buffers (> 250 lines), use fast monospace character-width
+    // estimation instead of running hundreds of synchronous TextPainter layouts
+    // on the main UI thread (prevents Windows main-thread stalls).
+    if (logicalLines.length > 250) {
+      final approxCharsPerLine = math.max(12, (maxTextWidth / 7.8).floor());
+      final counts = <int>[
+        for (final line in logicalLines)
+          line.isEmpty ? 1 : math.max(1, (line.length / approxCharsPerLine).ceil()),
+      ];
+      _cachedWrapText = text;
+      _cachedWrapWidth = maxTextWidth;
+      _cachedWrapScaler = scaler;
+      _cachedWrapCounts = counts;
+      return counts;
     }
     final counts = <int>[];
     for (final line in logicalLines) {

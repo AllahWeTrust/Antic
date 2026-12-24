@@ -110,20 +110,20 @@ class _KeyboardScrollDispatcher {
   /// - `+2`: End (scroll to bottom, unless editing non-empty text in a TextField)
   static int? _scrollActionForEvent(KeyEvent event) {
     final kb = HardwareKeyboard.instance;
-    if (kb.isShiftPressed ||
-        kb.isControlPressed ||
-        kb.isMetaPressed ||
-        kb.isAltPressed) {
+    if (kb.isShiftPressed || kb.isMetaPressed || kb.isAltPressed) {
       return null;
     }
     final l = event.logicalKey;
     final p = event.physicalKey;
-    if (l == LogicalKeyboardKey.pageUp || p == PhysicalKeyboardKey.pageUp) {
-      return -1;
+    final isPgUp = l == LogicalKeyboardKey.pageUp || p == PhysicalKeyboardKey.pageUp;
+    final isPgDn = l == LogicalKeyboardKey.pageDown || p == PhysicalKeyboardKey.pageDown;
+    if (kb.isControlPressed) {
+      if (isPgUp) return -2;
+      if (isPgDn) return 2;
+      return null;
     }
-    if (l == LogicalKeyboardKey.pageDown || p == PhysicalKeyboardKey.pageDown) {
-      return 1;
-    }
+    if (isPgUp) return -1;
+    if (isPgDn) return 1;
     if (l == LogicalKeyboardKey.home || p == PhysicalKeyboardKey.home) {
       return _isEditingNonEmptyTextField() ? null : -2;
     }
@@ -294,25 +294,34 @@ class _KeyboardScrollDispatcher {
   }
 
   static int _edgeJumpNonce = 0;
+  static final Expando<double> _pendingTargets = Expando<double>(
+    'antic_pending_scroll_target',
+  );
+  static final Expando<DateTime> _pendingTargetTimes = Expando<DateTime>(
+    'antic_pending_scroll_target_time',
+  );
 
-  /// Iteratively settles a `Home`/`End` jump across lazy variable-height
-  /// `ListView.builder` slivers until `minScrollExtent` / `maxScrollExtent`
-  /// stops expanding and the viewport is cleanly painted at the true edge.
+  /// Iteratively settles a `Home`/`End` jump (or `jumpToTrueEdge` call) across
+  /// lazy variable-height `ListView.builder` slivers & infinite-scroll lists
+  /// until `minScrollExtent` / `maxScrollExtent` stops expanding and the
+  /// viewport is cleanly painted at the genuine edge (never stopping at the
+  /// estimated end of the visible cache).
   static Future<void> _jumpToTrueEdge(
     ScrollPosition pos,
     int visualDir,
     bool Function() isStillAttached,
   ) async {
     final nonce = ++_edgeJumpNonce;
-    for (var step = 0; step < 24; step++) {
+    _pendingTargets[pos] = null;
+    var settledFrames = 0;
+    for (var step = 0; step < 40; step++) {
       if (nonce != _edgeJumpNonce || !isStillAttached()) return;
       if (!pos.hasPixels || !pos.hasContentDimensions) return;
       final edge = visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent;
       final beforeExtent = edge;
-      // Step in bounded increments (at most 4 viewports per frame) so lazy
-      // variable-height slivers lay out every intermediate child cleanly
-      // instead of overshooting into a blank viewport.
-      final maxStep = (pos.viewportDimension * 4.0).clamp(600.0, 4800.0);
+      // Step in bounded increments so lazy variable-height slivers lay out
+      // intermediate children cleanly without stalling for hundreds of frames.
+      final maxStep = (pos.viewportDimension * 6.0).clamp(900.0, 12000.0);
       final delta = edge - pos.pixels;
       final nextTarget = delta.abs() <= maxStep
           ? edge
@@ -325,7 +334,70 @@ class _KeyboardScrollDispatcher {
           visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent;
       if ((pos.pixels - afterEdge).abs() <= 1.0 &&
           (afterEdge - beforeExtent).abs() <= 1.0) {
-        break;
+        settledFrames++;
+        if (settledFrames >= 2) break;
+      } else {
+        settledFrames = 0;
+      }
+    }
+  }
+
+  /// Lazy-sliver-aware `PageUp` / `PageDown` step that:
+  /// 1. Accumulates target smoothly across rapid taps & held `KeyRepeatEvent`
+  ///    without getting stuck resetting to `pos.pixels` on in-flight animations.
+  /// 2. When stepping into the end of a lazy `ListView.builder` whose
+  ///    `maxScrollExtent` is still an estimate of the visible cache, settles
+  ///    newly materialized slivers so `PgUp` / `PgDn` always reaches the true
+  ///    end of the list rather than stalling at the visible view boundary.
+  static Future<void> _pageStepLazy(
+    ScrollPosition pos,
+    int visualDir,
+    bool Function() isStillAttached,
+  ) async {
+    final nonce = ++_edgeJumpNonce;
+    if (!pos.hasPixels || !pos.hasContentDimensions) return;
+    final stride = (pos.viewportDimension * 0.85).clamp(160.0, 2400.0);
+    final now = DateTime.now();
+    final lastTime = _pendingTargetTimes[pos];
+    final lastTarget = _pendingTargets[pos];
+    final useCumulative = lastTarget != null &&
+        lastTime != null &&
+        now.difference(lastTime).inMilliseconds < 240 &&
+        ((visualDir > 0 && lastTarget >= pos.pixels) ||
+            (visualDir < 0 && lastTarget <= pos.pixels));
+
+    final base = useCumulative ? lastTarget : pos.pixels;
+    final desired = base + stride * visualDir;
+    final clamped = desired.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    _pendingTargets[pos] = clamped;
+    _pendingTargetTimes[pos] = now;
+
+    await pos.animateTo(
+      clamped,
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+    );
+    if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+    if (!pos.hasPixels || !pos.hasContentDimensions) return;
+
+    // If we hit a lazy list's estimated edge while still having remaining
+    // desired stride (or newly materialized items expanded the extent), step
+    // cleanly into the newly laid-out items!
+    final remaining = (desired - pos.pixels) * visualDir;
+    if (remaining > 8.0) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      if (!pos.hasPixels || !pos.hasContentDimensions) return;
+      final refreshedTarget =
+          desired.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      if ((refreshedTarget - pos.pixels).abs() > 2.0) {
+        _pendingTargets[pos] = refreshedTarget;
+        _pendingTargetTimes[pos] = DateTime.now();
+        await pos.animateTo(
+          refreshedTarget,
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOutCubic,
+        );
       }
     }
   }
@@ -344,13 +416,8 @@ class _KeyboardScrollDispatcher {
       );
       return;
     }
-    _edgeJumpNonce++;
-    final target = (pos.pixels + pos.viewportDimension * 0.85 * visualDir)
-        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
-    pos.animateTo(
-      target,
-      duration: const Duration(milliseconds: 160),
-      curve: Curves.easeOutCubic,
+    unawaited(
+      _pageStepLazy(pos, visualDir, () => scrollable.mounted),
     );
   }
 }
@@ -424,13 +491,12 @@ class _AnticKeyboardScrollScopeState extends State<AnticKeyboardScrollScope> {
       );
       return;
     }
-    _KeyboardScrollDispatcher._edgeJumpNonce++;
-    final target = (pos.pixels + pos.viewportDimension * 0.85 * direction)
-        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
-    _ctrl.animateTo(
-      target,
-      duration: const Duration(milliseconds: 160),
-      curve: Curves.easeOutCubic,
+    unawaited(
+      _KeyboardScrollDispatcher._pageStepLazy(
+        pos,
+        direction,
+        () => mounted && _ctrl.hasClients,
+      ),
     );
   }
 

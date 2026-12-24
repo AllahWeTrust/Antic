@@ -243,7 +243,7 @@ void main() {
       // Verify prompt instructions included Brain, enabled Skill, Knowledge, and Memory
       final firstBody = adapter.requests.first.data as Map<String, dynamic>;
       final instructions = firstBody['instructions'] as String;
-      expect(instructions, contains('Planning=Step-by-step'));
+      expect(instructions, contains('Planning (Step-by-step)'));
       expect(instructions, contains('Always verify facts with tool calls.'));
       expect(instructions, isNot(contains('NEVER_APPEAR_IN_PROMPT')));
       expect(instructions, contains('Drift SQLite v8'));

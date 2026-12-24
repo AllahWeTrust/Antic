@@ -1125,6 +1125,216 @@ void main() {
       expect(types, contains('host_workspaces_changed'));
     },
   );
+
+  test(
+    'Streaming Ollama proxy strips RFC 7230 framing/CF headers, forces identity encoding, and streams NDJSON chunks without corruption',
+    () async {
+      String? upstreamAcceptEncoding;
+      String? upstreamCfRay;
+      String? upstreamBody;
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      unawaited(() async {
+        await for (final req in upstream) {
+          upstreamAcceptEncoding = req.headers.value(
+            HttpHeaders.acceptEncodingHeader,
+          );
+          upstreamCfRay = req.headers.value('cf-ray');
+          upstreamBody = await utf8.decoder.bind(req).join();
+          final res = req.response;
+          res.bufferOutput = false;
+          res.statusCode = HttpStatus.ok;
+          res.headers.contentType = ContentType('application', 'x-ndjson');
+          res.headers.chunkedTransferEncoding = true;
+          for (var i = 1; i <= 5; i++) {
+            res.write('{"message":{"content":"tok$i "},"done":false}\n');
+            await res.flush();
+            await Future<void>.delayed(const Duration(milliseconds: 15));
+          }
+          res.write('{"message":{"content":""},"done":true}\n');
+          await res.close();
+        }
+      }());
+
+      final server = AnticServer(
+        host: '127.0.0.1',
+        port: 0,
+        dataDir: dataDir,
+        webDir: webDir,
+        accessToken: 'proxy-stream-tok',
+        ollamaHost: 'http://127.0.0.1:${upstream.port}',
+      );
+      await server.start();
+      addTearDown(server.stop);
+
+      final req = await client.postUrl(
+        Uri.parse(
+          'http://127.0.0.1:${server.boundPort}/api/v1/proxy/ollama/api/chat',
+        ),
+      );
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer proxy-stream-tok');
+      req.headers.set(HttpHeaders.acceptEncodingHeader, 'gzip, deflate, br');
+      req.headers.set('cf-ray', 'test-ray-123');
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'model': 'qwen3.5:4b', 'stream': true}));
+      final res = await req.close();
+
+      expect(res.statusCode, HttpStatus.ok);
+      expect(res.headers.value('x-accel-buffering'), 'no');
+      expect(
+        res.headers.value(HttpHeaders.cacheControlHeader),
+        contains('no-cache'),
+      );
+      final chunks = <String>[];
+      await for (final c in utf8.decoder.bind(res)) {
+        chunks.add(c);
+      }
+      final joined = chunks.join();
+      expect(upstreamAcceptEncoding, 'identity');
+      expect(upstreamCfRay, isNull);
+      expect(upstreamBody, contains('"qwen3.5:4b"'));
+      expect(joined, contains('tok1 '));
+      expect(joined, contains('tok5 '));
+      expect(joined, contains('"done":true'));
+    },
+  );
+
+  test(
+    'Host-side turn execution endpoints (/execute-playground, /execute-agent, /execute-cancel) + transient browser error classifier',
+    () async {
+      Map<String, dynamic>? pgBody;
+      Map<String, dynamic>? agBody;
+      Map<String, dynamic>? cancelBody;
+      final server = AnticServer(
+        host: '127.0.0.1',
+        port: 0,
+        dataDir: dataDir,
+        webDir: webDir,
+        accessToken: 'host-exec-tok',
+        onExecutePlaygroundTurn: (wsId, payload) async {
+          pgBody = {'wsId': wsId, ...payload};
+          return {'conversationId': 'pg-conv-1'};
+        },
+        onExecuteAgentTurn: (wsId, payload) async {
+          agBody = {'wsId': wsId, ...payload};
+          return {'conversationId': 'ag-conv-1', 'agentId': payload['agentId']};
+        },
+        onCancelHostExecution: (wsId, payload) async {
+          cancelBody = {'wsId': wsId, ...payload};
+          return true;
+        },
+      );
+      await server.start();
+      addTearDown(server.stop);
+
+      final origin = 'http://127.0.0.1:${server.boundPort}';
+      final dio = Dio(
+        BaseOptions(headers: {'X-Antic-Token': 'host-exec-tok'}),
+      );
+
+      final info = await dio.get<Map<String, dynamic>>('$origin/api/v1/server/info');
+      expect(info.data?['hostExecution'], isTrue);
+
+      final pgRes = await dio.post<Map<String, dynamic>>(
+        '$origin/api/v1/workspaces/ws-1/execute-playground',
+        data: {'prompt': 'Hello host', 'modelId': 'm1', 'mode': 'agentic'},
+      );
+      expect(pgRes.statusCode, HttpStatus.accepted);
+      expect(pgRes.data?['conversationId'], 'pg-conv-1');
+      expect(pgBody?['wsId'], 'ws-1');
+      expect(pgBody?['prompt'], 'Hello host');
+
+      final agRes = await dio.post<Map<String, dynamic>>(
+        '$origin/api/v1/workspaces/ws-1/execute-agent',
+        data: {'agentId': 'atlas', 'prompt': 'Audit workspace'},
+      );
+      expect(agRes.statusCode, HttpStatus.accepted);
+      expect(agRes.data?['conversationId'], 'ag-conv-1');
+      expect(agBody?['agentId'], 'atlas');
+
+      final cRes = await dio.post<Map<String, dynamic>>(
+        '$origin/api/v1/workspaces/ws-1/execute-cancel',
+        data: {'kind': 'agent', 'conversationId': 'ag-conv-1'},
+      );
+      expect(cRes.statusCode, HttpStatus.ok);
+      expect(cRes.data?['cancelled'], isTrue);
+      expect(cancelBody?['conversationId'], 'ag-conv-1');
+
+      // Browser transport drops must be classified as transient (never persisted to Desktop DB)
+      expect(
+        ModelProviderGateway.isTransientClientTransportError(
+          'TypeError: network error',
+        ),
+        isTrue,
+      );
+      expect(
+        ModelProviderGateway.isTransientClientTransportError(
+          'Failed to fetch',
+        ),
+        isTrue,
+      );
+      // Real upstream / simulated errors must NOT be swallowed
+      expect(
+        ModelProviderGateway.isTransientClientTransportError(
+          'Simulated mid-stream network interruption',
+        ),
+        isFalse,
+      );
+      expect(
+        ModelProviderGateway.isTransientClientTransportError(
+          'HTTP 401 Unauthorized',
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'AnticServer handles 24 concurrent PUT/GET /sync requests without Windows file-lock 500s',
+    () async {
+      final server = AnticServer(
+        host: '127.0.0.1',
+        port: 0,
+        dataDir: dataDir,
+        webDir: webDir,
+        accessToken: 'sync-stress-tok',
+      );
+      await server.start();
+      addTearDown(server.stop);
+
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: 'http://127.0.0.1:${server.boundPort}',
+          headers: {'X-Antic-Token': 'sync-stress-tok'},
+          validateStatus: (_) => true,
+        ),
+      );
+      final ops = <Future<Response<dynamic>>>[];
+      for (var i = 0; i < 12; i++) {
+        ops.add(
+          dio.put<dynamic>(
+            '/api/v1/workspaces/ws-stress/sync',
+            data: {
+              'workspaceId': 'ws-stress',
+              'version': i,
+              'agents': [
+                {'id': 'a1', 'name': 'Atlas $i'},
+              ],
+            },
+          ),
+        );
+        ops.add(dio.get<dynamic>('/api/v1/workspaces/ws-stress/sync'));
+      }
+      final responses = await Future.wait(ops);
+      for (final r in responses) {
+        expect(
+          r.statusCode,
+          200,
+          reason: 'Unexpected status ${r.statusCode}: ${r.data}',
+        );
+      }
+    },
+  );
 }
 
 class _NoopPrefsStore implements AppPrefsStore {

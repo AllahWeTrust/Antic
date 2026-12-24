@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import '../../domain/agent/agent.dart';
 import '../../domain/media/media_generation.dart';
 import '../../domain/model/canonical_model.dart';
 import '../../domain/model/inference_compatibility.dart';
@@ -31,12 +32,21 @@ import '../../infrastructure/model/attachment_processor.dart';
 import '../../infrastructure/model/model_acquisition_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
 import '../../infrastructure/playground/playground_tool_executor.dart';
+import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
+import '../chat/antic_platform_tools.dart';
 import '../chat/chat_title_generator.dart';
 import '../chat/runtime_prompt_builder.dart';
+import '../chat/slash_command_expander.dart';
 import '../providers.dart';
+import '../server/host_execution_client.dart';
+import '../server/host_panel_sync_controller.dart';
+import '../server/local_host_controller.dart';
 import '../server/remote_proxy_resolver.dart';
 import '../server/workspace_sync_bus.dart';
+import '../speech/workspace_speech_controller.dart';
+import '../workspace/opened_workspace.dart';
+import '../workspace/workspace_list_controller.dart';
 
 /// Image-generation parameters supplied from Model Playground chat controls
 /// when an image-generation model is active.
@@ -275,6 +285,8 @@ class ModelHubController extends Notifier<ModelHubState> {
   final List<Future<void> Function()> _downloadQueue = [];
   final Map<String, CancelToken> _playgroundCancels = {};
   final Set<String> _steeringConvIds = {};
+  final Set<String> _activeAgenticConvs = {};
+  final Map<String, List<String>> _pendingSteersByConv = {};
   CancelToken? _mediaCancel;
   final Map<String, CancelToken> _activeInferenceTests = {};
   static const String _downloadsPrefKey = 'model_downloads_v1';
@@ -433,17 +445,30 @@ class ModelHubController extends Notifier<ModelHubState> {
       }
       if (_playgroundCancels.containsKey(snap.conversationId)) return;
       if (snap.done) {
-        _clearConvStreamState(snap.conversationId);
-        unawaited(_load());
+        _clearConvStreamState(
+          snap.conversationId,
+          playgroundError: () => null,
+        );
+        unawaited(_load(fromRemoteSync: true));
       } else {
+        final parsedTools = snap.tools == null
+            ? null
+            : [
+                for (final t in snap.tools!)
+                  PlaygroundToolExecutionRecord.fromJson(t),
+              ];
         _setConvStreamState(
           snap.conversationId,
           text: snap.text,
           reasoning: snap.reasoning,
+          tools: parsedTools,
           sending: true,
           startedAt: DateTime.fromMillisecondsSinceEpoch(snap.startedAtMs),
           relayToPeers: false,
         );
+        if (state.playgroundError != null) {
+          state = state.copyWith(playgroundError: () => null);
+        }
       }
     });
     ref.onDispose(() {
@@ -2856,12 +2881,15 @@ class ModelHubController extends Notifier<ModelHubState> {
           ? {...state.liveToolTimelineByConv, convId: tools}
           : null,
     );
-    if (relayToPeers && (text != null || reasoning != null)) {
+    if (relayToPeers && (text != null || reasoning != null || tools != null)) {
       final now = DateTime.now();
       final last = _lastPlaygroundRelayAt[convId];
-      if (last == null || now.difference(last).inMilliseconds >= 120) {
+      if (tools != null ||
+          last == null ||
+          now.difference(last).inMilliseconds >= 120) {
         _lastPlaygroundRelayAt[convId] = now;
         final started = state.thinkingStartedAtByConv[convId] ?? now;
+        final liveTools = state.liveToolTimelineByConv[convId];
         WorkspaceSyncBus.instance.emitLocalStreamDelta(
           LiveAgentStreamSnapshot(
             workspaceId: workspaceId,
@@ -2871,6 +2899,9 @@ class ModelHubController extends Notifier<ModelHubState> {
             text: state.streamingTextByConv[convId] ?? '',
             startedAtMs: started.millisecondsSinceEpoch,
             done: false,
+            tools: liveTools == null || liveTools.isEmpty
+                ? null
+                : [for (final r in liveTools) r.toJson()],
           ),
         );
       }
@@ -2907,6 +2938,13 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
   }
 
+  Future<void> refresh() => _load();
+
+  void clearPlaygroundError() {
+    if (!ref.mounted) return;
+    state = state.copyWith(playgroundError: () => null);
+  }
+
   void cancelPlaygroundStream([String? convId]) {
     final target = convId ?? state.activePlaygroundConvId;
     if (target == null) return;
@@ -2916,6 +2954,20 @@ class ModelHubController extends Notifier<ModelHubState> {
       // reasoning/text to SQLite before clearing streaming state.
       token.cancel('Stopped by user');
       return;
+    }
+    if (kIsWeb) {
+      unawaited(() async {
+        final ws = await ref
+            .read(workspaceRepositoryProvider)
+            .findById(workspaceId);
+        await HostExecutionClient.cancelExecution(
+          prefsStore: ref.read(appPrefsStoreProvider),
+          workspace: ws,
+          workspaceId: workspaceId,
+          kind: 'playground',
+          conversationId: target,
+        );
+      }());
     }
     _clearConvStreamState(target);
     _persistActivePlaygroundConvs(
@@ -2966,6 +3018,83 @@ class ModelHubController extends Notifier<ModelHubState> {
       );
     }
 
+    // On Flutter Web connected to an ANTIC Desktop Host (`hostExecution: true`),
+    // submit text/agentic turns directly to the Desktop Host so inference runs
+    // 100% locally on the Host. If the browser loses Wi-Fi or Cloudflare drops,
+    // Desktop NEVER stops thinking and the browser catches up on reconnect!
+    final preCheckProvider = model.providerConnectionId == null
+        ? null
+        : state.providers
+              .where((p) => p.id == model.providerConnectionId)
+              .firstOrNull;
+    final isImageLikeModel = ModelCapabilitiesResolver.resolve(
+      model,
+      connection: preCheckProvider,
+    ).supports(ModelModalityCapability.imageGeneration);
+    if (kIsWeb && !isImageLikeModel && attachments.isEmpty) {
+      final ws = await ref
+          .read(workspaceRepositoryProvider)
+          .findById(workspaceId)
+          .catchError((_) => null);
+      final prefsStore = ref.read(appPrefsStoreProvider);
+      if (await HostExecutionClient.supportsHostExecution(
+        prefsStore: prefsStore,
+        workspace: ws,
+      )) {
+        try {
+          state = state.copyWith(
+            sendingPlaygroundConvIds: {...state.sendingPlaygroundConvIds, convId},
+            streamingTextByConv: {...state.streamingTextByConv, convId: ''},
+            streamingReasoningByConv: {
+              ...state.streamingReasoningByConv,
+              convId: '',
+            },
+            thinkingStartedAtByConv: {
+              ...state.thinkingStartedAtByConv,
+              convId: DateTime.now(),
+            },
+            playgroundError: () => null,
+          );
+          final res = await HostExecutionClient.submitPlaygroundTurn(
+            prefsStore: prefsStore,
+            workspace: ws,
+            workspaceId: workspaceId,
+            payload: {
+              'conversationId': convId,
+              'modelId': model.id,
+              'prompt': text,
+              'systemPrompt': systemPrompt,
+              'temperature': temperature,
+              'topP': topP,
+              'maxTokens': maxTokens,
+              'reasoningEffort': reasoningEffort,
+              'mode': mode.name,
+              'userName': userName ?? '',
+            },
+          );
+          final hostConvId =
+              (res['conversationId']?.toString() ?? '').trim();
+          if (hostConvId.isNotEmpty && hostConvId != convId && ref.mounted) {
+            state = state.copyWith(activePlaygroundConvId: () => hostConvId);
+          }
+          return;
+        } catch (e) {
+          if (ModelProviderGateway.isTransientClientTransportError(e)) {
+            if (ref.mounted) {
+              _clearConvStreamState(
+                convId,
+                playgroundError: () =>
+                    'Connection to host interrupted — waiting to reconnect…',
+              );
+            }
+            return;
+          }
+          // Fall back to direct proxy streaming if Host endpoint returned a
+          // non-transport error (e.g. 501 Not Implemented).
+        }
+      }
+    }
+
     final userMsg = ModelPlaygroundMessage(
       id: _uuid.v4(),
       conversationId: convId,
@@ -2985,7 +3114,7 @@ class ModelHubController extends Notifier<ModelHubState> {
           role: 'error',
           content: errMsg,
           modelRef: model.name,
-          createdAt: DateTime.now(),
+          createdAt: DateTime.now().add(const Duration(milliseconds: 1)),
         ),
       );
       final afterErr = await _repo.listPlaygroundMessages(convId!);
@@ -3360,6 +3489,31 @@ class ModelHubController extends Notifier<ModelHubState> {
     try {
       // Build actual multimodal + extracted-document messages from history
       // (skip error bubbles from prior failed turns).
+      final wsAgents = mode == PlaygroundMode.agentic
+          ? await ref
+              .read(agentRepositoryProvider)
+              .listByWorkspace(workspaceId)
+              .catchError((_) => const <AgentEntity>[])
+          : const <AgentEntity>[];
+      final mentionRefs = mode == PlaygroundMode.agentic
+          ? <AnticChatMentionRef>[
+              for (final a in wsAgents)
+                AnticChatMentionRef(
+                  slug: AnticSlashCommandExpander.slugify(a.name),
+                  kind: 'Agent',
+                  label: a.name,
+                  summary:
+                      'id=${a.id}, type=${a.type.name}${a.description?.isNotEmpty == true ? ', ${a.description}' : ''}',
+                ),
+              for (final m in state.models)
+                AnticChatMentionRef(
+                  slug: AnticSlashCommandExpander.slugify(m.name),
+                  kind: 'Model',
+                  label: m.name,
+                  summary: '${m.modelIdentifier} (${m.category.wireName})',
+                ),
+            ]
+          : const <AnticChatMentionRef>[];
       final outgoingMessages = <AnticInteractionMessage>[];
       for (final m in updatedHistory) {
         if (m.role == 'error') continue;
@@ -3376,14 +3530,22 @@ class ModelHubController extends Notifier<ModelHubState> {
                         caps.supportsVision),
               )
               .toList(growable: false);
+          final promptForModel = mode == PlaygroundMode.agentic
+              ? AnticSlashCommandExpander.expandForModel(
+                  m.content,
+                  mentions: mentionRefs,
+                )
+              : m.content;
           final parts = await AttachmentProcessor.buildContentParts(
-            promptText: m.content,
+            promptText: promptForModel,
             attachments: safeAtts,
           );
           outgoingMessages.add(
             AnticInteractionMessage(
               role: AnticMessageRole.human,
-              parts: parts.isEmpty ? [AnticContentPart.text(m.content)] : parts,
+              parts: parts.isEmpty
+                  ? [AnticContentPart.text(promptForModel)]
+                  : parts,
             ),
           );
         }
@@ -3399,10 +3561,97 @@ class ModelHubController extends Notifier<ModelHubState> {
             (workspaceRootPath != null && workspaceRootPath.trim().isNotEmpty)
             ? workspaceRootPath.trim()
             : (kIsWeb ? '/' : Directory.current.path);
+        final wsObj = await ref
+            .read(workspaceRepositoryProvider)
+            .findById(workspaceId)
+            .catchError((_) => null);
+        final platformBridge = AnticPlatformToolBridge(
+          workspaceId: workspaceId,
+          agentRepo: ref.read(agentRepositoryProvider),
+          modelRepo: _repo,
+          speechRepo: ref.read(speechRepositoryProvider),
+          workspaceRepo: ref.read(workspaceRepositoryProvider),
+          prefsStore: ref.read(appPrefsStoreProvider),
+          triggerStore: ref.read(agentTriggerStoreProvider),
+          runtimeManager: ref.read(managedRuntimeManagerProvider),
+          modelGateway: _gateway,
+          modelAcquisition: _acq,
+          mcpClient: ref.read(mcpClientServiceProvider),
+          workspaceService: ref.read(workspaceServiceProvider),
+          hostPanelSync: ref.read(hostPanelSyncProvider),
+          localHostController: ref.read(localHostControllerProvider.notifier),
+          speechController:
+              ref.read(workspaceSpeechControllerProvider(workspaceId).notifier),
+          onGenerateMedia: wsObj == null
+              ? null
+              : ({
+                  required modelId,
+                  required prompt,
+                  negativePrompt,
+                  width,
+                  height,
+                  task = MediaGenerationTask.textToImage,
+                }) {
+                  final targetM = state.models
+                      .where((m) => m.id == modelId)
+                      .firstOrNull;
+                  final endpoint = targetM?.providerConnectionId != null
+                      ? (state.providers
+                                .where((p) => p.id == targetM!.providerConnectionId)
+                                .firstOrNull
+                                ?.endpointUrl ??
+                            'http://127.0.0.1:18420')
+                      : 'http://127.0.0.1:18420';
+                  return generateMedia(
+                    workspace: wsObj,
+                    modelId: modelId,
+                    request: MediaGenerationRequest(
+                      endpointUrl: endpoint,
+                      checkpointName: targetM?.localPath.isNotEmpty == true
+                          ? targetM!.localPath
+                          : (targetM?.modelIdentifier ?? modelId),
+                      prompt: prompt,
+                      negativePrompt: negativePrompt ?? '',
+                      task: task,
+                      width: width ?? 1024,
+                      height: height ?? 1024,
+                    ),
+                  );
+                },
+          onMutated: (area, {agentId}) {
+            if (area == 'agents' || area == 'agent_resources') {
+              if (ref.mounted) {
+                unawaited(
+                  ref
+                      .read(studioControllerProvider(workspaceId).notifier)
+                      .reloadLocal(),
+                );
+                if (agentId != null) {
+                  ref.invalidate(agentResourcesProvider(agentId));
+                }
+              }
+            } else if (area == 'models' || area == 'playground_policy') {
+              if (ref.mounted) unawaited(_load());
+              WorkspaceSyncBus.instance.notifyRemoteApplied(workspaceId);
+            } else if (area == 'speech') {
+              WorkspaceSyncBus.instance.notifyRemoteApplied(workspaceId);
+            } else if (area == 'app_prefs') {
+              WorkspaceSyncBus.instance.emitHostPrefsChanged();
+              WorkspaceSyncBus.instance.notifyRemoteHostPrefsApplied();
+            } else if (area == 'workspace') {
+              if (ref.mounted) {
+                ref.invalidate(openedWorkspaceProvider(workspaceId));
+                ref.invalidate(workspaceListControllerProvider);
+              }
+              WorkspaceSyncBus.instance.emitHostWorkspacesChanged();
+            }
+          },
+        );
         final executor = PlaygroundToolExecutor(
           workspaceId: workspaceId,
           workspaceRootPath: rootPath,
           retrievalService: ref.read(conversationRetrievalServiceProvider),
+          platformBridge: platformBridge,
           onSetConversationTitle: (newTitle) =>
               renamePlaygroundConversation(convId!, newTitle),
         );
@@ -3417,6 +3666,7 @@ class ModelHubController extends Notifier<ModelHubState> {
           userName: userName,
           workspaceName: workspaceName,
         );
+        _activeAgenticConvs.add(convId);
         try {
           final runResult = await runner.run(
             provider: provider,
@@ -3433,11 +3683,27 @@ class ModelHubController extends Notifier<ModelHubState> {
             supportsNativeTools: caps.supportsNativeTools,
             policy: state.toolPolicy,
             cancelToken: cancelToken,
+            drainSteeredMessages: () async {
+              final pending = _pendingSteersByConv.remove(convId);
+              if (pending == null || pending.isEmpty) return const <String>[];
+              return pending
+                  .map(
+                    (raw) => AnticSlashCommandExpander.expandForModel(
+                      raw,
+                      mentions: mentionRefs,
+                    ),
+                  )
+                  .toList(growable: false);
+            },
             onTimelineUpdate: (records) {
               _setConvStreamState(convId!, tools: records);
             },
             onReasoningDelta: (reasoning) {
-              _setConvStreamState(convId!, reasoning: reasoning);
+              _setConvStreamState(
+                convId!,
+                reasoning: reasoning,
+                startedAt: reasoning.isEmpty ? DateTime.now() : null,
+              );
             },
             onTextDelta: (delta) {
               _setConvStreamState(convId!, text: delta);
@@ -3462,6 +3728,8 @@ class ModelHubController extends Notifier<ModelHubState> {
           ].join('\n\n').trim();
           executedTools = runResult.toolRecords;
         } finally {
+          _activeAgenticConvs.remove(convId);
+          _pendingSteersByConv.remove(convId);
           executor.disposeAllProcesses();
         }
       } else {
@@ -3577,32 +3845,48 @@ class ModelHubController extends Notifier<ModelHubState> {
     } catch (e) {
       if (!ref.mounted) return;
       final isCancelled = cancelToken.isCancelled;
+      final partialText = (state.streamingTextByConv[convId] ?? '').trim();
+      final partialReason =
+          (state.streamingReasoningByConv[convId] ?? '').trim();
+      final partialTools =
+          state.liveToolTimelineByConv[convId] ??
+          const <PlaygroundToolExecutionRecord>[];
+      if (partialText.isNotEmpty ||
+          partialReason.isNotEmpty ||
+          partialTools.isNotEmpty) {
+        await _repo.addPlaygroundMessage(
+          ModelPlaygroundMessage(
+            id: _uuid.v4(),
+            conversationId: convId,
+            role: 'assistant',
+            content: partialText,
+            reasoningText: partialReason,
+            modelRef: model.name,
+            toolEvents: partialTools,
+            createdAt: DateTime.now(),
+          ),
+        );
+      }
       if (isCancelled) {
-        final partialText = (state.streamingTextByConv[convId] ?? '').trim();
-        final partialReason =
-            (state.streamingReasoningByConv[convId] ?? '').trim();
-        if (partialText.isNotEmpty || partialReason.isNotEmpty) {
-          await _repo.addPlaygroundMessage(
-            ModelPlaygroundMessage(
-              id: _uuid.v4(),
-              conversationId: convId,
-              role: 'assistant',
-              content: partialText,
-              reasoningText: partialReason,
-              modelRef: model.modelIdentifier,
-              createdAt: DateTime.now(),
-            ),
-          );
-          final after = await _repo.listPlaygroundMessages(convId);
-          _clearConvStreamState(
-            convId,
-            refreshedMessages:
-                state.activePlaygroundConvId == convId ? after : null,
-            playgroundError: () => null,
-          );
-        } else {
-          _clearConvStreamState(convId, playgroundError: () => null);
-        }
+        final after = await _repo.listPlaygroundMessages(convId);
+        _clearConvStreamState(
+          convId,
+          refreshedMessages:
+              state.activePlaygroundConvId == convId ? after : null,
+          playgroundError: () => null,
+        );
+      } else if (kIsWeb &&
+          ModelProviderGateway.isTransientClientTransportError(e)) {
+        // Browser / Cloudflare network drop MUST NEVER persist `role: 'error'`
+        // into the shared DB or propagate onto Local Desktop.
+        final after = await _repo.listPlaygroundMessages(convId);
+        _clearConvStreamState(
+          convId,
+          refreshedMessages:
+              state.activePlaygroundConvId == convId ? after : null,
+          playgroundError: () =>
+              'Browser connection interrupted (${e.toString().replaceFirst('Exception: ', '')}) — waiting to reconnect without affecting local Host.',
+        );
       } else {
         await recordErrorReply(e.toString().replaceFirst('Exception: ', ''));
       }
@@ -3745,6 +4029,44 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
     final idx = current.indexWhere((m) => m.id == messageId);
     if (idx < 0) return;
+
+    // Antigravity-style graceful steering for active Agentic Mode loops:
+    // immediately pop the queued prompt into chat and inject it cleanly right
+    // after the current thinking/tool step finishes (never killing the loop!).
+    if (state.sendingPlaygroundConvIds.contains(conversationId) &&
+        _activeAgenticConvs.contains(conversationId)) {
+      final target = current.removeAt(idx);
+      final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
+        state.queuedMessagesByConv,
+      );
+      if (current.isEmpty) {
+        updated.remove(conversationId);
+      } else {
+        updated[conversationId] = current;
+      }
+      state = state.copyWith(queuedMessagesByConv: updated);
+      await _repo.addPlaygroundMessage(
+        ModelPlaygroundMessage(
+          id: _uuid.v4(),
+          conversationId: conversationId,
+          role: 'user',
+          content: target.prompt,
+          attachments: target.attachments,
+          createdAt: DateTime.now(),
+        ),
+      );
+      if (ref.mounted && state.activePlaygroundConvId == conversationId) {
+        final refreshed = await _repo.listPlaygroundMessages(conversationId);
+        if (ref.mounted && state.activePlaygroundConvId == conversationId) {
+          state = state.copyWith(activePlaygroundMessages: refreshed);
+        }
+      }
+      _pendingSteersByConv
+          .putIfAbsent(conversationId, () => <String>[])
+          .add(target.prompt);
+      return;
+    }
+
     final target = current.removeAt(idx);
     current.insert(0, target);
     final updated = Map<String, List<QueuedPlaygroundMessage>>.from(
@@ -4008,19 +4330,21 @@ class ModelHubController extends Notifier<ModelHubState> {
     final repoKey = model.sourceRepo.isNotEmpty
         ? model.sourceRepo
         : model.modelIdentifier;
+    List<String> repoFiles = const [];
+    if (!kIsWeb && model.localPath.isNotEmpty) {
+      final localDir = Directory(model.localPath);
+      if (await localDir.exists()) {
+        final entries = await localDir.list().toList();
+        repoFiles = entries
+            .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+            .toList(growable: false);
+      }
+    }
     final eval = ModelCompatibilityRegistry.evaluateForManagedRuntime(
       repoId: repoKey,
       hardware: assessment,
       pipelineClassName: model.architecture,
-      repoFiles:
-          !kIsWeb &&
-              model.localPath.isNotEmpty &&
-              Directory(model.localPath).existsSync()
-          ? Directory(model.localPath)
-                .listSync()
-                .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
-                .toList(growable: false)
-          : const [],
+      repoFiles: repoFiles,
     );
 
     if (!eval.executableNow) {
@@ -4156,14 +4480,16 @@ class ModelHubController extends Notifier<ModelHubState> {
     }
   }
 
-  /// Generates a short, fresh 1-line pre-chat welcome greeting using the active
-  /// text model (with reasoning disabled & small token cap so it stays fast).
-  Future<String?> generateWelcomeGreeting({
+  /// Generates a fresh 2-line pre-chat welcome greeting (Line 1: headline,
+  /// Line 2: contextual subtitle) streamed LIVE from the active text model
+  /// (with reasoning disabled & tight token cap so it stays fast).
+  Future<({String headline, String subtitle})?> generateWelcomeGreeting({
     WorkspaceModel? preferredModel,
     required String userName,
     String? subjectName,
     List<String> recentTitles = const [],
     CancelToken? cancelToken,
+    void Function(String headline, String subtitle)? onStreamUpdate,
   }) async {
     final targetModel = preferredModel ??
         state.models
@@ -4208,18 +4534,38 @@ class ModelHubController extends Notifier<ModelHubState> {
         .toList();
 
     final prompt = StringBuffer()
-      ..write('Write one short, natural, single-sentence chat greeting (max 12 words)')
+      ..write('Write exactly 2 short lines for a chat welcome screen:\n')
+      ..write('Line 1: A warm, natural greeting (max 10 words)')
       ..write(cleanUser.isNotEmpty ? ' for $cleanUser' : '')
-      ..write(' ($tod).');
-    if (cleanSubj.isNotEmpty) {
-      prompt.write(' You are agent "$cleanSubj".');
-    }
+      ..write(' ($tod).')
+      ..write(cleanSubj.isNotEmpty ? ' You are agent "$cleanSubj".' : '')
+      ..write('\nLine 2: A brief follow-up prompt (max 14 words)');
     if (topics.isNotEmpty) {
-      prompt.write(' Recent chats: ${topics.join(", ")}.');
+      prompt.write(' referencing recent chats (${topics.join(", ")}) or starting fresh.');
+    } else {
+      prompt.write(' inviting them to start.');
     }
-    prompt.write(' Return ONLY the greeting sentence, no quotes, no emojis, no explanation.');
+    prompt.write('\nOutput ONLY those 2 lines separated by a newline. No labels, no quotes, no emojis.');
+
+    ({String headline, String subtitle}) parseTwoLines(String raw) {
+      final body = _extractThinkTags(raw).body;
+      final lines = body
+          .split(RegExp(r'\r?\n'))
+          .map(
+            (l) => l
+                .replaceFirst(RegExp(r'^(Line\s*[12]\s*[:\-]\s*)', caseSensitive: false), '')
+                .replaceAll(RegExp(r'^["\u201C\u2018\s]+|["\u201D\u2019\s]+$'), '')
+                .trim(),
+          )
+          .where((l) => l.isNotEmpty)
+          .toList();
+      final h = lines.isNotEmpty ? lines[0] : '';
+      final s = lines.length >= 2 ? lines[1] : '';
+      return (headline: h, subtitle: s);
+    }
 
     try {
+      final streamBuf = StringBuffer();
       final res = await _gateway
           .executeInteraction(
             provider: provider,
@@ -4228,22 +4574,31 @@ class ModelHubController extends Notifier<ModelHubState> {
               modelIdentifier: targetModel.modelIdentifier,
               systemInstructions: '',
               temperature: 0.8,
-              maxTokens: 48,
+              maxTokens: 72,
               reasoning: const AnticReasoningConfig(enabled: false, effort: 'off'),
-              stream: false,
+              stream: true,
               messages: [AnticInteractionMessage.human(prompt.toString())],
             ),
+            onStreamEvent: (ev) {
+              if (cancelToken?.isCancelled == true) return;
+              if (ev.type == AnticStreamEventType.textDelta && ev.text.isNotEmpty) {
+                streamBuf.write(ev.text);
+                final parsed = parseTwoLines(streamBuf.toString());
+                if (parsed.headline.isNotEmpty || parsed.subtitle.isNotEmpty) {
+                  onStreamUpdate?.call(parsed.headline, parsed.subtitle);
+                }
+              }
+            },
           )
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 15));
       if (cancelToken?.isCancelled == true) return null;
-      final cleaned = _extractThinkTags(res.text)
-          .body
-          .replaceAll(RegExp(r'^["\u201C\u2018\s]+|["\u201D\u2019\s]+$'), '')
-          .split(RegExp(r'[\r\n]+'))
-          .first
-          .trim();
-      if (cleaned.length < 4 || cleaned.length > 140) return null;
-      return cleaned;
+      final finalRaw =
+          res.text.trim().isNotEmpty ? res.text : streamBuf.toString();
+      final parsed = parseTwoLines(finalRaw);
+      if (parsed.headline.length < 4 || parsed.headline.length > 140) {
+        return null;
+      }
+      return parsed;
     } catch (_) {
       return null;
     }

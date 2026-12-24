@@ -663,122 +663,153 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
                         ),
                       )
                     else
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 12,
-                        children: [
-                          for (final item in hub.generatedMedia)
-                            Container(
-                              width: 210,
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: AnticColors.surfaceInput,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: AnticColors.hairline),
+                      LayoutBuilder(
+                        builder: (context, gBox) {
+                          final cols = (gBox.maxWidth / 222).floor().clamp(1, 4);
+                          final rows = (hub.generatedMedia.length / cols).ceil();
+                          final gridH = (rows * 238.0).clamp(238.0, 540.0);
+                          return SizedBox(
+                            height: gridH,
+                            child: GridView.builder(
+                              scrollCacheExtent:
+                                  const ScrollCacheExtent.pixels(260),
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: cols,
+                                crossAxisSpacing: 12,
+                                mainAxisSpacing: 12,
+                                mainAxisExtent: 226,
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: SizedBox(
-                                      height: 130,
-                                      child: !item.mimeType.startsWith('video/') &&
-                                              RemoteAwareImage.canDisplay(
-                                                item.filePath,
-                                                widget.workspace,
-                                              )
-                                          ? RemoteAwareImage(
-                                              path: item.filePath,
-                                              workspace: widget.workspace,
-                                              fit: BoxFit.cover,
-                                              height: 130,
-                                            )
-                                          : Container(
-                                              color: AnticColors.surfaceRaised,
-                                              alignment: Alignment.center,
-                                              child: Icon(
-                                                item.isVideo
-                                                    ? Icons.movie_outlined
-                                                    : Icons.image_outlined,
-                                                size: 32,
-                                                color: AnticColors.emerald,
-                                              ),
-                                            ),
+                              itemCount: hub.generatedMedia.length,
+                              itemBuilder: (context, idx) {
+                                final item = hub.generatedMedia[idx];
+                                return Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: AnticColors.surfaceInput,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: AnticColors.hairline,
                                     ),
                                   ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    item.prompt,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11.5),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Row(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
                                     children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(6),
+                                        child: SizedBox(
+                                          height: 130,
+                                          child: !item.mimeType.startsWith(
+                                                    'video/',
+                                                  ) &&
+                                                  RemoteAwareImage.canDisplay(
+                                                    item.filePath,
+                                                    widget.workspace,
+                                                  )
+                                              ? RemoteAwareImage(
+                                                  path: item.filePath,
+                                                  workspace: widget.workspace,
+                                                  fit: BoxFit.cover,
+                                                  height: 130,
+                                                )
+                                              : Container(
+                                                  color:
+                                                      AnticColors.surfaceRaised,
+                                                  alignment: Alignment.center,
+                                                  child: Icon(
+                                                    item.isVideo
+                                                        ? Icons.movie_outlined
+                                                        : Icons.image_outlined,
+                                                    size: 32,
+                                                    color: AnticColors.emerald,
+                                                  ),
+                                                ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
                                       Expanded(
                                         child: Text(
-                                          '${item.task.label} · ${item.width}×${item.height}',
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            color: AnticColors.textMuted,
+                                          item.prompt,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 11.5),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              '${item.task.label} · ${item.width}×${item.height}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                color: AnticColors.textMuted,
+                                              ),
+                                            ),
                                           ),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Download ${item.isVideo ? 'video' : 'image'}',
-                                        constraints: const BoxConstraints(),
-                                        padding: const EdgeInsets.all(3),
-                                        icon: Icon(
-                                          Icons.download_rounded,
-                                          size: 14,
-                                          color: AnticColors.emerald,
-                                        ),
-                                        onPressed: () async {
-                                          final name = item.filePath
-                                              .split(RegExp(r'[/\\]'))
-                                              .last;
-                                          await RemoteAwareImage.saveOrDownloadFile(
-                                            ref: ref,
-                                            workspace: widget.workspace,
-                                            path: item.filePath,
-                                            suggestedName: name.isEmpty
-                                                ? (item.isVideo
-                                                    ? 'video.mp4'
-                                                    : 'image.png')
-                                                : name,
-                                          );
-                                        },
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Delete asset',
-                                        constraints: const BoxConstraints(),
-                                        padding: const EdgeInsets.all(3),
-                                        icon: Icon(
-                                          Icons.delete_outline_rounded,
-                                          size: 14,
-                                          color: AnticColors.danger,
-                                        ),
-                                        onPressed: () async {
-                                          final ok = await confirmAnticDelete(
-                                            context,
-                                            title: 'Delete Generated Media?',
-                                            message:
-                                                'Delete this generated ${item.isVideo ? 'video' : 'image'} from workspace storage?',
-                                          );
-                                          if (ok) {
-                                            await widget.controller
-                                                .deleteGeneratedMedia(item);
-                                          }
-                                        },
+                                          IconButton(
+                                            tooltip:
+                                                'Download ${item.isVideo ? 'video' : 'image'}',
+                                            constraints: const BoxConstraints(),
+                                            padding: const EdgeInsets.all(3),
+                                            icon: Icon(
+                                              Icons.download_rounded,
+                                              size: 14,
+                                              color: AnticColors.emerald,
+                                            ),
+                                            onPressed: () async {
+                                              final name = item.filePath
+                                                  .split(RegExp(r'[/\\]'))
+                                                  .last;
+                                              await RemoteAwareImage
+                                                  .saveOrDownloadFile(
+                                                ref: ref,
+                                                workspace: widget.workspace,
+                                                path: item.filePath,
+                                                suggestedName: name.isEmpty
+                                                    ? (item.isVideo
+                                                        ? 'video.mp4'
+                                                        : 'image.png')
+                                                    : name,
+                                              );
+                                            },
+                                          ),
+                                          IconButton(
+                                            tooltip: 'Delete asset',
+                                            constraints: const BoxConstraints(),
+                                            padding: const EdgeInsets.all(3),
+                                            icon: Icon(
+                                              Icons.delete_outline_rounded,
+                                              size: 14,
+                                              color: AnticColors.danger,
+                                            ),
+                                            onPressed: () async {
+                                              final ok =
+                                                  await confirmAnticDelete(
+                                                context,
+                                                title:
+                                                    'Delete Generated Media?',
+                                                message:
+                                                    'Delete this generated ${item.isVideo ? 'video' : 'image'} from workspace storage?',
+                                              );
+                                              if (ok) {
+                                                await widget.controller
+                                                    .deleteGeneratedMedia(item);
+                                              }
+                                            },
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
-                                ],
-                              ),
+                                );
+                              },
                             ),
-                        ],
+                          );
+                        },
                       ),
                   ],
                 ),

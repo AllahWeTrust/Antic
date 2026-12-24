@@ -3,9 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import '../../application/chat/antic_platform_tools.dart';
+import '../../application/chat/change_diff_engine.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/playground/playground_tools.dart';
@@ -44,6 +47,7 @@ class PlaygroundToolExecutor {
     required this.workspaceId,
     required this.workspaceRootPath,
     required this.retrievalService,
+    this.platformBridge,
     this.onSetConversationTitle,
     Dio? dio,
   }) : _dio = dio ?? Dio();
@@ -51,6 +55,7 @@ class PlaygroundToolExecutor {
   final String workspaceId;
   final String workspaceRootPath;
   final ConversationRetrievalService retrievalService;
+  final AnticPlatformToolBridge? platformBridge;
   final Future<void> Function(String newTitle)? onSetConversationTitle;
   final Dio _dio;
   static const _uuid = Uuid();
@@ -61,7 +66,12 @@ class PlaygroundToolExecutor {
     PlaygroundToolPermissionPolicy policy,
   ) {
     final tools = <AnticToolDefinition>[];
-    // Place conversation recall tools first so smaller models (e.g. 3B) see
+    // Expose live ANTIC platform discovery & configuration tools first so
+    // models discover ANTIC's real APIs, agents, models, and settings directly.
+    if (platformBridge != null) {
+      tools.addAll(AnticPlatformToolBridge.toolDefinitions());
+    }
+    // Place conversation recall tools next so smaller models (e.g. 3B) see
     // them immediately when asked about previous chats instead of misusing run_command.
     if (policy.allowConversationRecall) {
       tools.addAll(ConversationRetrievalService.toolDefinitions);
@@ -73,7 +83,7 @@ class PlaygroundToolExecutor {
         ? 'in the workspace or at any absolute path on this machine'
         : 'inside the workspace';
 
-    if (policy.allowFilesystemRead) {
+    if (!kIsWeb && policy.allowFilesystemRead) {
       tools.addAll([
         AnticToolDefinition(
           name: 'list_workspace_files',
@@ -120,7 +130,7 @@ class PlaygroundToolExecutor {
         ),
       ]);
     }
-    if (policy.allowFilesystemWrite) {
+    if (!kIsWeb && policy.allowFilesystemWrite) {
       tools.addAll([
         AnticToolDefinition(
           name: 'write_file',
@@ -171,7 +181,7 @@ class PlaygroundToolExecutor {
         ),
       ]);
     }
-    if (policy.allowFilesystemDelete) {
+    if (!kIsWeb && policy.allowFilesystemDelete) {
       tools.add(
         AnticToolDefinition(
           name: 'delete_file',
@@ -188,7 +198,7 @@ class PlaygroundToolExecutor {
         ),
       );
     }
-    if (policy.allowTerminal) {
+    if (!kIsWeb && policy.allowTerminal) {
       tools.addAll(const [
         AnticToolDefinition(
           name: 'run_command',
@@ -235,7 +245,7 @@ class PlaygroundToolExecutor {
         ),
       ]);
     }
-    if (policy.allowDevTools) {
+    if (!kIsWeb && policy.allowDevTools) {
       tools.addAll(const [
         AnticToolDefinition(
           name: 'inspect_project_structure',
@@ -298,6 +308,23 @@ class PlaygroundToolExecutor {
               'query': {'type': 'string'},
             },
             'required': ['query'],
+          },
+        ),
+      );
+      tools.add(
+        const AnticToolDefinition(
+          name: 'fetch_url',
+          description:
+              'Fetch a public HTTP/HTTPS webpage or JSON endpoint and return clean readable text.',
+          parametersSchema: {
+            'type': 'object',
+            'properties': {
+              'url': {
+                'type': 'string',
+                'description': 'Full http:// or https:// URL.',
+              },
+            },
+            'required': ['url'],
           },
         ),
       );
@@ -426,13 +453,24 @@ class PlaygroundToolExecutor {
     AnticToolCall call,
     PlaygroundToolPermissionPolicy policy,
   ) {
+    if (AnticPlatformToolBridge.handles(call.name) &&
+        AnticPlatformToolBridge.isDeleteCall(call) &&
+        policy.requireApprovalForDestructive) {
+      return ToolApprovalRequest(
+        id: _uuid.v4(),
+        toolName: call.name,
+        summary: 'Destructive ANTIC configuration change requires approval',
+        detail: '${call.name}(${jsonEncode(call.arguments)})',
+        riskLevel: ToolRiskLevel.destructive,
+      );
+    }
     if (call.name == 'delete_file') {
       final pathArg = call.arguments['path']?.toString() ?? '';
       return ToolApprovalRequest(
         id: _uuid.v4(),
         toolName: call.name,
         summary: _isOutsideWorkspace(pathArg)
-            ? 'Delete file outside workspace'
+            ? 'Delete file outside the workspace'
             : 'Delete workspace file',
         detail: 'Path: $pathArg',
         riskLevel: ToolRiskLevel.destructive,
@@ -463,8 +501,8 @@ class PlaygroundToolExecutor {
             id: _uuid.v4(),
             toolName: call.name,
             summary: isWrite
-                ? 'Write/modify file outside workspace'
-                : 'Read file outside workspace',
+                ? 'Write/modify file outside the workspace'
+                : 'Read file outside the workspace',
             detail: 'Path: ${outsidePaths.join(" → ")}',
             riskLevel: isWrite ? ToolRiskLevel.medium : ToolRiskLevel.low,
           );
@@ -506,12 +544,15 @@ class PlaygroundToolExecutor {
         );
       }
     }
-    if (call.name == 'web_search' && policy.requireApprovalForNetwork) {
+    if ((call.name == 'web_search' || call.name == 'fetch_url') &&
+        policy.requireApprovalForNetwork) {
       return ToolApprovalRequest(
         id: _uuid.v4(),
         toolName: call.name,
-        summary: 'External web search requires approval',
-        detail: 'Query: ${call.arguments['query']}',
+        summary: 'External web access requires approval',
+        detail: call.name == 'fetch_url'
+            ? 'URL: ${call.arguments['url']}'
+            : 'Query: ${call.arguments['query']}',
         riskLevel: ToolRiskLevel.medium,
       );
     }
@@ -547,8 +588,9 @@ class PlaygroundToolExecutor {
     if (retrievalService.handles(toolName) && !policy.allowConversationRecall) {
       throw Exception('Conversation recall is disabled in Tool Permissions.');
     }
-    if (toolName == 'web_search' && !policy.allowWebSearch) {
-      throw Exception('Web search is disabled in Tool Permissions.');
+    if ((toolName == 'web_search' || toolName == 'fetch_url') &&
+        !policy.allowWebSearch) {
+      throw Exception('Web access is disabled in Tool Permissions.');
     }
   }
 
@@ -594,7 +636,7 @@ class PlaygroundToolExecutor {
         }
       }
 
-      final (output, exitCode) = await _dispatch(
+      final (output, exitCode, diff) = await _dispatch(
         call,
         policy: policy,
         cancelToken: cancelToken,
@@ -611,6 +653,7 @@ class PlaygroundToolExecutor {
             : ToolExecutionStatus.completed,
         durationMs: sw.elapsedMilliseconds,
         timestamp: startedAt,
+        diff: diff,
       );
     } catch (e) {
       sw.stop();
@@ -628,19 +671,23 @@ class PlaygroundToolExecutor {
     }
   }
 
-  Future<(String, int?)> _dispatch(
+  Future<(String, int?, AnticChangeDiff?)> _dispatch(
     AnticToolCall call, {
     required PlaygroundToolPermissionPolicy policy,
     CancelToken? cancelToken,
   }) async {
     final allowOutside = policy.allowOutsideWorkspaceAccess;
+    if (platformBridge != null && AnticPlatformToolBridge.handles(call.name)) {
+      final res = await platformBridge!.executeWithDiff(call);
+      return (res.output, null, res.diff);
+    }
     if (retrievalService.handles(call.name)) {
       final out = await retrievalService.execute(
         workspaceId: workspaceId,
         toolName: call.name,
         args: call.arguments,
       );
-      return (out, null);
+      return (out, null, null);
     }
 
     switch (call.name) {
@@ -652,9 +699,14 @@ class PlaygroundToolExecutor {
           throw Exception('set_conversation_title requires a non-empty "title".');
         }
         await onSetConversationTitle?.call(title);
-        return (jsonEncode({'updatedTitle': title}), null);
+        return (jsonEncode({'updatedTitle': title}), null, null);
 
       case 'list_workspace_files':
+        if (kIsWeb) {
+          throw Exception(
+            'Direct OS filesystem access requires ANTIC Desktop. Use antic_discover_platform and antic_manage_* tools from Web.',
+          );
+        }
         final target = _resolveWorkspacePath(
           call.arguments['path']?.toString() ?? '.',
           allowOutsideWorkspace: allowOutside,
@@ -676,7 +728,7 @@ class PlaygroundToolExecutor {
           });
           if (entries.length >= 200) break;
         }
-        return (jsonEncode({'entries': entries}), null);
+        return (jsonEncode({'entries': entries}), null, null);
 
       case 'read_file':
         final target = _resolveWorkspacePath(
@@ -689,7 +741,7 @@ class PlaygroundToolExecutor {
         final clipped = content.length > 24000
             ? '${content.substring(0, 24000)}\n...[truncated]'
             : content;
-        return (clipped, null);
+        return (clipped, null, null);
 
       case 'write_file':
         final target = _resolveWorkspacePath(
@@ -698,14 +750,32 @@ class PlaygroundToolExecutor {
         );
         final content = call.arguments['content']?.toString() ?? '';
         final file = File(target);
+        var beforeText = '';
+        if (await file.exists()) {
+          try {
+            beforeText = await file.readAsString();
+          } catch (_) {}
+        }
         await file.parent.create(recursive: true);
         await file.writeAsString(content);
+        final rel = p.relative(target, from: workspaceRootPath).replaceAll('\\', '/');
+        final diff = AnticChangeDiffEngine.buildDiff(
+          id: _uuid.v4(),
+          targetPath: rel,
+          title: p.basename(target),
+          kind: 'file',
+          beforeText: beforeText,
+          afterText: content,
+        );
         return (
           jsonEncode({
-            'written': p.relative(target, from: workspaceRootPath),
+            'written': rel,
             'bytes': utf8.encode(content).length,
+            'addedLines': diff.addedLines,
+            'removedLines': diff.removedLines,
           }),
           null,
+          diff,
         );
 
       case 'edit_file':
@@ -721,10 +791,25 @@ class PlaygroundToolExecutor {
         if (!cur.contains(needle)) {
           throw Exception('Target text not found in file.');
         }
-        await file.writeAsString(cur.replaceFirst(needle, replacement));
+        final next = cur.replaceFirst(needle, replacement);
+        await file.writeAsString(next);
+        final rel = p.relative(target, from: workspaceRootPath).replaceAll('\\', '/');
+        final diff = AnticChangeDiffEngine.buildDiff(
+          id: _uuid.v4(),
+          targetPath: rel,
+          title: p.basename(target),
+          kind: 'file',
+          beforeText: cur,
+          afterText: next,
+        );
         return (
-          jsonEncode({'edited': p.relative(target, from: workspaceRootPath)}),
+          jsonEncode({
+            'edited': rel,
+            'addedLines': diff.addedLines,
+            'removedLines': diff.removedLines,
+          }),
           null,
+          diff,
         );
 
       case 'move_file':
@@ -746,6 +831,7 @@ class PlaygroundToolExecutor {
             'movedTo': p.relative(to, from: workspaceRootPath),
           }),
           null,
+          null,
         );
 
       case 'delete_file':
@@ -755,10 +841,27 @@ class PlaygroundToolExecutor {
         );
         final file = File(target);
         if (!await file.exists()) throw Exception('File not found: $target');
+        var beforeText = '';
+        try {
+          beforeText = await file.readAsString();
+        } catch (_) {}
         await file.delete();
+        final rel = p.relative(target, from: workspaceRootPath).replaceAll('\\', '/');
+        final diff = AnticChangeDiffEngine.buildDiff(
+          id: _uuid.v4(),
+          targetPath: rel,
+          title: p.basename(target),
+          kind: 'file',
+          beforeText: beforeText,
+          afterText: '',
+        );
         return (
-          jsonEncode({'deleted': p.relative(target, from: workspaceRootPath)}),
+          jsonEncode({
+            'deleted': rel,
+            'removedLines': diff.removedLines,
+          }),
           null,
+          diff,
         );
 
       case 'search_files':
@@ -792,12 +895,12 @@ class PlaygroundToolExecutor {
             if (hits.length >= 40) break;
           }
         }
-        return (jsonEncode({'matches': hits}), null);
+        return (jsonEncode({'matches': hits}), null, null);
 
       case 'inspect_project_structure':
         final dir = Directory(_resolveWorkspacePath('.'));
         if (!await dir.exists()) {
-          return (jsonEncode({'exists': false, 'entries': const []}), null);
+          return (jsonEncode({'exists': false, 'entries': const []}), null, null);
         }
         final top = <String>[];
         await for (final e in dir.list(followLinks: false)) {
@@ -807,23 +910,27 @@ class PlaygroundToolExecutor {
         return (
           jsonEncode({'workspaceRoot': workspaceRootPath, 'entries': top}),
           null,
+          null,
         );
 
       case 'run_tests':
         final cmd = (call.arguments['command']?.toString() ?? '').trim();
         final resolved = cmd.isNotEmpty ? cmd : 'flutter test';
-        return _runShellCommand(resolved, background: false, cancelToken: cancelToken);
+        final r = await _runShellCommand(resolved, background: false, cancelToken: cancelToken);
+        return (r.$1, r.$2, null);
 
       case 'run_build':
         final cmd = (call.arguments['command']?.toString() ?? '').trim();
         if (cmd.isEmpty) throw Exception('run_build requires "command".');
-        return _runShellCommand(cmd, background: false, cancelToken: cancelToken);
+        final r = await _runShellCommand(cmd, background: false, cancelToken: cancelToken);
+        return (r.$1, r.$2, null);
 
       case 'run_command':
         final cmd = (call.arguments['command']?.toString() ?? '').trim();
         if (cmd.isEmpty) throw Exception('run_command requires "command".');
         final bg = call.arguments['background'] == true;
-        return _runShellCommand(cmd, background: bg, cancelToken: cancelToken);
+        final r = await _runShellCommand(cmd, background: bg, cancelToken: cancelToken);
+        return (r.$1, r.$2, null);
 
       case 'list_processes':
         return (
@@ -836,6 +943,7 @@ class PlaygroundToolExecutor {
                 'exitCode': mp.exitCode,
               },
           ]),
+          null,
           null,
         );
 
@@ -853,6 +961,7 @@ class PlaygroundToolExecutor {
             'stderr': mp.stderrBuf.toString(),
           }),
           mp.exitCode,
+          null,
         );
 
       case 'stop_process':
@@ -860,7 +969,7 @@ class PlaygroundToolExecutor {
         final mp = _processes[pid];
         if (mp == null) throw Exception('Unknown process_id: $pid');
         mp.process.kill();
-        return (jsonEncode({'stopped': true, 'processId': pid}), null);
+        return (jsonEncode({'stopped': true, 'processId': pid}), null, null);
 
       case 'web_search':
         final q = (call.arguments['query']?.toString() ?? '').trim();
@@ -877,6 +986,55 @@ class PlaygroundToolExecutor {
             'abstract': res.data?['AbstractText'] ?? '',
             'url': res.data?['AbstractURL'] ?? '',
           }),
+          null,
+          null,
+        );
+
+      case 'fetch_url':
+        final rawUrl = (call.arguments['url']?.toString() ?? '').trim();
+        final uri = Uri.tryParse(rawUrl);
+        if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+          throw Exception('fetch_url requires a valid http:// or https:// URL.');
+        }
+        final res = await _dio.get<String>(
+          rawUrl,
+          cancelToken: cancelToken,
+          options: Options(
+            responseType: ResponseType.plain,
+            receiveTimeout: const Duration(seconds: 20),
+            headers: const {'User-Agent': 'ANTIC-Agent/1.0'},
+          ),
+        );
+        final body = res.data ?? '';
+        final titleMatch = RegExp(
+          r'<title[^>]*>([\s\S]*?)</title>',
+          caseSensitive: false,
+        ).firstMatch(body);
+        final title =
+            titleMatch?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+        final stripped = body
+            .replaceAll(
+              RegExp(r'<script[\s\S]*?</script>', caseSensitive: false),
+              ' ',
+            )
+            .replaceAll(
+              RegExp(r'<style[\s\S]*?</style>', caseSensitive: false),
+              ' ',
+            )
+            .replaceAll(RegExp(r'<[^>]+>'), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        final excerpt = stripped.length > 10000
+            ? '${stripped.substring(0, 10000)}…'
+            : stripped;
+        return (
+          jsonEncode({
+            'url': rawUrl,
+            'status': res.statusCode,
+            'title': title,
+            'text': excerpt,
+          }),
+          null,
           null,
         );
 
@@ -1061,9 +1219,10 @@ class PlaygroundAgenticRunner {
         onTimelineUpdate,
     required void Function(String textDelta) onTextDelta,
     void Function(String reasoningText)? onReasoningDelta,
+    Future<List<String>> Function()? drainSteeredMessages,
     ToolApprovalCallback? onApprovalRequired,
     CancelToken? cancelToken,
-    int maxIterations = 6,
+    int maxIterations = 18,
   }) async {
     final tools = executor.availableTools(policy);
     final useFallback =
@@ -1088,10 +1247,13 @@ class PlaygroundAgenticRunner {
     }
 
     String finalText = '';
+    String finalPhaseReasoning = '';
     final reasoningBuf = StringBuffer();
+    var emptyContinuationRetries = 0;
 
     for (var step = 0; step < maxIterations; step++) {
       if (cancelToken?.isCancelled == true) break;
+      final stepStartedAt = DateTime.now();
 
       final req = AnticInteractionRequest(
         modelIdentifier: baseRequest.modelIdentifier,
@@ -1138,10 +1300,17 @@ class PlaygroundAgenticRunner {
               }
             : null,
       );
-      if (response.reasoningText.isNotEmpty) {
-        if (reasoningBuf.isNotEmpty) reasoningBuf.writeln();
-        reasoningBuf.write(response.reasoningText);
-        onReasoningDelta?.call(reasoningBuf.toString());
+      final stepRawReason = [
+        if (response.reasoningText.trim().isNotEmpty)
+          response.reasoningText.trim(),
+        if (_splitLiveThink(response.text).thinking.trim().isNotEmpty &&
+            _splitLiveThink(response.text).thinking.trim() !=
+                response.reasoningText.trim())
+          _splitLiveThink(response.text).thinking.trim(),
+      ].join('\n\n').trim();
+      if (stepRawReason.isNotEmpty) {
+        if (reasoningBuf.isNotEmpty) reasoningBuf.writeln('\n');
+        reasoningBuf.write(stepRawReason);
       }
 
       List<AnticToolCall> calls = response.toolCalls;
@@ -1157,19 +1326,69 @@ class PlaygroundAgenticRunner {
       }
 
       if (calls.isEmpty) {
-        finalText = response.text;
-        final splitFinal = _splitLiveThink(finalText);
-        if (splitFinal.thinking.isNotEmpty) {
-          onReasoningDelta?.call(
-            [
-              if (reasoningBuf.isNotEmpty) reasoningBuf.toString(),
-              splitFinal.thinking,
-            ].join('\n').trim(),
-          );
+        final steered = drainSteeredMessages != null
+            ? await drainSteeredMessages()
+            : const <String>[];
+        if (steered.isNotEmpty && cancelToken?.isCancelled != true) {
+          if (response.text.trim().isNotEmpty ||
+              response.reasoningText.trim().isNotEmpty) {
+            workingMessages.add(
+              AnticInteractionMessage.agent(
+                response.text,
+                reasoningText: response.reasoningText,
+              ),
+            );
+          }
+          for (final msg in steered) {
+            workingMessages.add(AnticInteractionMessage.human(msg));
+          }
+          onTextDelta('');
+          continue;
         }
+        final splitFinal = _splitLiveThink(response.text);
+        if (stepRawReason.isNotEmpty) {
+          onReasoningDelta?.call(stepRawReason);
+        }
+        if (splitFinal.body.trim().isEmpty &&
+            timeline.isNotEmpty &&
+            emptyContinuationRetries < 2 &&
+            cancelToken?.isCancelled != true) {
+          emptyContinuationRetries++;
+          workingMessages.add(
+            AnticInteractionMessage.human(
+              'You ended the previous step with an empty response while your plan/task is still incomplete. '
+              'Keep reasoning brief, execute the remaining tool calls directly now, and reply concisely when finished.',
+            ),
+          );
+          onTextDelta('');
+          continue;
+        }
+        finalText = response.text;
+        finalPhaseReasoning = stepRawReason;
         if (splitFinal.body.isNotEmpty) onTextDelta(splitFinal.body);
         break;
       }
+
+      // Commit this step's reasoning as its own chronological thinking phase
+      // right before the tools it invoked, then reset the live accordion so
+      // the next step starts cleanly below these tool edits.
+      if (stepRawReason.isNotEmpty) {
+        final stepMs = DateTime.now().difference(stepStartedAt).inMilliseconds;
+        final stepSecs = (stepMs / 1000).round().clamp(1, 86400);
+        timeline.add(
+          PlaygroundToolExecutionRecord(
+            id: 'think-${step + 1}-${stepStartedAt.millisecondsSinceEpoch}',
+            toolName: '_thinking_phase',
+            arguments: {'step': step + 1, 'elapsedSeconds': stepSecs},
+            status: ToolExecutionStatus.completed,
+            output: stepRawReason,
+            durationMs: stepMs,
+            timestamp: stepStartedAt,
+          ),
+        );
+        onTimelineUpdate(List.unmodifiable(timeline));
+      }
+      onReasoningDelta?.call('');
 
       workingMessages.add(
         AnticInteractionMessage.agent(
@@ -1219,6 +1438,16 @@ class PlaygroundAgenticRunner {
           );
         }
       }
+
+      if (drainSteeredMessages != null && cancelToken?.isCancelled != true) {
+        final steeredAfterTools = await drainSteeredMessages();
+        if (steeredAfterTools.isNotEmpty) {
+          for (final msg in steeredAfterTools) {
+            workingMessages.add(AnticInteractionMessage.human(msg));
+          }
+          onTextDelta('');
+        }
+      }
     }
 
     // If the model exhausted maxIterations calling tools without producing a
@@ -1264,9 +1493,13 @@ class PlaygroundAgenticRunner {
       } catch (_) {}
     }
 
+    final hasChronologicalPhases =
+        timeline.any((r) => r.toolName == '_thinking_phase');
     return PlaygroundAgenticRunResult(
       finalText: finalText,
-      reasoningText: reasoningBuf.toString().trim(),
+      reasoningText: hasChronologicalPhases
+          ? finalPhaseReasoning
+          : reasoningBuf.toString().trim(),
       toolRecords: List.unmodifiable(timeline),
       usedStructuredFallback: useFallback,
     );

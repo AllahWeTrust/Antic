@@ -111,7 +111,7 @@ class ModelCapabilitiesResolver {
         id.contains('gemini-3');
 
     final efforts = isReasoning
-        ? const ['Off', 'Low', 'Medium', 'High']
+        ? const ['Auto', 'Low', 'Medium', 'High', 'Off']
         : const <String>[];
 
     final isOllama =

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -60,6 +61,9 @@ class AnticServer {
     this.onGetRuntimeStatus,
     this.onRunRuntimeAction,
     this.onWorkspaceStreamDelta,
+    this.onExecutePlaygroundTurn,
+    this.onExecuteAgentTurn,
+    this.onCancelHostExecution,
   });
 
   final String host;
@@ -131,8 +135,57 @@ class AnticServer {
   )? onRunRuntimeAction;
   final void Function(String workspaceId, Map<String, dynamic> payload)?
       onWorkspaceStreamDelta;
+  final Future<Map<String, dynamic>> Function(
+    String workspaceId,
+    Map<String, dynamic> payload,
+  )? onExecutePlaygroundTurn;
+  final Future<Map<String, dynamic>> Function(
+    String workspaceId,
+    Map<String, dynamic> payload,
+  )? onExecuteAgentTurn;
+  final Future<bool> Function(
+    String workspaceId,
+    Map<String, dynamic> payload,
+  )? onCancelHostExecution;
 
   String _dynamicDiffusersHost = '';
+
+  static Future<String> _encodeJsonOffThread(Object? value) =>
+      Isolate.run(() => jsonEncode(value));
+  static Future<Map<String, dynamic>> _decodeJsonMapOffThread(String raw) =>
+      Isolate.run(() => jsonDecode(raw) as Map<String, dynamic>);
+  static Future<String> _wrapSnapshotJsonOffThread(String rawFile) =>
+      Isolate.run(() {
+        final decoded = jsonDecode(rawFile) as Map;
+        return jsonEncode({
+          'service': 'antic',
+          'apiVersion': 1,
+          ...decoded,
+        });
+      });
+
+  final Map<String, Future<void>> _snapshotFileQueues = {};
+
+  Future<T> _serializedSnapshotIo<T>(String wsId, Future<T> Function() op) {
+    final prev = _snapshotFileQueues[wsId] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await op());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _snapshotFileQueues[wsId] = next;
+    unawaited(
+      next.whenComplete(() {
+        if (identical(_snapshotFileQueues[wsId], next)) {
+          _snapshotFileQueues.remove(wsId);
+        }
+      }),
+    );
+    return completer.future;
+  }
 
   AnticServerStore? _store;
   HttpServer? _server;
@@ -140,7 +193,8 @@ class AnticServer {
   final HttpClient _proxyClient = HttpClient()
     ..autoUncompress = false
     ..connectionTimeout = const Duration(seconds: 30)
-    ..idleTimeout = const Duration(minutes: 5);
+    ..idleTimeout = const Duration(minutes: 10)
+    ..maxConnectionsPerHost = 16;
   final Map<String, ({int attempts, DateTime? lockedUntil})> _loginFailures = {};
   final Map<String, ({String provider, DateTime expiresAt})> _oauthStates = {};
   final Map<String, ({String kind, DateTime expiresAt, String rpId, String origin})>
@@ -455,6 +509,9 @@ class AnticServer {
     }
 
     _server = await HttpServer.bind(host, port, shared: true);
+    // Disable Dart's default 120s idleTimeout so long-lived LLM NDJSON/SSE
+    // streams and WebSocket connections are never closed prematurely.
+    _server!.idleTimeout = null;
     unawaited(_serveLoop(_server!));
   }
 
@@ -608,6 +665,21 @@ class AnticServer {
     );
   }
 
+  Future<void> _sendJsonEncoded(
+    HttpResponse res,
+    int statusCode,
+    String encodedJson,
+  ) async {
+    res.statusCode = statusCode;
+    res.headers.contentType = ContentType.json;
+    res.headers.set(
+      HttpHeaders.cacheControlHeader,
+      'no-store, no-cache, must-revalidate',
+    );
+    res.write(encodedJson);
+    await res.close();
+  }
+
   Future<void> _sendJson(
     HttpResponse res,
     int statusCode,
@@ -669,7 +741,8 @@ class AnticServer {
         await _sendJson(res, HttpStatus.ok, {
           'setupRequired': !allowUnauthenticated && admin == null,
           'authenticated': await _isAuthorized(req),
-          'mustChangePassword': admin?['mustChangePassword'] == true,
+          'mustChangePassword':
+              !allowUnauthenticated && admin?['mustChangePassword'] == true,
           'databaseEngine': _store!.engineName,
           'oauthProviders': configuredOAuthProviders,
           'hasPasskeys': passkeys.isNotEmpty,
@@ -1060,6 +1133,8 @@ class AnticServer {
             'workspaceCount': workspaces.length,
             'ollamaHost': ollamaHost.isNotEmpty ? '/api/v1/proxy/ollama' : '',
             'comfyUiHost': comfyUiHost.isNotEmpty ? '/api/v1/proxy/comfyui' : '',
+            'hostExecution':
+                onExecutePlaygroundTurn != null || onExecuteAgentTurn != null,
           });
           return;
         }
@@ -1069,6 +1144,75 @@ class AnticServer {
             'service': 'antic',
             'apiVersion': 1,
             'provisioningAuthorized': true,
+          });
+          return;
+        }
+
+        if (path.startsWith('/api/v1/workspaces/') &&
+            (path.endsWith('/execute-playground') ||
+                path.endsWith('/execute-agent') ||
+                path.endsWith('/execute-cancel')) &&
+            req.method == 'POST') {
+          final isPlayground = path.endsWith('/execute-playground');
+          final isAgent = path.endsWith('/execute-agent');
+          final suffix = isPlayground
+              ? '/execute-playground'
+              : (isAgent ? '/execute-agent' : '/execute-cancel');
+          final wsId = Uri.decodeComponent(
+            path.substring(
+              '/api/v1/workspaces/'.length,
+              path.length - suffix.length,
+            ),
+          ).trim();
+          if (!RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(wsId)) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Invalid workspace ID.',
+            });
+            return;
+          }
+          final rawBody = await utf8.decoder.bind(req).join();
+          final body = rawBody.trim().isEmpty
+              ? <String, dynamic>{}
+              : (jsonDecode(rawBody) as Map<String, dynamic>);
+          if (isPlayground) {
+            if (onExecutePlaygroundTurn == null) {
+              await _sendJson(res, HttpStatus.notImplemented, {
+                'error': 'Host-side playground execution is not active on this server.',
+              });
+              return;
+            }
+            final result = await onExecutePlaygroundTurn!(wsId, body);
+            await _sendJson(res, HttpStatus.accepted, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'accepted': true,
+              ...result,
+            });
+            return;
+          }
+          if (isAgent) {
+            if (onExecuteAgentTurn == null) {
+              await _sendJson(res, HttpStatus.notImplemented, {
+                'error': 'Host-side agent execution is not active on this server.',
+              });
+              return;
+            }
+            final result = await onExecuteAgentTurn!(wsId, body);
+            await _sendJson(res, HttpStatus.accepted, {
+              'service': 'antic',
+              'apiVersion': 1,
+              'accepted': true,
+              ...result,
+            });
+            return;
+          }
+          final cancelled = onCancelHostExecution != null
+              ? await onCancelHostExecution!(wsId, body)
+              : false;
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'apiVersion': 1,
+            'cancelled': cancelled,
           });
           return;
         }
@@ -1092,21 +1236,28 @@ class AnticServer {
           if (req.method == 'GET') {
             if (onExportWorkspaceSync != null) {
               final data = await onExportWorkspaceSync!(wsId);
-              await _sendJson(res, HttpStatus.ok, {
+              final envelope = <String, dynamic>{
                 'service': 'antic',
                 'apiVersion': 1,
                 ...data,
-              });
+              };
+              final encoded = await _encodeJsonOffThread(envelope);
+              await _sendJsonEncoded(res, HttpStatus.ok, encoded);
               return;
             }
             if (await snapshotFile.exists()) {
-              final decoded =
-                  jsonDecode(await snapshotFile.readAsString()) as Map;
-              await _sendJson(res, HttpStatus.ok, {
-                'service': 'antic',
-                'apiVersion': 1,
-                ...decoded,
-              });
+              final rawFile = await _serializedSnapshotIo(
+                wsId,
+                () => snapshotFile.readAsString(),
+              );
+              final encoded = rawFile.length > 65536
+                  ? await _wrapSnapshotJsonOffThread(rawFile)
+                  : jsonEncode({
+                      'service': 'antic',
+                      'apiVersion': 1,
+                      ...(jsonDecode(rawFile) as Map),
+                    });
+              await _sendJsonEncoded(res, HttpStatus.ok, encoded);
               return;
             }
             await _sendJson(res, HttpStatus.ok, {
@@ -1127,12 +1278,30 @@ class AnticServer {
             final rawBody = await utf8.decoder.bind(req).join();
             final body = rawBody.trim().isEmpty
                 ? <String, dynamic>{}
-                : (jsonDecode(rawBody) as Map<String, dynamic>);
+                : (rawBody.length > 65536
+                      ? await _decodeJsonMapOffThread(rawBody)
+                      : (jsonDecode(rawBody) as Map<String, dynamic>));
             if (onImportWorkspaceSync != null) {
               await onImportWorkspaceSync!(wsId, body);
             } else {
-              await snapshotFile.parent.create(recursive: true);
-              await snapshotFile.writeAsString(jsonEncode(body));
+              final serialized = rawBody.length > 65536
+                  ? await _encodeJsonOffThread(body)
+                  : jsonEncode(body);
+              await _serializedSnapshotIo(wsId, () async {
+                await snapshotFile.parent.create(recursive: true);
+                final tmpFile = File(
+                  '${snapshotFile.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+                );
+                await tmpFile.writeAsString(serialized, flush: true);
+                try {
+                  await tmpFile.rename(snapshotFile.path);
+                } catch (_) {
+                  await snapshotFile.writeAsString(serialized, flush: true);
+                  try {
+                    if (await tmpFile.exists()) await tmpFile.delete();
+                  } catch (_) {}
+                }
+              });
             }
             broadcastWorkspaceChanged(wsId, reason: 'sync_put');
             await _sendJson(res, HttpStatus.ok, {
@@ -1836,6 +2005,57 @@ class AnticServer {
           return;
         }
 
+        Map<String, dynamic> buildHeadlessRuntimeStatus(
+          Map<String, String> prefs,
+        ) {
+          Map<String, dynamic> decodeMap(String? raw) {
+            if (raw == null || raw.trim().isEmpty) return const {};
+            try {
+              final d = jsonDecode(raw);
+              if (d is Map) return Map<String, dynamic>.from(d);
+            } catch (_) {}
+            return const {};
+          }
+
+          final activeEp = _dynamicDiffusersHost.isNotEmpty
+              ? _dynamicDiffusersHost
+              : diffusersHost;
+          final vPrefs = decodeMap(prefs['runtime_version_prefs']);
+          final hwScale = decodeMap(prefs['runtime_hardware_scale']);
+          return {
+            'service': 'antic',
+            'ok': true,
+            'runtimeId': 'antic-diffusers-v1',
+            'version': '1.0.0',
+            'status': activeEp.isNotEmpty ? 'running_healthy' : 'not_installed',
+            'statusLabel': activeEp.isNotEmpty
+                ? 'Running (External)'
+                : 'Not Installed',
+            'endpointUrl': activeEp.isNotEmpty
+                ? activeEp
+                : 'http://127.0.0.1:18420',
+            'activeEndpointUrl': activeEp,
+            'backend': 'cpu',
+            'hardwareProfile': {
+              'osName': Platform.operatingSystem,
+              'osVersion': Platform.operatingSystemVersion,
+              'cpuArch': 'x86_64',
+              'cpuCores': Platform.numberOfProcessors,
+              'totalRamMb': 0,
+              'availableRamMb': 0,
+              'availableDiskBytes': 0,
+              'gpus': const <Object>[],
+              'detectedAt': DateTime.now().toUtc().toIso8601String(),
+              'notes': const <String>[],
+            },
+            'installedPackages': const <String, String>{},
+            'versionPreferences': vPrefs,
+            'hardwareScale': hwScale,
+            'remoteWorkerUrl': _dynamicDiffusersHost,
+            'canManage': true,
+          };
+        }
+
         if (path == '/api/v1/runtime/status' && req.method == 'GET') {
           if (onGetRuntimeStatus != null) {
             try {
@@ -1853,43 +2073,12 @@ class AnticServer {
             }
             return;
           }
-          await _sendJson(res, HttpStatus.ok, {
-            'service': 'antic',
-            'ok': true,
-            'runtimeId': 'antic-diffusers-v1',
-            'version': '1.0.0',
-            'status': diffusersHost.isNotEmpty || _dynamicDiffusersHost.isNotEmpty
-                ? 'running_healthy'
-                : 'not_installed',
-            'statusLabel':
-                diffusersHost.isNotEmpty || _dynamicDiffusersHost.isNotEmpty
-                ? 'Running (External)'
-                : 'Not Installed',
-            'endpointUrl': _dynamicDiffusersHost.isNotEmpty
-                ? _dynamicDiffusersHost
-                : (diffusersHost.isNotEmpty
-                    ? diffusersHost
-                    : 'http://127.0.0.1:18420'),
-            'activeEndpointUrl': _dynamicDiffusersHost.isNotEmpty
-                ? _dynamicDiffusersHost
-                : diffusersHost,
-            'backend': 'cpu',
-            'hardwareProfile': {
-              'osName': Platform.operatingSystem,
-              'osVersion': Platform.operatingSystemVersion,
-              'cpuArch': 'x86_64',
-              'cpuCores': Platform.numberOfProcessors,
-              'totalRamMb': 0,
-              'availableRamMb': 0,
-              'availableDiskBytes': 0,
-              'gpus': const <Object>[],
-              'detectedAt': DateTime.now().toUtc().toIso8601String(),
-              'notes': const <String>[],
-            },
-            'installedPackages': const <String, String>{},
-            'remoteWorkerUrl': '',
-            'canManage': false,
-          });
+          final prefs = await _store!.getHostPrefs();
+          await _sendJson(
+            res,
+            HttpStatus.ok,
+            buildHeadlessRuntimeStatus(prefs),
+          );
           return;
         }
 
@@ -1907,6 +2096,68 @@ class AnticServer {
             return;
           }
           if (onRunRuntimeAction == null) {
+            final currentPrefs = await _store!.getHostPrefs();
+            if (action == 'set_version_prefs') {
+              final rawP = body['preferences'] is Map
+                  ? Map<String, dynamic>.from(body['preferences'] as Map)
+                  : Map<String, dynamic>.from(body)..remove('action');
+              await _store!.saveHostPrefs({
+                'runtime_version_prefs': jsonEncode(rawP),
+              });
+              broadcastRuntimeChanged();
+              final saved = await _store!.getHostPrefs();
+              await _sendJson(
+                res,
+                HttpStatus.ok,
+                buildHeadlessRuntimeStatus(saved),
+              );
+              return;
+            }
+            if (action == 'set_hardware_scale') {
+              final rawS = body['hardwareScale'] is Map
+                  ? Map<String, dynamic>.from(body['hardwareScale'] as Map)
+                  : Map<String, dynamic>.from(body)..remove('action');
+              await _store!.saveHostPrefs({
+                'runtime_hardware_scale': jsonEncode(rawS),
+              });
+              broadcastRuntimeChanged();
+              final saved = await _store!.getHostPrefs();
+              await _sendJson(
+                res,
+                HttpStatus.ok,
+                buildHeadlessRuntimeStatus(saved),
+              );
+              return;
+            }
+            if (action == 'connect_remote') {
+              final url = (body['url']?.toString() ?? '').trim();
+              if (url.isNotEmpty) _dynamicDiffusersHost = url;
+              broadcastRuntimeChanged();
+              await _sendJson(
+                res,
+                HttpStatus.ok,
+                buildHeadlessRuntimeStatus(currentPrefs),
+              );
+              return;
+            }
+            if (action == 'disconnect_remote') {
+              _dynamicDiffusersHost = '';
+              broadcastRuntimeChanged();
+              await _sendJson(
+                res,
+                HttpStatus.ok,
+                buildHeadlessRuntimeStatus(currentPrefs),
+              );
+              return;
+            }
+            if (action == 'refresh' || action == 'check_updates') {
+              await _sendJson(
+                res,
+                HttpStatus.ok,
+                buildHeadlessRuntimeStatus(currentPrefs),
+              );
+              return;
+            }
             await _sendJson(res, HttpStatus.notImplemented, {
               'ok': false,
               'error':
@@ -1942,6 +2193,76 @@ class AnticServer {
             stripPrefix: '/api/v1/proxy/diffusers',
             serviceName: 'ANTIC Managed Diffusers Runtime',
           );
+          return;
+        }
+
+        // Authenticated live webpage fetch proxy (`POST /api/v1/proxy/fetch-url`)
+        // used by Web clients' `Add Context -> Web` so users can attach any public
+        // URL without browser CORS blocks.
+        if (path == '/api/v1/proxy/fetch-url' && req.method == 'POST') {
+          Map<String, dynamic> body = const {};
+          try {
+            final rawStr = await utf8.decoder.bind(req).join();
+            final decoded = jsonDecode(rawStr);
+            if (decoded is Map<String, dynamic>) body = decoded;
+          } catch (_) {}
+          final rawUrl = (body['url']?.toString() ?? '').trim();
+          final uri = Uri.tryParse(rawUrl);
+          if (uri == null ||
+              !(uri.scheme == 'http' || uri.scheme == 'https') ||
+              uri.host.isEmpty) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'error': 'Valid http:// or https:// url is required.',
+            });
+            return;
+          }
+          try {
+            final outReq = await _proxyClient.getUrl(uri);
+            outReq.headers.set(HttpHeaders.userAgentHeader, 'ANTIC-WebContext/1.0');
+            outReq.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+            final upRes = await outReq.close();
+            final bytes = <int>[];
+            await for (final chunk in upRes) {
+              bytes.addAll(chunk);
+              if (bytes.length > 512 * 1024) break;
+            }
+            final html = utf8.decode(bytes, allowMalformed: true);
+            final titleMatch = RegExp(
+              r'<title[^>]*>([\s\S]*?)</title>',
+              caseSensitive: false,
+            ).firstMatch(html);
+            final title = titleMatch
+                    ?.group(1)
+                    ?.replaceAll(RegExp(r'\s+'), ' ')
+                    .trim() ??
+                uri.host;
+            final cleaned = html
+                .replaceAll(
+                  RegExp(r'<script[\s\S]*?</script>', caseSensitive: false),
+                  ' ',
+                )
+                .replaceAll(
+                  RegExp(r'<style[\s\S]*?</style>', caseSensitive: false),
+                  ' ',
+                )
+                .replaceAll(RegExp(r'<[^>]+>'), ' ')
+                .replaceAll(RegExp(r'\s+'), ' ')
+                .trim();
+            final excerpt = cleaned.length > 12000
+                ? '${cleaned.substring(0, 12000)}…'
+                : cleaned;
+            await _sendJson(res, HttpStatus.ok, {
+              'ok': true,
+              'url': rawUrl,
+              'statusCode': upRes.statusCode,
+              'title': title,
+              'text': excerpt,
+            });
+          } catch (e) {
+            await _sendJson(res, HttpStatus.badGateway, {
+              'error': 'Failed to fetch URL: $e',
+            });
+          }
           return;
         }
 
@@ -2371,33 +2692,84 @@ class AnticServer {
     final targetUri =
         Uri.parse('$cleanBase${suffix.isEmpty ? '/' : suffix}$query');
 
-    final outReq = await _proxyClient.openUrl(req.method, targetUri);
-    final hasAnticTokenHeader =
-        (req.headers.value('x-antic-token') ?? '').trim().isNotEmpty;
-    final hasSessionCookie = req.cookies.any(
-      (c) => c.name == 'antic_session' && c.value.isNotEmpty,
-    );
-    final hasDedicatedAnticAuth = hasAnticTokenHeader || hasSessionCookie;
-    req.headers.forEach((name, values) {
-      final lower = name.toLowerCase();
-      if (lower == 'host' ||
-          lower == 'connection' ||
-          lower == 'keep-alive' ||
-          lower == 'proxy-connection' ||
-          lower == 'upgrade' ||
-          lower == 'origin' ||
-          lower == 'referer' ||
-          (!hasDedicatedAnticAuth && lower == 'authorization') ||
-          lower == 'cookie' ||
-          lower == 'x-antic-token') {
-        return;
+    final isStreamingEndpoint =
+        suffix.contains('/chat') ||
+        suffix.contains('/generate') ||
+        suffix.contains('/responses') ||
+        suffix.contains('/completions') ||
+        suffix.contains('/messages') ||
+        suffix.contains('/pull') ||
+        suffix.contains('stream');
+
+    HttpClientRequest? outReq;
+    HttpClientResponse upRes;
+    try {
+      outReq = await _proxyClient.openUrl(req.method, targetUri);
+      // Avoid reusing stale pooled keep-alive sockets on long LLM streams.
+      if (isStreamingEndpoint) {
+        outReq.persistentConnection = false;
       }
-      for (final v in values) {
-        outReq.headers.add(name, v);
+      final hasAnticTokenHeader =
+          (req.headers.value('x-antic-token') ?? '').trim().isNotEmpty;
+      final hasSessionCookie = req.cookies.any(
+        (c) => c.name == 'antic_session' && c.value.isNotEmpty,
+      );
+      final hasDedicatedAnticAuth = hasAnticTokenHeader || hasSessionCookie;
+      // Strip hop-by-hop, framing, encoding, auth-cookie, and Cloudflare headers
+      // before forwarding so Dart never sends duplicate headers or conflicting
+      // Content-Length + Transfer-Encoding (RFC 7230 §3.3.3) to Go/Ollama.
+      req.headers.forEach((name, values) {
+        final lower = name.toLowerCase();
+        if (lower == 'host' ||
+            lower == 'connection' ||
+            lower == 'keep-alive' ||
+            lower == 'proxy-connection' ||
+            lower == 'upgrade' ||
+            lower == 'te' ||
+            lower == 'trailers' ||
+            lower == 'transfer-encoding' ||
+            lower == 'content-length' ||
+            lower == 'accept-encoding' ||
+            lower == 'origin' ||
+            lower == 'referer' ||
+            (!hasDedicatedAnticAuth && lower == 'authorization') ||
+            lower == 'cookie' ||
+            lower == 'x-antic-token' ||
+            lower == 'cdn-loop' ||
+            lower.startsWith('cf-') ||
+            lower.startsWith('x-forwarded-')) {
+          return;
+        }
+        outReq!.headers.removeAll(name);
+        for (final v in values) {
+          outReq.headers.add(name, v);
+        }
+      });
+      // Request uncompressed responses from upstream so streaming NDJSON/SSE
+      // tokens flush immediately without gzip block-buffering or HTTP/2 framing errors.
+      outReq.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (req.method != 'GET' && req.method != 'HEAD') {
+        if (req.contentLength >= 0) {
+          outReq.contentLength = req.contentLength;
+          outReq.headers.chunkedTransferEncoding = false;
+        } else {
+          outReq.headers.chunkedTransferEncoding = true;
+        }
+        await outReq.addStream(req);
+      } else {
+        outReq.contentLength = 0;
+        outReq.headers.chunkedTransferEncoding = false;
       }
-    });
-    await outReq.addStream(req);
-    final upRes = await outReq.close();
+      upRes = await outReq.close();
+    } catch (e) {
+      try {
+        outReq?.abort();
+      } catch (_) {}
+      await _sendJson(req.response, HttpStatus.badGateway, {
+        'error': '$serviceName proxy error: $e',
+      });
+      return;
+    }
 
     final res = req.response;
     res.bufferOutput = false;
@@ -2425,6 +2797,7 @@ class AnticServer {
           lower == 'access-control-expose-headers') {
         return;
       }
+      res.headers.removeAll(name);
       for (final v in values) {
         res.headers.add(name, v);
       }
@@ -2442,20 +2815,118 @@ class AnticServer {
       res.headers.set('X-Accel-Buffering', 'no');
     }
     _applyCors(req, res);
-    try {
-      if (isBodyless) {
+
+    if (isBodyless) {
+      try {
         await upRes.drain<void>();
-      } else {
-        await for (final chunk in upRes) {
-          res.add(chunk);
-          if (!hasContentLength) {
+      } catch (_) {}
+      try {
+        await res.close();
+      } catch (_) {}
+      return;
+    }
+
+    // Spec-compliant streaming keepalive heartbeat prevents Cloudflare's 100s
+    // idle read timeout (HTTP/2 RST_STREAM / Error 524) during slow prompt eval
+    // or reasoning pauses without ever breaking NDJSON or SSE parsers.
+    final mime = (upRes.headers.contentType?.mimeType ?? '').toLowerCase();
+    final List<int>? heartbeatBytes = !hasContentLength
+        ? (mime == 'text/event-stream'
+              ? utf8.encode(': keepalive\n\n')
+              : (mime == 'application/x-ndjson' ||
+                      mime == 'application/jsonl' ||
+                      mime == 'application/ndjson' ||
+                      (isStreamingEndpoint && mime == 'application/json'))
+                  ? const <int>[10]
+                  : null)
+        : null;
+
+    var closed = false;
+    var endsWithNewline = true;
+    Future<void> writeQueue = Future<void>.value();
+    Timer? heartbeatTimer;
+    StreamSubscription<List<int>>? upSub;
+    final doneCompleter = Completer<void>();
+
+    void enqueueWrite(List<int> bytes, {bool flushNow = false}) {
+      if (closed || bytes.isEmpty) return;
+      endsWithNewline = bytes.last == 10;
+      writeQueue = writeQueue.then((_) async {
+        if (closed) return;
+        try {
+          res.add(bytes);
+          if (flushNow) {
             await res.flush();
           }
+        } catch (_) {
+          closed = true;
+          heartbeatTimer?.cancel();
+          unawaited(upSub?.cancel());
+          try {
+            outReq?.abort();
+          } catch (_) {}
+          if (!doneCompleter.isCompleted) doneCompleter.complete();
         }
-      }
-    } catch (_) {
-      // Client disconnected (e.g. user clicked Stop).
+      });
+    }
+
+    void armHeartbeat() {
+      heartbeatTimer?.cancel();
+      if (heartbeatBytes == null || closed) return;
+      heartbeatTimer = Timer(const Duration(seconds: 15), () {
+        if (closed) return;
+        // Only emit keepalive bytes on a clean line boundary so a multi-packet
+        // NDJSON/SSE JSON frame is never split in half.
+        if (endsWithNewline) {
+          enqueueWrite(heartbeatBytes, flushNow: true);
+        }
+        armHeartbeat();
+      });
+    }
+
+    // Abort upstream immediately if the downstream client disconnects (Stop).
+    unawaited(
+      res.done.then(
+        (_) {},
+        onError: (_) {
+          closed = true;
+          heartbeatTimer?.cancel();
+          unawaited(upSub?.cancel());
+          try {
+            outReq?.abort();
+          } catch (_) {}
+          if (!doneCompleter.isCompleted) doneCompleter.complete();
+        },
+      ),
+    );
+
+    armHeartbeat();
+    upSub = upRes.listen(
+      (chunk) {
+        if (closed) return;
+        armHeartbeat();
+        enqueueWrite(chunk, flushNow: !hasContentLength);
+      },
+      onError: (_) {
+        heartbeatTimer?.cancel();
+        if (!doneCompleter.isCompleted) doneCompleter.complete();
+      },
+      onDone: () {
+        heartbeatTimer?.cancel();
+        if (!doneCompleter.isCompleted) doneCompleter.complete();
+      },
+      cancelOnError: true,
+    );
+
+    try {
+      await doneCompleter.future;
+      await writeQueue;
     } finally {
+      closed = true;
+      heartbeatTimer?.cancel();
+      try {
+        await upSub.cancel();
+      } catch (_) {}
       try {
         await res.close();
       } catch (_) {}

@@ -679,6 +679,19 @@ class AppDatabase extends _$AppDatabase {
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      // Enable SQLite WAL mode + busy_timeout so multi-write sync imports and
+      // concurrent reads never stall on serial NTFS rollback-journal fsyncs.
+      // Wrapped in try/catch for Web SQLite builds where WAL is a no-op.
+      for (final pragma in const [
+        'PRAGMA journal_mode = WAL',
+        'PRAGMA synchronous = NORMAL',
+        'PRAGMA busy_timeout = 5000',
+        'PRAGMA temp_store = MEMORY',
+      ]) {
+        try {
+          await customStatement(pragma);
+        } catch (_) {}
+      }
     },
   );
 

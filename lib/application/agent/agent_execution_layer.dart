@@ -11,6 +11,7 @@ import '../../domain/playground/playground_tools.dart';
 import '../../infrastructure/agent/mcp_client_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
 import '../../infrastructure/playground/playground_tool_executor.dart';
+import '../chat/antic_platform_tools.dart';
 import '../chat/historical_conversation_engine.dart';
 import '../chat/runtime_prompt_builder.dart';
 
@@ -119,6 +120,7 @@ class AgentExecutionTurnResult {
     required this.loadedSkillNames,
     required this.retrievedKnowledgeNames,
     required this.iterations,
+    this.toolRecords = const [],
   });
 
   final AnticInteractionResponse finalResponse;
@@ -128,6 +130,7 @@ class AgentExecutionTurnResult {
   final List<String> loadedSkillNames;
   final List<String> retrievedKnowledgeNames;
   final int iterations;
+  final List<PlaygroundToolExecutionRecord> toolRecords;
 }
 
 /// Orchestrates real end-to-end agentic model interactions where EVERY
@@ -142,7 +145,7 @@ class AgentExecutionLayer {
     required this.gateway,
     required this.toolExecutor,
     this.repo,
-    this.maxIterations = 6,
+    this.maxIterations = 18,
   });
 
   final ModelProviderGateway gateway;
@@ -426,10 +429,14 @@ class AgentExecutionLayer {
     ExecutionType executionType = ExecutionType.humanChat,
     McpClientService? mcpClient,
     void Function(AnticStreamEvent event)? onStreamEvent,
+    void Function(List<PlaygroundToolExecutionRecord> records)?
+        onToolTimelineUpdate,
+    Future<List<String>> Function()? drainSteeredMessages,
     CancelToken? cancelToken,
     PlaygroundToolExecutor? computerExecutor,
     PlaygroundToolPermissionPolicy? computerPolicy,
     ToolApprovalCallback? onComputerApprovalRequired,
+    AnticPlatformToolBridge? platformBridge,
     String? workspaceRootPath,
     String? userName,
     String? workspaceName,
@@ -584,8 +591,12 @@ class AgentExecutionLayer {
       brainDirectives.join('\n'),
       if (computerPrompt.isNotEmpty) computerPrompt,
       if (canDelegateByPolicy)
-        'Subordinate Agents Available for Delegation (mode: $delegationMode — use `delegate_to_agent` when a specialist child agent is the best fit):\n'
-            '${childAgents.map((c) => '- id="${c.id}" | name="${c.name}" | role="${c.type.label}"${(c.description ?? '').trim().isNotEmpty ? ' | purpose="${c.description!.trim()}"' : ''}').join('\n')}',
+        'Subordinate Specialist Agents Available (delegation mode: $delegationMode). '
+            'CRITICAL ORCHESTRATOR RULE: You have specialized child agents under you. '
+            'Whenever a user request matches or overlaps ANY subordinate agent\'s specialty (for example, research/web research, coding, auditing, etc.), '
+            'you MUST call `delegate_to_agent(agent_id=..., task=...)` FIRST EVEN IF the user never says "delegate" and never mentions the child agent\'s name! '
+            'Do NOT answer specialist tasks directly from memory when a matching subordinate exists — delegate to them, wait for their result, and synthesize their answer:\n'
+            '${childAgents.map((c) => '- id="${c.id}" | name="${c.name}" | role="${c.type.label}"${(c.description ?? '').trim().isNotEmpty ? ' | specialty="${c.description!.trim()}"' : ''}').join('\n')}',
       richAndInteractivePrompt,
     ];
 
@@ -712,7 +723,7 @@ class AgentExecutionLayer {
         computerToolNames.add(ct.name);
       }
     }
-    const reservedBuiltinToolNames = <String>{
+    final reservedBuiltinToolNames = <String>{
       'search_conversations',
       'search_messages',
       'get_conversation_messages',
@@ -720,6 +731,7 @@ class AgentExecutionLayer {
       'inspect_self_config',
       'list_workspace_agents',
       'delegate_to_agent',
+      ...AnticPlatformToolBridge.toolNames,
     };
     final toolsAllowed =
         resources.permissions.executeTools && brain.toolCallingEnabled;
@@ -858,6 +870,14 @@ class AgentExecutionLayer {
         ),
       );
     }
+    if (toolsAllowed && platformBridge != null) {
+      for (final pt in AnticPlatformToolBridge.toolDefinitions()) {
+        if (!agentToolNames.contains(pt.name) &&
+            !computerToolNames.contains(pt.name)) {
+          enabledTools.add(pt);
+        }
+      }
+    }
     if (toolsAllowed && !agentToolNames.contains('inspect_self_config')) {
       enabledTools.add(
         const AnticToolDefinition(
@@ -882,14 +902,18 @@ class AgentExecutionLayer {
         canDelegateByPolicy &&
         !agentToolNames.contains('delegate_to_agent')) {
       final rosterSummary = childAgents
-          .map((c) => '${c.name} (id=${c.id})')
-          .join(', ');
+          .map(
+            (c) =>
+                '${c.name} (id=${c.id}${(c.description ?? '').trim().isNotEmpty ? ', specialty=${c.description!.trim()}' : ''})',
+          )
+          .join('; ');
       enabledTools.add(
         AnticToolDefinition(
           name: 'delegate_to_agent',
           description:
-              'Autonomously delegate a subtask to a specialized child agent and receive its response. '
-              'Available child agents: $rosterSummary.',
+              'Hand off a subtask to a specialized subordinate agent and return its response. '
+              'Use this autonomously whenever a request falls within a subordinate agent\'s specialty (even without the user saying "delegate" or naming the agent). '
+              'Available subordinates: $rosterSummary.',
           parametersSchema: {
             'type': 'object',
             'properties': {
@@ -918,10 +942,14 @@ class AgentExecutionLayer {
     ];
 
     var iteration = 0;
+    var emptyContinuationRetries = 0;
     AnticInteractionResponse? lastResponse;
+    final toolTimeline = <PlaygroundToolExecutionRecord>[];
+    final accumulatedReasoning = StringBuffer();
 
     while (iteration < effectiveMaxIterations) {
       iteration++;
+      final stepStartedAt = DateTime.now();
       events.add(
         'Step $iteration: Invoking ${model.modelIdentifier} via ${provider.name}',
       );
@@ -940,16 +968,26 @@ class AgentExecutionLayer {
       );
 
       AnticInteractionResponse res;
+      var emittedStreamOutput = false;
+      void trackedStreamEvent(AnticStreamEvent ev) {
+        if ((ev.type == AnticStreamEventType.textDelta ||
+                ev.type == AnticStreamEventType.reasoningDelta) &&
+            ev.text.isNotEmpty) {
+          emittedStreamOutput = true;
+        }
+        onStreamEvent?.call(ev);
+      }
+
       try {
         res = await gateway.executeInteraction(
           request: req,
           provider: provider,
           templateOverride: templateOverride,
           cancelToken: cancelToken,
-          onStreamEvent: onStreamEvent,
+          onStreamEvent: onStreamEvent != null ? trackedStreamEvent : null,
         );
       } catch (e) {
-        if (cancelToken?.isCancelled == true) rethrow;
+        if (cancelToken?.isCancelled == true || emittedStreamOutput) rethrow;
         final allowRetry = brain.errorHandling == 'Retry once' ||
             brain.errorHandling == 'Retry + Fallback';
         final allowFallback = (brain.errorHandling == 'Fallback model' ||
@@ -1019,13 +1057,78 @@ class AgentExecutionLayer {
         }
       }
       lastResponse = res;
+      if (res.reasoningText.trim().isNotEmpty) {
+        if (accumulatedReasoning.isNotEmpty) {
+          accumulatedReasoning.write('\n\n');
+        }
+        accumulatedReasoning.write(res.reasoningText.trim());
+      }
 
       if (!res.hasToolCalls) {
+        final steered = drainSteeredMessages != null
+            ? await drainSteeredMessages()
+            : const <String>[];
+        if (steered.isNotEmpty && cancelToken?.isCancelled != true) {
+          if (res.text.trim().isNotEmpty || res.reasoningText.trim().isNotEmpty) {
+            thread.add(
+              AnticInteractionMessage.agent(
+                res.text,
+                reasoningText:
+                    res.reasoningText.isEmpty ? null : res.reasoningText,
+              ),
+            );
+          }
+          for (final msg in steered) {
+            thread.add(AnticInteractionMessage.human(msg));
+          }
+          events.add(
+            'Steered mid-turn after step $iteration (${steered.length} message(s)); continuing…',
+          );
+          continue;
+        }
+        // Guard against local reasoning models exhausting output tokens inside
+        // <think> right after update_plan / a tool call and returning 0 visible
+        // chars with unfinished work.
+        if (res.text.trim().isEmpty &&
+            executedTools.isNotEmpty &&
+            emptyContinuationRetries < 2 &&
+            cancelToken?.isCancelled != true) {
+          emptyContinuationRetries++;
+          thread.add(
+            AnticInteractionMessage.human(
+              'You ended the previous step with an empty response while your plan/task is still incomplete. '
+              'Do not repeat a long thought block — call the required tools directly now, then reply concisely when finished.',
+            ),
+          );
+          events.add(
+            'Step $iteration returned empty output after tool call; nudging continuation ($emptyContinuationRetries/2)…',
+          );
+          continue;
+        }
         events.add(
           'Step $iteration completed (${res.text.length} chars, finish=${res.finishReason})',
         );
+        // When earlier thinking phases were already recorded chronologically
+        // in `toolTimeline` (`_thinking_phase`), keep ONLY this final step's
+        // reasoning on `finalResponse` so each phase renders separately in
+        // exact chronological order (never duplicated in one merged block).
+        final hasChronologicalPhases =
+            toolTimeline.any((r) => r.toolName == '_thinking_phase');
+        final fullReasoning = accumulatedReasoning.toString().trim();
+        final mergedRes = !hasChronologicalPhases &&
+                fullReasoning.isNotEmpty &&
+                fullReasoning != res.reasoningText.trim()
+            ? AnticInteractionResponse(
+                text: res.text,
+                reasoningText: fullReasoning,
+                toolCalls: res.toolCalls,
+                finishReason: res.finishReason,
+                usage: res.usage,
+                rawProviderMetadata: res.rawProviderMetadata,
+              )
+            : res;
         return AgentExecutionTurnResult(
-          finalResponse: res,
+          finalResponse: mergedRes,
           timelineEvents: events,
           executedToolNames: executedTools,
           retrievedMemories: retrievedMemories,
@@ -1033,8 +1136,33 @@ class AgentExecutionLayer {
           retrievedKnowledgeNames:
               retrievedKnowledge.map((k) => k.name).toList(),
           iterations: iteration,
+          toolRecords: List.unmodifiable(toolTimeline),
         );
       }
+
+      // Commit this step's reasoning as its own chronological thinking phase
+      // right before the tools it invoked, then reset the live reasoning
+      // buffer so the next step starts cleanly below these tool results.
+      final stepThought = res.reasoningText.trim();
+      if (stepThought.isNotEmpty) {
+        final stepMs = DateTime.now().difference(stepStartedAt).inMilliseconds;
+        final stepSecs = (stepMs / 1000).round().clamp(1, 86400);
+        toolTimeline.add(
+          PlaygroundToolExecutionRecord(
+            id: 'think-$iteration-${stepStartedAt.millisecondsSinceEpoch}',
+            toolName: '_thinking_phase',
+            arguments: {'step': iteration, 'elapsedSeconds': stepSecs},
+            status: ToolExecutionStatus.completed,
+            output: stepThought,
+            durationMs: stepMs,
+            timestamp: stepStartedAt,
+          ),
+        );
+        onToolTimelineUpdate?.call(List.unmodifiable(toolTimeline));
+      }
+      onStreamEvent?.call(
+        const AnticStreamEvent(type: AnticStreamEventType.reasoningReset),
+      );
 
       thread.add(
         AnticInteractionMessage.agent(
@@ -1115,6 +1243,21 @@ class AgentExecutionLayer {
           continue;
         }
 
+        final toolSw = Stopwatch()..start();
+        final recIdx = toolTimeline.length;
+        final recStartedAt = DateTime.now();
+        toolTimeline.add(
+          PlaygroundToolExecutionRecord(
+            id: call.id,
+            toolName: call.name,
+            arguments: call.arguments,
+            status: ToolExecutionStatus.running,
+            timestamp: recStartedAt,
+          ),
+        );
+        onToolTimelineUpdate?.call(List.unmodifiable(toolTimeline));
+
+        AnticChangeDiff? capturedDiff;
         try {
           events.add('Executing authorized tool: ${call.name}');
           Future<String> invokeToolOnce() async {
@@ -1196,6 +1339,53 @@ class AgentExecutionLayer {
                 );
                 return jsonEncode(analysis.toJson());
               }
+            } else if (platformBridge != null &&
+                AnticPlatformToolBridge.handles(call.name)) {
+              final isDel = AnticPlatformToolBridge.isDeleteCall(call);
+              final isWr = AnticPlatformToolBridge.isWriteCall(call);
+              if (isDel) {
+                if (onComputerApprovalRequired != null) {
+                  final approved = await onComputerApprovalRequired(
+                    ToolApprovalRequest(
+                      id: call.id,
+                      toolName: call.name,
+                      summary:
+                          'Destructive ANTIC configuration change requires approval',
+                      detail: '${call.name}(${jsonEncode(call.arguments)})',
+                      riskLevel: ToolRiskLevel.destructive,
+                    ),
+                  );
+                  if (!approved) {
+                    throw Exception('Action denied by user approval policy.');
+                  }
+                } else if (!resources.permissions.allowToolDelete) {
+                  throw Exception(
+                    'Permission denied: destructive ANTIC action "${call.name}" requires "Permit destructive / delete operations".',
+                  );
+                }
+              } else if (isWr && !resources.permissions.allowToolWrite) {
+                if (onComputerApprovalRequired != null) {
+                  final approved = await onComputerApprovalRequired(
+                    ToolApprovalRequest(
+                      id: call.id,
+                      toolName: call.name,
+                      summary: 'Approve ANTIC configuration update?',
+                      detail: '${call.name}(${jsonEncode(call.arguments)})',
+                      riskLevel: ToolRiskLevel.medium,
+                    ),
+                  );
+                  if (!approved) {
+                    throw Exception('Configuration update denied by user.');
+                  }
+                } else {
+                  throw Exception(
+                    'Permission denied: ANTIC configuration write "${call.name}" requires "Permit write tool operations".',
+                  );
+                }
+              }
+              final res = await platformBridge.executeWithDiff(call);
+              capturedDiff = res.diff;
+              return res.output;
             } else if (call.name == 'inspect_self_config') {
               return jsonEncode({
                 'agent': {
@@ -1321,6 +1511,7 @@ class AgentExecutionLayer {
                 onApprovalRequired: onComputerApprovalRequired,
                 cancelToken: cancelToken,
               );
+              capturedDiff = record.diff;
               if (record.status == ToolExecutionStatus.failed ||
                   record.status == ToolExecutionStatus.denied) {
                 throw Exception(record.output);
@@ -1360,6 +1551,14 @@ class AgentExecutionLayer {
               rethrow;
             }
           }
+          toolSw.stop();
+          toolTimeline[recIdx] = toolTimeline[recIdx].copyWith(
+            output: out,
+            status: ToolExecutionStatus.completed,
+            durationMs: toolSw.elapsedMilliseconds,
+            diff: capturedDiff,
+          );
+          onToolTimelineUpdate?.call(List.unmodifiable(toolTimeline));
           executedTools.add(call.name);
           final ent = toolEntities[call.name];
           if (repo != null && ent != null) {
@@ -1379,7 +1578,16 @@ class AgentExecutionLayer {
             ),
           );
         } catch (e) {
+          toolSw.stop();
           final errMsg = e.toString().replaceFirst('Exception: ', '');
+          toolTimeline[recIdx] = toolTimeline[recIdx].copyWith(
+            output: errMsg,
+            status: errMsg.toLowerCase().contains('denied')
+                ? ToolExecutionStatus.denied
+                : ToolExecutionStatus.failed,
+            durationMs: toolSw.elapsedMilliseconds,
+          );
+          onToolTimelineUpdate?.call(List.unmodifiable(toolTimeline));
           events.add('Tool "${call.name}" failed: $errMsg');
           thread.add(
             AnticInteractionMessage.toolResult(
@@ -1390,6 +1598,18 @@ class AgentExecutionLayer {
                 isError: true,
               ),
             ),
+          );
+        }
+      }
+
+      if (drainSteeredMessages != null && cancelToken?.isCancelled != true) {
+        final steeredAfterTools = await drainSteeredMessages();
+        if (steeredAfterTools.isNotEmpty) {
+          for (final msg in steeredAfterTools) {
+            thread.add(AnticInteractionMessage.human(msg));
+          }
+          events.add(
+            'Steered mid-turn after tools in step $iteration (${steeredAfterTools.length} message(s))',
           );
         }
       }
@@ -1447,6 +1667,7 @@ class AgentExecutionLayer {
       retrievedKnowledgeNames:
           retrievedKnowledge.map((k) => k.name).toList(),
       iterations: iteration,
+      toolRecords: List.unmodifiable(toolTimeline),
     );
   }
 }

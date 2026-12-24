@@ -451,7 +451,11 @@ void main() {
       // 4. Correct token -> Host -> Remote pull transfers 100% of ALL 21 tables
       await remotePrefs.write('remote_token_ws_$wsId', token);
       final pullRes = await remoteSync.pullFromRemoteDetailed(remoteWs);
-      expect(pullRes.isOk, isTrue);
+      expect(
+        pullRes.isOk,
+        isTrue,
+        reason: 'pullFromRemoteDetailed failed: ${pullRes.outcome} / ${pullRes.errorMessage}',
+      );
 
       final phase1Counts = await _assertAllWorkspaceTablesIdentical(
         hostDb,

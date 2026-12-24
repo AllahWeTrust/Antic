@@ -5,6 +5,7 @@ import '../../../application/model/model_hub_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_secret_field.dart';
 import '../../../core/widgets/provider_logo.dart';
 import '../../../domain/model/inference_compatibility.dart';
 import '../../../domain/model/model_entities.dart';
@@ -519,9 +520,8 @@ class _InferenceEngineConfigPanelState
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
+                    child: AnticSecretField(
                       controller: _apiKeyCtrl,
-                      obscureText: true,
                       decoration: const InputDecoration(
                         labelText: 'API key (optional for local servers)',
                       ),

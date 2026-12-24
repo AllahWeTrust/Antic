@@ -74,12 +74,15 @@ class OnboardingScreen extends ConsumerWidget {
                         vertical: vPad,
                       ),
                       child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: (box.maxHeight - vPad * 2).clamp(
-                          0.0,
-                          double.infinity,
+                        constraints: BoxConstraints(
+                          minWidth: (box.maxWidth -
+                                  rs.gap(rs.tier.horizontalPadding) * 2)
+                              .clamp(0.0, double.infinity),
+                          minHeight: (box.maxHeight - vPad * 2).clamp(
+                            0.0,
+                            double.infinity,
+                          ),
                         ),
-                      ),
                       child: Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,

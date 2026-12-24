@@ -14,10 +14,12 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_secret_field.dart';
 import '../../../domain/runtime/hardware_profile.dart';
 import '../../../domain/runtime/managed_runtime.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
+import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/runtime/managed_runtime_worker_script.dart';
 
 /// Unified, 100% DRY ANTIC Managed Inference Runtime management panel
@@ -71,7 +73,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   Timer? _hardwareScaleDebounce;
 
   bool get _isRemote => kIsWeb || widget.deployment != DeploymentType.local;
-  bool get _canMutate => !_isRemote || _remoteCanManage;
+  bool get _canMutate => !_isRemote || (_remoteState != null && _remoteCanManage);
 
   String get _effectiveHostLabel {
     final trimmed = widget.remoteHostLabel.trim();
@@ -136,11 +138,17 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
     } catch (_) {
       return null;
     }
-    final ws = widget.workspaceId != null
-        ? await ref
+    Workspace? ws;
+    if (widget.workspaceId != null) {
+      try {
+        ws = await ref
             .read(workspaceRepositoryProvider)
-            .findById(widget.workspaceId!)
-        : null;
+            .findById(widget.workspaceId!);
+      } catch (_) {
+        ws = null;
+      }
+    }
+    if (!mounted) return null;
     final token = await RemoteProxyResolver.resolveAuthToken(
       prefsStore: ref.read(appPrefsStoreProvider),
       workspace: ws,
@@ -1301,10 +1309,9 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: TextField(
-                    key: const ValueKey('remote-gpu-key-field'),
+                  child: AnticSecretField(
+                    fieldKey: const ValueKey('remote-gpu-key-field'),
                     controller: _remoteKeyCtrl,
-                    obscureText: true,
                     decoration: const InputDecoration(
                       labelText: 'API Key (optional)',
                       isDense: true,

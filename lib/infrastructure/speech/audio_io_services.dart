@@ -153,6 +153,8 @@ class AudioInputDevice {
 /// Cross-platform microphone recorder interface (Windows native winmm MCI WAV
 /// capture with zero external packages; macOS/Linux fallback).
 class MicrophoneRecorderService {
+  static List<AudioInputDevice>? _cachedWindowsMics;
+  static Future<List<AudioInputDevice>>? _pendingWindowsMicProbe;
   Process? _recProc;
   File? _recordingFile;
   bool _isRecording = false;
@@ -162,6 +164,29 @@ class MicrophoneRecorderService {
 
   Future<List<AudioInputDevice>> listMicrophones() async {
     if (kIsWeb) return const [];
+    if (Platform.isWindows) {
+      if (Platform.environment['FLUTTER_TEST'] == 'true') {
+        return const [
+          AudioInputDevice(id: '', name: 'System Default Microphone'),
+        ];
+      }
+      if (_cachedWindowsMics != null) return _cachedWindowsMics!;
+      final inFlight = _pendingWindowsMicProbe;
+      if (inFlight != null) return inFlight;
+      final fut = _probeWindowsMicrophones();
+      _pendingWindowsMicProbe = fut;
+      try {
+        final result = await fut;
+        _cachedWindowsMics = result;
+        return result;
+      } finally {
+        if (_pendingWindowsMicProbe == fut) _pendingWindowsMicProbe = null;
+      }
+    }
+    return const [AudioInputDevice(id: '', name: 'System Default Microphone')];
+  }
+
+  Future<List<AudioInputDevice>> _probeWindowsMicrophones() async {
     try {
       if (Platform.isWindows) {
         // Query winmm.dll waveInGetNumDevs / waveInGetDevCapsW so ONLY real
@@ -200,15 +225,26 @@ public class AnticWinMics {
 "@
 [AnticWinMics]::Print()
 ''';
-        final res = await Process.run('powershell', [
+        final proc = await Process.start('powershell', [
           '-NoProfile',
           '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
           '-EncodedCommand',
           _encodePsUtf16Le(script),
         ]);
-        if (res.exitCode == 0) {
-          final lines = res.stdout
-              .toString()
+        unawaited(proc.stderr.drain<void>());
+        final outFut =
+            const Utf8Decoder(allowMalformed: true).bind(proc.stdout).join();
+        final exitCode = await proc.exitCode.timeout(
+          const Duration(seconds: 6),
+          onTimeout: () {
+            proc.kill(ProcessSignal.sigkill);
+            return -1;
+          },
+        );
+        if (exitCode == 0) {
+          final lines = (await outFut)
               .split(RegExp(r'\r?\n'))
               .map((l) => l.trim())
               .where((l) => l.contains('|'))
@@ -451,7 +487,7 @@ try {
     _active = true;
 
     proc.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
           final t = line.trim();

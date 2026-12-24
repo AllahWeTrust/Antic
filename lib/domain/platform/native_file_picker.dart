@@ -40,4 +40,11 @@ abstract interface class NativeFilePicker {
   /// Opens the OS native directory dialog and returns the selected folder path
   /// (null if cancelled or unsupported on the current platform).
   Future<String?> pickDirectory({String? initialDirectory});
+
+  /// Opens the OS native Save As dialog and returns the chosen destination path
+  /// (null if cancelled or unsupported on the current platform).
+  Future<String?> pickSaveFile({
+    required String suggestedName,
+    String? initialDirectory,
+  });
 }

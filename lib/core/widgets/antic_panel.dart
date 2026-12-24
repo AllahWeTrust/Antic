@@ -57,19 +57,21 @@ class AnticBackdrop extends StatelessWidget {
     final cs = theme.colorScheme;
     final isDark = cs.brightness == Brightness.dark;
     final bg = theme.scaffoldBackgroundColor;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: bg,
-        gradient: RadialGradient(
-          center: const Alignment(0, -1.2),
-          radius: 1.05,
-          colors: [
-            cs.primary.withValues(alpha: isDark ? 0.08 : 0.06),
-            bg,
-          ],
+    return SizedBox.expand(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: bg,
+          gradient: RadialGradient(
+            center: const Alignment(0, -1.2),
+            radius: 1.05,
+            colors: [
+              cs.primary.withValues(alpha: isDark ? 0.08 : 0.06),
+              bg,
+            ],
+          ),
         ),
+        child: child,
       ),
-      child: child,
     );
   }
 }

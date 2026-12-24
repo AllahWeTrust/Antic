@@ -112,7 +112,13 @@ class _DesktopTrayBinderState extends ConsumerState<_DesktopTrayBinder> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<LocalHostState>(localHostControllerProvider, (_, next) {
+    ref.listen<LocalHostState>(localHostControllerProvider, (prev, next) {
+      if (prev != null &&
+          prev.serverRunning == next.serverRunning &&
+          prev.port == next.port &&
+          prev.publicUrl == next.publicUrl) {
+        return;
+      }
       _tray.updateStatus(
         serverRunning: next.serverRunning,
         port: next.port,

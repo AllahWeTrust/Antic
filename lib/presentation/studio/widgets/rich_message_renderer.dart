@@ -191,55 +191,62 @@ class RichMessageRenderer extends StatelessWidget {
   Widget _buildTable(List<List<String>> rows) {
     if (rows.isEmpty) return const SizedBox.shrink();
     final colCount = rows.first.length;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AnticColors.hairline),
-        ),
-        child: Table(
-          defaultColumnWidth: const IntrinsicColumnWidth(),
-          border: TableBorder.symmetric(
-            inside: BorderSide(color: AnticColors.hairline),
+    return Scrollbar(
+      thumbVisibility: false,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: AnticColors.hairline),
           ),
-          children: [
-            for (var r = 0; r < rows.length; r++)
-              TableRow(
-                decoration: BoxDecoration(
-                  color: r == 0
-                      ? AnticColors.surfaceInput
-                      : (r.isOdd
-                            ? Colors.transparent
-                            : AnticColors.surfaceInput.withValues(alpha: 0.35)),
+          child: Table(
+            defaultColumnWidth: const IntrinsicColumnWidth(),
+            border: TableBorder.symmetric(
+              inside: BorderSide(color: AnticColors.hairline),
+            ),
+            children: [
+              for (var r = 0; r < rows.length; r++)
+                TableRow(
+                  decoration: BoxDecoration(
+                    color: r == 0
+                        ? AnticColors.surfaceInput
+                        : (r.isOdd
+                              ? Colors.transparent
+                              : AnticColors.surfaceInput.withValues(alpha: 0.35)),
+                  ),
+                  children: [
+                    for (var c = 0; c < colCount; c++)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 240),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Text.rich(
+                            _parseInline(
+                              c < rows[r].length ? rows[r][c] : '',
+                              baseSize: baseFontSize - 0.8,
+                              bold: r == 0,
+                            ),
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: baseFontSize - 0.8,
+                              fontWeight: r == 0
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                              color: r == 0
+                                  ? AnticColors.emerald
+                                  : AnticColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-                children: [
-                  for (var c = 0; c < colCount; c++)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      child: Text.rich(
-                        _parseInline(
-                          c < rows[r].length ? rows[r][c] : '',
-                          baseSize: baseFontSize - 0.8,
-                          bold: r == 0,
-                        ),
-                        style: TextStyle(
-                          fontSize: baseFontSize - 0.8,
-                          fontWeight: r == 0
-                              ? FontWeight.w600
-                              : FontWeight.normal,
-                          color: r == 0
-                              ? AnticColors.emerald
-                              : AnticColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -763,12 +770,27 @@ class AnticThinkingAccordion extends StatefulWidget {
   State<AnticThinkingAccordion> createState() => _AnticThinkingAccordionState();
 }
 
-class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
-  late bool _expanded = widget.isStreaming;
+/// Isolated 1-second elapsed timer label wrapped in [SelectionContainer.disabled]
+/// so ticking `Thinking for 1s -> 2s -> 3s` NEVER rebuilds the parent
+/// [AnticThinkingAccordion] or clears an active text selection inside the body.
+class _ThinkingTimerLabel extends StatefulWidget {
+  const _ThinkingTimerLabel({
+    required this.isStreaming,
+    this.elapsedSeconds,
+    this.startedAt,
+  });
+
+  final bool isStreaming;
+  final int? elapsedSeconds;
+  final DateTime? startedAt;
+
+  @override
+  State<_ThinkingTimerLabel> createState() => _ThinkingTimerLabelState();
+}
+
+class _ThinkingTimerLabelState extends State<_ThinkingTimerLabel> {
   Timer? _timer;
   int _seconds = 0;
-  bool _copied = false;
-  final ScrollController _scrollCtrl = ScrollController();
 
   int _computeElapsed() {
     final s = widget.startedAt;
@@ -784,9 +806,6 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
     if (widget.isStreaming) _startTimer();
   }
 
-  bool _pointerDown = false;
-  bool _followTail = true;
-
   void _startTimer() {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -799,17 +818,62 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
   }
 
   @override
+  void didUpdateWidget(covariant _ThinkingTimerLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isStreaming && !oldWidget.isStreaming) {
+      _seconds = widget.elapsedSeconds ??
+          (widget.startedAt != null ? _computeElapsed() : 0);
+      _startTimer();
+    } else if (!widget.isStreaming && oldWidget.isStreaming) {
+      _timer?.cancel();
+      _timer = null;
+      if (widget.startedAt != null && widget.elapsedSeconds == null) {
+        _seconds = _computeElapsed();
+      }
+    } else if (widget.startedAt != oldWidget.startedAt &&
+        widget.startedAt != null) {
+      _seconds = _computeElapsed();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final secs = widget.elapsedSeconds ?? _seconds;
+    final label = widget.isStreaming
+        ? (secs > 0 ? 'Thinking for ${secs}s' : 'Thinking…')
+        : (secs > 0 ? 'Thought for ${secs}s' : 'Thought Process');
+    return Text(
+      label,
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+        color: widget.isStreaming
+            ? AnticColors.emerald
+            : AnticColors.textMuted,
+      ),
+    );
+  }
+}
+
+class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
+  late bool _expanded = widget.isStreaming;
+  bool _copied = false;
+  final ScrollController _scrollCtrl = ScrollController();
+
+  bool _pointerDown = false;
+  bool _followTail = true;
+
+  @override
   void didUpdateWidget(covariant AnticThinkingAccordion oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isStreaming && !oldWidget.isStreaming) {
       _expanded = true;
-      _seconds = widget.startedAt != null ? _computeElapsed() : 0;
-      _startTimer();
-    } else if (widget.isStreaming && widget.startedAt != oldWidget.startedAt) {
-      _seconds = _computeElapsed();
-    } else if (!widget.isStreaming && oldWidget.isStreaming) {
-      _timer?.cancel();
-      _timer = null;
     }
     if (widget.isStreaming &&
         _expanded &&
@@ -829,110 +893,114 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
 
   @override
   void dispose() {
-    _timer?.cancel();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final secs = widget.elapsedSeconds ?? _seconds;
-    final label = widget.isStreaming
-        ? (secs > 0 ? 'Thinking for ${secs}s' : 'Thinking…')
-        : (secs > 0 ? 'Thought for ${secs}s' : 'Thought Process');
     final trimmedThinking = widget.thinkingText.trim();
+    final paragraphs = trimmedThinking.isEmpty
+        ? const <String>[]
+        : trimmedThinking
+            .split(RegExp(r'\n{2,}'))
+            .map((p) => p.trim())
+            .where((p) => p.isNotEmpty)
+            .toList(growable: false);
     return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              InkWell(
-                onTap: () => setState(() => _expanded = !_expanded),
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (widget.isStreaming) ...[
-                        SizedBox(
-                          width: 11,
-                          height: 11,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.6,
-                            color: AnticColors.emerald,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: widget.isStreaming
-                              ? AnticColors.emerald
-                              : AnticColors.textMuted,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        _expanded
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        size: 15,
-                        color: AnticColors.textMuted,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (trimmedThinking.isNotEmpty) ...[
-                const SizedBox(width: 8),
+          // Keep the ticking header + Copy button outside SelectionArea so
+          // timer ticks NEVER invalidate text highlighted inside the body.
+          SelectionContainer.disabled(
+            child: Row(
+              children: [
                 InkWell(
-                  key: const ValueKey('thinking-copy-btn'),
-                  onTap: () {
-                    Clipboard.setData(ClipboardData(text: trimmedThinking));
-                    setState(() => _copied = true);
-                    Future<void>.delayed(const Duration(seconds: 2), () {
-                      if (mounted) setState(() => _copied = false);
-                    });
-                  },
-                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => setState(() => _expanded = !_expanded),
+                  borderRadius: BorderRadius.circular(6),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 3,
+                      vertical: 4,
+                      horizontal: 2,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          _copied ? Icons.check_rounded : Icons.copy_rounded,
-                          size: 12.5,
-                          color: _copied
-                              ? AnticColors.emerald
-                              : AnticColors.textMuted,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          _copied ? 'Copied' : 'Copy',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: _copied
-                                ? AnticColors.emerald
-                                : AnticColors.textMuted,
+                        if (widget.isStreaming) ...[
+                          SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.6,
+                              color: AnticColors.emerald,
+                            ),
                           ),
+                          const SizedBox(width: 6),
+                        ],
+                        _ThinkingTimerLabel(
+                          isStreaming: widget.isStreaming,
+                          elapsedSeconds: widget.elapsedSeconds,
+                          startedAt: widget.startedAt,
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          _expanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 15,
+                          color: AnticColors.textMuted,
                         ),
                       ],
                     ),
                   ),
                 ),
+                if (trimmedThinking.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  InkWell(
+                    key: const ValueKey('thinking-copy-btn'),
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: trimmedThinking));
+                      setState(() => _copied = true);
+                      Future<void>.delayed(const Duration(seconds: 2), () {
+                        if (mounted) setState(() => _copied = false);
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(4),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 3,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _copied ? Icons.check_rounded : Icons.copy_rounded,
+                            size: 12.5,
+                            color: _copied
+                                ? AnticColors.emerald
+                                : AnticColors.textMuted,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            _copied ? 'Copied' : 'Copy',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: _copied
+                                  ? AnticColors.emerald
+                                  : AnticColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-          if (_expanded && trimmedThinking.isNotEmpty)
+          if (_expanded && (trimmedThinking.isNotEmpty || widget.isStreaming))
             Container(
               constraints: const BoxConstraints(maxHeight: 220),
               margin: const EdgeInsets.only(top: 4, bottom: 8),
@@ -945,7 +1013,19 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                   ),
                 ),
               ),
-              child: Listener(
+              child: trimmedThinking.isEmpty
+                  ? SelectionContainer.disabled(
+                      child: Text(
+                        'Reasoning in progress…',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontStyle: FontStyle.italic,
+                          color: AnticColors.textMuted,
+                          height: 1.45,
+                        ),
+                      ),
+                    )
+                  : Listener(
                 onPointerDown: (_) => _pointerDown = true,
                 onPointerUp: (_) => _pointerDown = false,
                 onPointerCancel: (_) => _pointerDown = false,
@@ -963,13 +1043,27 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                     thumbVisibility: true,
                     child: SingleChildScrollView(
                       controller: _scrollCtrl,
-                      child: Text(
-                        trimmedThinking,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AnticColors.textSecondary,
-                          height: 1.5,
-                        ),
+                      // Per-paragraph Text widgets preserve selection on
+                      // earlier paragraphs even while new tokens stream below.
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < paragraphs.length; i++)
+                            Padding(
+                              padding: EdgeInsets.only(
+                                bottom: i == paragraphs.length - 1 ? 0 : 8,
+                              ),
+                              child: Text(
+                                paragraphs[i],
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AnticColors.textSecondary,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),

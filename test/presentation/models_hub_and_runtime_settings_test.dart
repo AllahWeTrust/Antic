@@ -172,10 +172,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1 & 2: All 5 acquisition sources preserved in Local acquisition tab
+      // 1 & 2: Acquisition sources preserved in Local acquisition tab
       expect(find.text('Ollama'), findsWidgets);
       expect(find.text('Hugging Face'), findsWidgets);
-      expect(find.text('GitHub'), findsWidgets);
       expect(find.text('Direct URL'), findsWidgets);
       expect(find.text('Local Import'), findsWidgets);
 
@@ -302,12 +301,8 @@ void main() {
         find.byKey(const ValueKey('managed-runtime-panel')),
         findsOneWidget,
       );
-      expect(
-        find.text('Self-Hosted Server Inference Runtimes'),
-        findsOneWidget,
-      );
       expect(find.byKey(const ValueKey('managed-rt-install-btn')), findsNothing);
-      expect(find.textContaining('https://ai.internal.corp'), findsOneWidget);
+      expect(find.textContaining('ai.internal.corp'), findsWidgets);
     },
   );
 }

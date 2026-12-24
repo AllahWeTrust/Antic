@@ -85,6 +85,7 @@ class LocalHostState {
 }
 
 abstract class LocalHostControllerBase extends Notifier<LocalHostState> {
+  LocalHostState get currentState => state;
   Future<void> startLocalServer({int? port});
   Future<void> stopLocalServer();
   Future<void> startCloudflareTunnel();

@@ -198,7 +198,73 @@ class ToolApprovalRequest {
   }
 }
 
-/// Persisted execution record for a single tool invocation in Agentic Mode.
+/// Single step in an agent's live Antigravity-style execution plan checklist.
+class AnticPlanStep {
+  const AnticPlanStep({
+    required this.title,
+    required this.status, // 'pending' | 'in_progress' | 'done' | 'failed'
+  });
+
+  final String title;
+  final String status;
+
+  Map<String, dynamic> toJson() => {'title': title, 'status': status};
+
+  factory AnticPlanStep.fromJson(Map<String, dynamic> j) => AnticPlanStep(
+    title: j['title']?.toString() ?? '',
+    status: j['status']?.toString() ?? 'pending',
+  );
+}
+
+/// Real before/after change diff captured whenever a tool edits a workspace
+/// file or mutates an ANTIC platform resource (agent, skill, trigger, model,
+/// provider, workspace, or setting).
+class AnticChangeDiff {
+  const AnticChangeDiff({
+    required this.id,
+    required this.targetPath,
+    required this.title,
+    required this.kind,
+    required this.beforeText,
+    required this.afterText,
+    required this.addedLines,
+    required this.removedLines,
+  });
+
+  final String id;
+  final String targetPath;
+  final String title;
+  final String kind;
+  final String beforeText;
+  final String afterText;
+  final int addedLines;
+  final int removedLines;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'targetPath': targetPath,
+    'title': title,
+    'kind': kind,
+    'beforeText': beforeText,
+    'afterText': afterText,
+    'addedLines': addedLines,
+    'removedLines': removedLines,
+  };
+
+  factory AnticChangeDiff.fromJson(Map<String, dynamic> j) => AnticChangeDiff(
+    id: j['id']?.toString() ?? '',
+    targetPath: j['targetPath']?.toString() ?? '',
+    title: j['title']?.toString() ?? '',
+    kind: j['kind']?.toString() ?? 'file',
+    beforeText: j['beforeText']?.toString() ?? '',
+    afterText: j['afterText']?.toString() ?? '',
+    addedLines: (j['addedLines'] as num?)?.toInt() ?? 0,
+    removedLines: (j['removedLines'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// Persisted execution record for a single tool invocation in Agentic Mode
+/// and Agent Studio Chat.
 class PlaygroundToolExecutionRecord {
   const PlaygroundToolExecutionRecord({
     required this.id,
@@ -209,6 +275,7 @@ class PlaygroundToolExecutionRecord {
     this.status = ToolExecutionStatus.running,
     this.durationMs = 0,
     required this.timestamp,
+    this.diff,
   });
 
   final String id;
@@ -219,12 +286,14 @@ class PlaygroundToolExecutionRecord {
   final ToolExecutionStatus status;
   final int durationMs;
   final DateTime timestamp;
+  final AnticChangeDiff? diff;
 
   PlaygroundToolExecutionRecord copyWith({
     String? output,
     int? exitCode,
     ToolExecutionStatus? status,
     int? durationMs,
+    AnticChangeDiff? diff,
   }) => PlaygroundToolExecutionRecord(
     id: id,
     toolName: toolName,
@@ -234,6 +303,7 @@ class PlaygroundToolExecutionRecord {
     status: status ?? this.status,
     durationMs: durationMs ?? this.durationMs,
     timestamp: timestamp,
+    diff: diff ?? this.diff,
   );
 
   Map<String, dynamic> toJson() => {
@@ -245,6 +315,7 @@ class PlaygroundToolExecutionRecord {
     'status': status.wireName,
     'durationMs': durationMs,
     'timestamp': timestamp.millisecondsSinceEpoch,
+    if (diff != null) 'diff': diff!.toJson(),
   };
 
   factory PlaygroundToolExecutionRecord.fromJson(Map<String, dynamic> j) =>
@@ -261,6 +332,11 @@ class PlaygroundToolExecutionRecord {
         timestamp: DateTime.fromMillisecondsSinceEpoch(
           (j['timestamp'] as num?)?.toInt() ?? 0,
         ),
+        diff: j['diff'] is Map
+            ? AnticChangeDiff.fromJson(
+                Map<String, dynamic>.from(j['diff'] as Map),
+              )
+            : null,
       );
 
   static String encodeList(List<PlaygroundToolExecutionRecord> list) =>

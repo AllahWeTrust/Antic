@@ -24,6 +24,7 @@ class LiveAgentStreamSnapshot {
     required this.text,
     required this.startedAtMs,
     this.done = false,
+    this.tools,
   });
 
   final String workspaceId;
@@ -33,6 +34,7 @@ class LiveAgentStreamSnapshot {
   final String text;
   final int startedAtMs;
   final bool done;
+  final List<Map<String, dynamic>>? tools;
 
   Map<String, dynamic> toJson() => {
     'workspaceId': workspaceId,
@@ -42,6 +44,7 @@ class LiveAgentStreamSnapshot {
     'text': text,
     'startedAtMs': startedAtMs,
     'done': done,
+    if (tools != null) 'tools': tools,
   };
 
   static LiveAgentStreamSnapshot? tryFromJson(Map<String, dynamic> map) {
@@ -49,6 +52,13 @@ class LiveAgentStreamSnapshot {
     final agentId = map['agentId']?.toString().trim() ?? '';
     final convId = map['conversationId']?.toString().trim() ?? '';
     if (wsId.isEmpty || agentId.isEmpty || convId.isEmpty) return null;
+    final rawTools = map['tools'];
+    final parsedTools = rawTools is List
+        ? [
+            for (final item in rawTools.whereType<Map>())
+              Map<String, dynamic>.from(item),
+          ]
+        : null;
     return LiveAgentStreamSnapshot(
       workspaceId: wsId,
       agentId: agentId,
@@ -58,6 +68,7 @@ class LiveAgentStreamSnapshot {
       startedAtMs: (map['startedAtMs'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,
       done: map['done'] == true,
+      tools: parsedTools,
     );
   }
 }

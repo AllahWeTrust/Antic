@@ -18,6 +18,9 @@ class _IoDesktopTrayService
   bool Function() _shouldMinimize = () => true;
   Future<void> Function() _onQuit = () async {};
   String _publicUrl = '';
+  bool? _lastServerRunning;
+  int? _lastPort;
+  String? _lastPublicUrl;
 
   @override
   Future<void> init({
@@ -147,6 +150,14 @@ class _IoDesktopTrayService
     String publicUrl = '',
   }) async {
     if (!_trayReady) return;
+    if (_lastServerRunning == serverRunning &&
+        _lastPort == port &&
+        _lastPublicUrl == publicUrl) {
+      return;
+    }
+    _lastServerRunning = serverRunning;
+    _lastPort = port;
+    _lastPublicUrl = publicUrl;
     try {
       await _rebuildMenu(
         serverRunning: serverRunning,

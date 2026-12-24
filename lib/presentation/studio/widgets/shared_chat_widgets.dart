@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../application/chat/slash_command_expander.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
+import '../../../domain/platform/native_file_picker.dart';
 import 'rich_message_renderer.dart';
 
 /// Lightweight view-model for a queued follow-up message shared between
@@ -395,15 +399,197 @@ class AnticAssistantMessageHeader extends StatelessWidget {
   }
 }
 
+/// Trigger prefix for floating chat autocomplete menus:
+/// - `/` — Antigravity workflow actions & Agent Skills
+/// - `@` — Live Workspace Mentions (Agents, Models, Knowledge, MCP Servers)
+enum AnticChatTriggerKind { slash, mention }
+
+/// Antigravity-style [TextEditingController] that highlights `/skill-slug`,
+/// `/action`, and `@mention` tokens live inside the composer without altering
+/// string offsets (so cursor movement, selection, IME, and Backspace stay native).
+class AnticSlashTextEditingController extends TextEditingController {
+  AnticSlashTextEditingController({
+    super.text,
+    Set<String> skillSlugs = const {},
+    Set<String>? commandSlugs,
+    Set<String> mentionSlugs = const {},
+  }) : _skillSlugs = Set<String>.from(skillSlugs),
+       _commandSlugs = Set<String>.from(
+         commandSlugs ?? AnticSlashCommandExpander.builtinDirectives.keys,
+       ),
+       _mentionSlugs = Set<String>.from(mentionSlugs);
+
+  Set<String> _skillSlugs;
+  final Set<String> _commandSlugs;
+  Set<String>? _mentionSlugs;
+  bool? _enabled;
+
+  void setEnabled(bool enabled) {
+    if ((_enabled ?? true) == enabled) return;
+    _enabled = enabled;
+    notifyListeners();
+  }
+
+  void updateSkillSlugs(Iterable<String> slugs) {
+    final next = slugs
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    if (next.length == _skillSlugs.length && _skillSlugs.containsAll(next)) {
+      return;
+    }
+    _skillSlugs = next;
+  }
+
+  void updateMentionSlugs(Iterable<String> slugs) {
+    final next = slugs.map((s) => s.trim().toLowerCase()).where((s) => s.isNotEmpty).toSet();
+    final cur = _mentionSlugs ?? const <String>{};
+    if (next.length == cur.length && cur.containsAll(next)) {
+      return;
+    }
+    _mentionSlugs = next;
+  }
+
+  static Color get skillAccent => AnticColors.heritageGold;
+  static Color get mentionAccent => AnticColors.steelBright;
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    if (!(_enabled ?? true)) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+    final raw = value.text;
+    final mentions = _mentionSlugs ?? const <String>{};
+    final slashMatches = AnticSlashCommandExpander.tokenPattern.allMatches(raw);
+    final mentionMatches = mentions.isEmpty
+        ? const <RegExpMatch>[]
+        : AnticSlashCommandExpander.mentionPattern.allMatches(raw);
+    final combined = <({int start, int end, String token, Color accent})>[];
+    for (final m in slashMatches) {
+      final token = m.group(2);
+      if (token == null) continue;
+      final slug = token.substring(1).toLowerCase();
+      final isSkill = _skillSlugs.contains(slug);
+      final isCmd = _commandSlugs.contains(slug);
+      if (!isSkill && !isCmd) continue;
+      combined.add((
+        start: m.end - token.length,
+        end: m.end,
+        token: token,
+        accent: isSkill ? skillAccent : AnticColors.emerald,
+      ));
+    }
+    for (final m in mentionMatches) {
+      final token = m.group(2);
+      if (token == null) continue;
+      final slug = token.substring(1).toLowerCase();
+      if (!mentions.contains(slug) &&
+          !mentions.contains(AnticSlashCommandExpander.slugify(slug))) {
+        continue;
+      }
+      combined.add((
+        start: m.end - token.length,
+        end: m.end,
+        token: token,
+        accent: mentionAccent,
+      ));
+    }
+    if (combined.isEmpty) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+    combined.sort((a, b) => a.start.compareTo(b.start));
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    final baseSize = style?.fontSize ?? 13.0;
+    for (final hit in combined) {
+      if (hit.start < cursor) continue;
+      if (hit.start > cursor) {
+        spans.add(TextSpan(text: raw.substring(cursor, hit.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: hit.token,
+          style: (style ?? const TextStyle()).copyWith(
+            fontSize: (baseSize - 0.8).clamp(10.5, 13.0),
+            color: hit.accent,
+            fontWeight: FontWeight.w500,
+            background: Paint()..color = hit.accent.withValues(alpha: 0.13),
+          ),
+        ),
+      );
+      cursor = hit.end;
+    }
+    if (cursor < raw.length) {
+      spans.add(TextSpan(text: raw.substring(cursor)));
+    }
+    return TextSpan(style: style, children: spans);
+  }
+}
+
+/// Single selectable action, skill, or mention rendered in the floating
+/// Antigravity-style popup above [AnticChatComposer].
+class AnticChatCommandItem {
+  const AnticChatCommandItem({
+    required this.id,
+    required this.trigger,
+    required this.name,
+    required this.description,
+    required this.icon,
+    this.badge,
+    this.insertText,
+    this.onExecute,
+    this.searchKeywords = const [],
+  });
+
+  final String id;
+  final AnticChatTriggerKind trigger;
+  final String name;
+  final String description;
+  final IconData icon;
+  final String? badge;
+
+  /// Text inserted to replace the active `/...` or `@...` token when selected.
+  /// If [onExecute] is also supplied, [onExecute] runs immediately afterward.
+  final String? insertText;
+  final VoidCallback? onExecute;
+  final List<String> searchKeywords;
+
+  bool matches(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    if (name.toLowerCase().contains(q)) return true;
+    if (description.toLowerCase().contains(q)) return true;
+    if (badge != null && badge!.toLowerCase().contains(q)) return true;
+    return searchKeywords.any((k) => k.toLowerCase().contains(q));
+  }
+}
+
 /// Shared DRY chat composer written ONCE and used identically in both
 /// Model Playground and Agent Studio Chat.
 ///
-/// Renders the rounded floating input box (`surfaceRaised`, `hairline` border,
-/// 14px radius), optional top slot (attachment errors / chips), borderless
-/// multi-line [TextField], bottom-left `+` attach button + customisable
-/// [leadingTrigger] (e.g. `[ProviderLogo] modelName  effort ⌄`), and
-/// bottom-right mic, circular Stop (`■`), and circular Send/Queue (`→`).
-class AnticChatComposer extends StatelessWidget {
+/// Renders:
+/// - Floating Antigravity-style `/` (actions & agent skills) and `@` (agents &
+///   models) command popup above the composer with live filtering & keyboard nav
+/// - Rounded floating input box (`surfaceRaised`, `hairline` border, 14px radius)
+/// - Optional top slot (attachment errors / chips)
+/// - Borderless multi-line [TextField]
+/// - Bottom-left `+` attach button, `/` command launcher, and customisable
+///   [leadingTrigger]
+/// - Bottom-right mic, circular Stop (`■`), and circular Send/Queue (`→`).
+class AnticChatComposer extends StatefulWidget {
   const AnticChatComposer({
     super.key,
     required this.controller,
@@ -423,10 +609,15 @@ class AnticChatComposer extends StatelessWidget {
     this.showAttach = true,
     this.attachTooltip = 'Attach files',
     this.onAttach,
+    this.onAttachFolder,
+    this.onOpenWebContext,
+    this.onOpenMcpSetup,
+    this.mcpStatusLabel,
     this.leadingTrigger,
     this.onMicPressed,
     this.onStopPressed,
     this.topSlot,
+    this.commandItems = const [],
   });
 
   final TextEditingController controller;
@@ -446,168 +637,992 @@ class AnticChatComposer extends StatelessWidget {
   final bool showAttach;
   final String attachTooltip;
   final VoidCallback? onAttach;
+  final VoidCallback? onAttachFolder;
+  final VoidCallback? onOpenWebContext;
+  final VoidCallback? onOpenMcpSetup;
+  final String? mcpStatusLabel;
   final Widget? leadingTrigger;
   final VoidCallback? onMicPressed;
   final VoidCallback? onStopPressed;
   final Widget? topSlot;
+  final List<AnticChatCommandItem> commandItems;
 
   @override
-  Widget build(BuildContext context) {
-    AnticColors.of(context);
+  State<AnticChatComposer> createState() => _AnticChatComposerState();
+}
+
+class _AnticChatComposerState extends State<AnticChatComposer> {
+  final ScrollController _popupScrollCtrl = ScrollController();
+  AnticChatTriggerKind? _activeTrigger;
+  int _tokenStart = -1;
+  int _tokenEnd = -1;
+  String _query = '';
+  int _selectedIdx = 0;
+  String? _dismissedTokenSignature;
+  bool _showAddContextMenu = false;
+  FocusOnKeyEventCallback? _originalOnKeyEvent;
+
+  void _attachKeyHook(FocusNode node) {
+    _originalOnKeyEvent = node.onKeyEvent;
+    node.onKeyEvent = (n, event) {
+      final res = _handleKeyEvent(n, event);
+      if (res != KeyEventResult.ignored) return res;
+      return _originalOnKeyEvent?.call(n, event) ?? KeyEventResult.ignored;
+    };
+  }
+
+  void _detachKeyHook(FocusNode node) {
+    node.onKeyEvent = _originalOnKeyEvent;
+    _originalOnKeyEvent = null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncTriggerState);
+    widget.focusNode.addListener(_onFocusChanged);
+    _attachKeyHook(widget.focusNode);
+  }
+
+  @override
+  void didUpdateWidget(covariant AnticChatComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncTriggerState);
+      widget.controller.addListener(_syncTriggerState);
+    }
+    if (oldWidget.focusNode != widget.focusNode) {
+      oldWidget.focusNode.removeListener(_onFocusChanged);
+      _detachKeyHook(oldWidget.focusNode);
+      widget.focusNode.addListener(_onFocusChanged);
+      _attachKeyHook(widget.focusNode);
+    }
+    if (oldWidget.commandItems.length != widget.commandItems.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncTriggerState();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncTriggerState);
+    widget.focusNode.removeListener(_onFocusChanged);
+    _detachKeyHook(widget.focusNode);
+    _popupScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (!widget.focusNode.hasFocus && _activeTrigger != null && mounted) {
+      // Delay briefly so tapping a popup item completes before closing.
+      Future.delayed(const Duration(milliseconds: 140), () {
+        if (mounted && !widget.focusNode.hasFocus && _activeTrigger != null) {
+          setState(() {
+            _activeTrigger = null;
+            _tokenStart = -1;
+            _tokenEnd = -1;
+            _query = '';
+          });
+        }
+      });
+    }
+  }
+
+  void _syncTriggerState() {
+    if (!mounted) return;
+    if (widget.commandItems.isEmpty || !widget.enabled) {
+      if (_activeTrigger != null) {
+        setState(() {
+          _activeTrigger = null;
+          _tokenStart = -1;
+          _tokenEnd = -1;
+          _query = '';
+        });
+      }
+      return;
+    }
+
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+
+    // Scan backward from cursor to the start of the current whitespace-delimited token.
+    var start = cursor;
+    while (start > 0) {
+      final ch = text.codeUnitAt(start - 1);
+      if (ch == 0x20 || ch == 0x0A || ch == 0x0D || ch == 0x09) break;
+      start--;
+    }
+
+    AnticChatTriggerKind? foundTrigger;
+    String foundQuery = '';
+    if (start < cursor) {
+      final first = text[start];
+      if (first == '/') {
+        foundTrigger = AnticChatTriggerKind.slash;
+        foundQuery = text.substring(start + 1, cursor);
+      } else if (first == '@') {
+        foundTrigger = AnticChatTriggerKind.mention;
+        foundQuery = text.substring(start + 1, cursor);
+      }
+    }
+
+    final sig = foundTrigger == null
+        ? null
+        : '$start:${foundTrigger.name}:$foundQuery';
+    if (sig != null && sig == _dismissedTokenSignature) {
+      return;
+    }
+    if (foundTrigger == null) {
+      _dismissedTokenSignature = null;
+    }
+
+    if (foundTrigger != _activeTrigger ||
+        foundQuery != _query ||
+        start != _tokenStart ||
+        cursor != _tokenEnd) {
+      setState(() {
+        _activeTrigger = foundTrigger;
+        _tokenStart = foundTrigger == null ? -1 : start;
+        _tokenEnd = foundTrigger == null ? -1 : cursor;
+        _query = foundQuery;
+        _selectedIdx = 0;
+      });
+    }
+  }
+
+  List<AnticChatCommandItem> get _filteredItems {
+    final trig = _activeTrigger;
+    if (trig == null) return const [];
+    return widget.commandItems
+        .where((item) => item.trigger == trig && item.matches(_query))
+        .toList(growable: false);
+  }
+
+  void _selectItem(AnticChatCommandItem item) {
+    final text = widget.controller.text;
+    final start = _tokenStart.clamp(0, text.length);
+    final end = _tokenEnd.clamp(start, text.length);
+    final replacement = item.insertText ?? '';
+    final nextText = text.replaceRange(start, end, replacement);
+    final nextOffset = (start + replacement.length).clamp(0, nextText.length);
+    widget.controller.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextOffset),
+    );
+    setState(() {
+      _activeTrigger = null;
+      _tokenStart = -1;
+      _tokenEnd = -1;
+      _query = '';
+      _selectedIdx = 0;
+    });
+    item.onExecute?.call();
+    widget.focusNode.requestFocus();
+  }
+
+  void _openTriggerFromButton(String prefixChar) {
+    if (!widget.enabled) return;
+    final text = widget.controller.text;
+    final needsSpace =
+        text.isNotEmpty && !text.endsWith(' ') && !text.endsWith('\n');
+    final next = needsSpace ? '$text $prefixChar' : '$text$prefixChar';
+    widget.controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _dismissedTokenSignature = null;
+    widget.focusNode.requestFocus();
+    _syncTriggerState();
+  }
+
+  void _openSlashPickerFromButton() => _openTriggerFromButton('/');
+
+  void _openMentionPickerFromButton() => _openTriggerFromButton('@');
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final items = _filteredItems;
+    if (_activeTrigger == null || items.isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      setState(() => _selectedIdx = (_selectedIdx + 1) % items.length);
+      _scrollToSelected();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      setState(
+        () => _selectedIdx = (_selectedIdx - 1 + items.length) % items.length,
+      );
+      _scrollToSelected();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      setState(() {
+        _dismissedTokenSignature =
+            '$_tokenStart:${_activeTrigger!.name}:$_query';
+        _activeTrigger = null;
+      });
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      final chosen = items[_selectedIdx.clamp(0, items.length - 1)];
+      _selectItem(chosen);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _scrollToSelected() {
+    if (!_popupScrollCtrl.hasClients) return;
+    final target = (_selectedIdx * 36.0).clamp(
+      0.0,
+      _popupScrollCtrl.position.maxScrollExtent,
+    );
+    _popupScrollCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 90),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Widget _buildCommandPopup(List<AnticChatCommandItem> items) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
+      key: const ValueKey('antic-slash-command-popup'),
+      margin: const EdgeInsets.only(bottom: 8),
+      constraints: const BoxConstraints(maxHeight: 264),
       decoration: BoxDecoration(
         color: AnticColors.surfaceRaised,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AnticColors.hairline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ?topSlot,
-          TextField(
-            key: inputKey,
-            controller: controller,
-            focusNode: focusNode,
-            enabled: enabled,
-            onSubmitted: (_) => onSend?.call(),
-            minLines: 1,
-            maxLines: 4,
-            decoration: InputDecoration(
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              filled: false,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 4,
-                vertical: 8,
-              ),
-              hintText: hintText,
-            ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AnticColors.emeraldLine),
+        boxShadow: [
+          BoxShadow(
+            color: AnticColors.shadow.withValues(alpha: 0.28),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
           ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              if (showAttach)
-                IconButton(
-                  key: attachKey,
-                  tooltip: attachTooltip,
-                  constraints: const BoxConstraints(),
-                  padding: const EdgeInsets.all(6),
-                  icon: Icon(
-                    Icons.add_rounded,
-                    size: 19,
-                    color: AnticColors.textSecondary,
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(11),
+        child: ListView.builder(
+          controller: _popupScrollCtrl,
+          padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 5),
+          shrinkWrap: true,
+          itemCount: items.length,
+          itemBuilder: (ctx, i) {
+            final item = items[i];
+            final selected = i == _selectedIdx.clamp(0, items.length - 1);
+            final isSkill = item.badge == 'Skill';
+            return MouseRegion(
+              onEnter: (_) {
+                if (_selectedIdx != i) setState(() => _selectedIdx = i);
+              },
+              child: InkWell(
+                key: ValueKey('chat-cmd-${item.id}'),
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _selectItem(item),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
                   ),
-                  onPressed: onAttach,
-                ),
-              if (showAttach && leadingTrigger != null)
-                const SizedBox(width: 4),
-              ?leadingTrigger,
-              const Spacer(),
-              IconButton(
-                key: micKey,
-                tooltip: isTranscribing
-                    ? 'Transcribing speech…'
-                    : (isRecording
-                          ? 'Stop recording & transcribe'
-                          : 'Voice input'),
-                constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(6),
-                icon: isTranscribing
-                    ? SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AnticColors.emerald,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(7),
+                    color: selected
+                        ? AnticColors.surfaceHover.withValues(alpha: 0.45)
+                        : Colors.transparent,
+                  ),
+                  child: Row(
+                    children: [
+                      if (isSkill)
+                        Container(
+                          width: 16,
+                          height: 14,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(3.5),
+                            border: Border.all(
+                              color: AnticSlashTextEditingController.skillAccent
+                                  .withValues(alpha: 0.78),
+                              width: 1.0,
+                            ),
+                            color: AnticSlashTextEditingController.skillAccent
+                                .withValues(alpha: 0.14),
+                          ),
+                          child: Icon(
+                            Icons.code_rounded,
+                            size: 9.5,
+                            color: AnticSlashTextEditingController.skillAccent,
+                          ),
+                        )
+                      else
+                        Icon(
+                          item.icon,
+                          size: 14,
+                          color: selected
+                              ? AnticColors.textPrimary
+                              : AnticColors.textSecondary,
                         ),
-                      )
-                    : Icon(
-                        isRecording
-                            ? Icons.stop_circle_rounded
-                            : Icons.mic_none_rounded,
-                        size: 18,
-                        color: isRecording
-                            ? AnticColors.danger
-                            : AnticColors.textSecondary,
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: selected
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              )
+                            : EdgeInsets.zero,
+                        decoration: selected
+                            ? BoxDecoration(
+                                color: isSkill
+                                    ? AnticSlashTextEditingController
+                                          .skillAccent
+                                    : AnticColors.emerald,
+                                borderRadius: BorderRadius.circular(4),
+                              )
+                            : null,
+                        child: Text(
+                          item.name,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: selected
+                                ? AnticColors.onPrimary
+                                : (isSkill
+                                      ? AnticSlashTextEditingController
+                                            .skillAccent
+                                      : AnticColors.textPrimary),
+                          ),
+                        ),
                       ),
-                onPressed: onMicPressed,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          item.description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AnticColors.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-              const SizedBox(width: 6),
-              if (isSending) ...[
-                InkWell(
-                  key: stopKey,
-                  onTap: onStopPressed,
-                  borderRadius: BorderRadius.circular(AnticRadii.pill),
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: AnticColors.surfaceInput,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AnticColors.emeraldLine),
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      Icons.stop_rounded,
-                      size: 16,
-                      color: AnticColors.textPrimary,
-                    ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAddContextMenu({
+    required bool hasSlashCommands,
+    required bool hasMentions,
+  }) {
+    Widget menuRow({
+      required Key key,
+      required Widget leading,
+      required String label,
+      String? trailing,
+      Color? trailingColor,
+      required VoidCallback onTap,
+    }) {
+      return InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(7),
+        onTap: () {
+          setState(() => _showAddContextMenu = false);
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            children: [
+              SizedBox(width: 16, child: Center(child: leading)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AnticColors.textPrimary,
                   ),
                 ),
-                const SizedBox(width: 6),
-                Tooltip(
-                  message: 'Queue message (Enter)',
-                  child: InkWell(
-                    key: queueKey,
-                    onTap: onSend,
-                    borderRadius: BorderRadius.circular(AnticRadii.pill),
-                    child: Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: AnticColors.emerald,
-                        shape: BoxShape.circle,
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 17,
-                        color: AnticColors.onPrimary,
-                      ),
-                    ),
-                  ),
-                ),
-              ] else
-                InkWell(
-                  key: sendKey,
-                  onTap: onSend,
-                  borderRadius: BorderRadius.circular(AnticRadii.pill),
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: onSend == null
-                          ? AnticColors.hairline
-                          : AnticColors.emerald,
-                      shape: BoxShape.circle,
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 17,
-                      color: AnticColors.onPrimary,
-                    ),
+              ),
+              if (trailing != null && trailing.isNotEmpty)
+                Text(
+                  trailing,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: trailingColor ?? AnticColors.emerald,
                   ),
                 ),
             ],
           ),
-        ],
+        ),
+      );
+    }
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        key: const ValueKey('antic-add-context-menu'),
+        width: 210,
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+        decoration: BoxDecoration(
+          color: AnticColors.obsidian,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AnticColors.hairline),
+          boxShadow: [
+            BoxShadow(
+              color: AnticColors.shadow.withValues(alpha: 0.30),
+              blurRadius: 16,
+              offset: const Offset(0, -4),
+            ),
+          ],
+        ),
+        child: SelectionContainer.disabled(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+                child: Text(
+                  'Add Context',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: AnticColors.textMuted,
+                  ),
+                ),
+              ),
+              if (widget.showAttach && widget.onAttach != null)
+                menuRow(
+                  key: const ValueKey('antic-add-context-files'),
+                  leading: Icon(
+                    Icons.attach_file_rounded,
+                    size: 14,
+                    color: AnticColors.textSecondary,
+                  ),
+                  label: 'Files',
+                  onTap: widget.onAttach!,
+                ),
+              if (widget.onAttachFolder != null)
+                menuRow(
+                  key: const ValueKey('antic-add-context-folder'),
+                  leading: Icon(
+                    Icons.folder_outlined,
+                    size: 14,
+                    color: AnticColors.textSecondary,
+                  ),
+                  label: 'Folder',
+                  onTap: widget.onAttachFolder!,
+                ),
+              if (hasMentions)
+                menuRow(
+                  key: const ValueKey('antic-add-context-mentions'),
+                  leading: Icon(
+                    Icons.alternate_email_rounded,
+                    size: 14,
+                    color: AnticColors.textSecondary,
+                  ),
+                  label: 'Mentions',
+                  onTap: _openMentionPickerFromButton,
+                ),
+              if (hasSlashCommands)
+                menuRow(
+                  key: const ValueKey('antic-add-context-actions'),
+                  leading: Container(
+                    width: 14,
+                    height: 14,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(3.5),
+                      border: Border.all(
+                        color: AnticColors.textSecondary,
+                        width: 1.1,
+                      ),
+                    ),
+                    child: Text(
+                      '/',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.0,
+                        color: AnticColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                  label: 'Actions',
+                  onTap: _openSlashPickerFromButton,
+                ),
+              if (widget.onOpenWebContext != null)
+                menuRow(
+                  key: const ValueKey('antic-add-context-web'),
+                  leading: Icon(
+                    Icons.public_rounded,
+                    size: 14,
+                    color: AnticColors.textSecondary,
+                  ),
+                  label: 'Web',
+                  onTap: widget.onOpenWebContext!,
+                ),
+              if (widget.onOpenMcpSetup != null)
+                menuRow(
+                  key: const ValueKey('antic-add-context-mcp'),
+                  leading: Icon(
+                    Icons.hub_outlined,
+                    size: 14,
+                    color: AnticColors.textSecondary,
+                  ),
+                  label: 'MCP',
+                  trailing: widget.mcpStatusLabel ?? 'Set up',
+                  trailingColor: (widget.mcpStatusLabel ?? 'Set up') == 'Set up'
+                      ? AnticColors.heritageGold
+                      : AnticColors.emerald,
+                  onTap: widget.onOpenMcpSetup!,
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final popupItems = _filteredItems;
+    final hasSlashCommands = widget.commandItems.any(
+      (i) => i.trigger == AnticChatTriggerKind.slash,
+    );
+    final hasMentions = widget.commandItems.any(
+      (i) => i.trigger == AnticChatTriggerKind.mention,
+    );
+    final hasRichAddContext =
+        hasSlashCommands ||
+        hasMentions ||
+        widget.onAttachFolder != null ||
+        widget.onOpenWebContext != null ||
+        widget.onOpenMcpSetup != null;
+    if (!hasRichAddContext && _showAddContextMenu) {
+      _showAddContextMenu = false;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (popupItems.isNotEmpty) _buildCommandPopup(popupItems),
+        if (_showAddContextMenu && hasRichAddContext)
+          _buildAddContextMenu(
+            hasSlashCommands: hasSlashCommands,
+            hasMentions: hasMentions,
+          ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
+          decoration: BoxDecoration(
+            color: AnticColors.surfaceRaised,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AnticColors.hairline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.topSlot != null) widget.topSlot!,
+              TextField(
+                key: widget.inputKey,
+                controller: widget.controller,
+                focusNode: widget.focusNode,
+                enabled: widget.enabled,
+                onSubmitted: (_) {
+                  if (_filteredItems.isNotEmpty) {
+                    final chosen =
+                        _filteredItems[_selectedIdx.clamp(
+                          0,
+                          _filteredItems.length - 1,
+                        )];
+                    _selectItem(chosen);
+                    return;
+                  }
+                  widget.onSend?.call();
+                },
+                minLines: 1,
+                maxLines: 4,
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 8,
+                  ),
+                  hintText: widget.hintText,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  if (widget.showAttach || hasRichAddContext)
+                    IconButton(
+                      key: widget.attachKey,
+                      tooltip: hasRichAddContext
+                          ? 'Add Context'
+                          : widget.attachTooltip,
+                      constraints: const BoxConstraints(),
+                      padding: const EdgeInsets.all(6),
+                      icon: Icon(
+                        Icons.add_rounded,
+                        size: 18,
+                        color: _showAddContextMenu
+                            ? AnticColors.emerald
+                            : AnticColors.textSecondary,
+                      ),
+                      onPressed: !widget.enabled
+                          ? null
+                          : () {
+                              if (hasRichAddContext) {
+                                setState(
+                                  () => _showAddContextMenu =
+                                      !_showAddContextMenu,
+                                );
+                              } else {
+                                widget.onAttach?.call();
+                              }
+                            },
+                    ),
+                  if ((widget.showAttach || hasRichAddContext) &&
+                      widget.leadingTrigger != null)
+                    const SizedBox(width: 4),
+                  if (widget.leadingTrigger != null) widget.leadingTrigger!,
+                  const Spacer(),
+                  IconButton(
+                    key: widget.micKey,
+                    tooltip: widget.isTranscribing
+                        ? 'Transcribing speech…'
+                        : (widget.isRecording
+                              ? 'Stop recording & transcribe'
+                              : 'Voice input'),
+                    constraints: const BoxConstraints(),
+                    padding: const EdgeInsets.all(6),
+                    icon: widget.isTranscribing
+                        ? SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AnticColors.emerald,
+                            ),
+                          )
+                        : Icon(
+                            widget.isRecording
+                                ? Icons.stop_circle_rounded
+                                : Icons.mic_none_rounded,
+                            size: 18,
+                            color: widget.isRecording
+                                ? AnticColors.danger
+                                : AnticColors.textSecondary,
+                          ),
+                    onPressed: widget.onMicPressed,
+                  ),
+                  const SizedBox(width: 6),
+                  if (widget.isSending) ...[
+                    InkWell(
+                      key: widget.stopKey,
+                      onTap: widget.onStopPressed,
+                      borderRadius: BorderRadius.circular(AnticRadii.pill),
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: AnticColors.surfaceInput,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AnticColors.emeraldLine),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.stop_rounded,
+                          size: 16,
+                          color: AnticColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: 'Queue message (Enter)',
+                      child: InkWell(
+                        key: widget.queueKey,
+                        onTap: widget.onSend,
+                        borderRadius: BorderRadius.circular(AnticRadii.pill),
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: AnticColors.emerald,
+                            shape: BoxShape.circle,
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 17,
+                            color: AnticColors.onPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else
+                    Tooltip(
+                      message: 'Send message (Enter)',
+                      child: InkWell(
+                        key: widget.sendKey,
+                        onTap: widget.onSend,
+                        borderRadius: BorderRadius.circular(AnticRadii.pill),
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: widget.onSend == null
+                                ? AnticColors.hairline
+                                : AnticColors.emerald,
+                            shape: BoxShape.circle,
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 17,
+                            color: AnticColors.onPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Shared DRY builder for Antigravity-style `/` slash commands:
+/// Agent Skills (`/<skill-slug>`), ANTIC platform actions (`/discover`,
+/// `/agents`, `/capabilities`, `/models`, `/settings`, `/workspaces`, `/speech`,
+/// `/host`, `/history`, `/files`), and instant UI shortcuts.
+List<AnticChatCommandItem> buildAnticChatCommands({
+  List<({String id, String name, String description})> skills = const [],
+  VoidCallback? onEnsureAgenticMode,
+  VoidCallback? onNewChat,
+  VoidCallback? onToggleMode,
+  String? toggleModeDescription,
+  VoidCallback? onOpenPermissions,
+  VoidCallback? onOpenConfigure,
+}) {
+  return [
+    // 1. Agent Skills — Antigravity-style `/skill-slug` syntax
+    for (final s in skills)
+      () {
+        final slug = AnticSlashCommandExpander.slugify(s.name);
+        final cleanSlug = slug.isNotEmpty ? slug : s.name.trim().toLowerCase();
+        return AnticChatCommandItem(
+          id: 'skill-${s.id}',
+          trigger: AnticChatTriggerKind.slash,
+          name: cleanSlug,
+          description: s.description.trim().isNotEmpty
+              ? s.description.trim()
+              : 'Use agent skill "${s.name}"',
+          icon: Icons.code_rounded,
+          badge: 'Skill',
+          insertText: '/$cleanSlug ',
+          searchKeywords: [s.name, cleanSlug, 'skill'],
+        );
+      }(),
+
+    // 2. Antigravity-style Workflow Actions (never redundant API mirrors —
+    //    the model already discovers & calls ANTIC APIs autonomously!)
+    AnticChatCommandItem(
+      id: 'learn',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'learn',
+      description: 'Persist lessons, skills, knowledge, memory, tools, MCP, or triggers.',
+      icon: Icons.school_outlined,
+      insertText: '/learn ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const [
+        'skill',
+        'knowledge',
+        'memory',
+        'mcp',
+        'remember',
+        'save',
+      ],
+    ),
+    AnticChatCommandItem(
+      id: 'plan',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'plan',
+      description:
+          'Plan carefully step-by-step before executing a complex task.',
+      icon: Icons.checklist_rounded,
+      insertText: '/plan ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['steps', 'checklist', 'design', 'strategy'],
+    ),
+    AnticChatCommandItem(
+      id: 'goal',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'goal',
+      description:
+          'Run autonomously until the specified goal is completely achieved.',
+      icon: Icons.timer_outlined,
+      insertText: '/goal ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['autonomous', 'loop', 'finish', 'verify'],
+    ),
+    AnticChatCommandItem(
+      id: 'schedule',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'schedule',
+      description:
+          'Create a recurring scheduled or event-driven agent trigger.',
+      icon: Icons.schedule_rounded,
+      insertText: '/schedule ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['cron', 'trigger', 'timer', 'daily', 'recurring'],
+    ),
+    AnticChatCommandItem(
+      id: 'compact',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'compact',
+      description:
+          'Summarize the conversation now to keep context clean and focused.',
+      icon: Icons.compress_rounded,
+      insertText: '/compact ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['summarize', 'context', 'shorten'],
+    ),
+    AnticChatCommandItem(
+      id: 'btw',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'btw',
+      description:
+          'Ask a quick side question without interrupting the main task.',
+      icon: Icons.chat_bubble_outline_rounded,
+      insertText: '/btw ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['aside', 'quick', 'question'],
+    ),
+    AnticChatCommandItem(
+      id: 'grill-me',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'grill-me',
+      description: 'Interview me with clarifying questions to align on a plan.',
+      icon: Icons.quiz_outlined,
+      insertText: '/grill-me ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['interview', 'clarify', 'requirements'],
+    ),
+    AnticChatCommandItem(
+      id: 'boost',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'boost',
+      description:
+          'Deep reasoning, multi-angle review, and thorough verification.',
+      icon: Icons.bolt_rounded,
+      insertText: '/boost ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['deep', 'thorough', 'verify', 'audit'],
+    ),
+    AnticChatCommandItem(
+      id: 'web',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'web',
+      description: 'Search the web or fetch live URLs with citations.',
+      icon: Icons.public_rounded,
+      insertText: '/web ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['search', 'internet', 'url', 'browse', 'fetch'],
+    ),
+    AnticChatCommandItem(
+      id: 'history',
+      trigger: AnticChatTriggerKind.slash,
+      name: 'history',
+      description: 'Search and analyze all past conversations chronologically.',
+      icon: Icons.history_rounded,
+      insertText: '/history ',
+      onExecute: onEnsureAgenticMode,
+      searchKeywords: const ['recall', 'past', 'conversations', 'memory'],
+    ),
+
+    // 3. Instant UI Shortcuts
+    if (onNewChat != null)
+      AnticChatCommandItem(
+        id: 'new',
+        trigger: AnticChatTriggerKind.slash,
+        name: 'new',
+        description: 'Start a fresh conversation.',
+        icon: Icons.add_comment_outlined,
+        badge: 'Shortcut',
+        insertText: '',
+        onExecute: onNewChat,
+        searchKeywords: const ['chat', 'reset', 'clear'],
+      ),
+    if (onToggleMode != null)
+      AnticChatCommandItem(
+        id: 'mode',
+        trigger: AnticChatTriggerKind.slash,
+        name: 'mode',
+        description:
+            toggleModeDescription ??
+            'Switch between Raw Model and Agentic Mode.',
+        icon: Icons.terminal_rounded,
+        badge: 'Shortcut',
+        insertText: '',
+        onExecute: onToggleMode,
+        searchKeywords: const ['raw', 'agentic', 'switch'],
+      ),
+    if (onOpenPermissions != null)
+      AnticChatCommandItem(
+        id: 'permissions',
+        trigger: AnticChatTriggerKind.slash,
+        name: 'permissions',
+        description: 'Open tool & execution permissions.',
+        icon: Icons.shield_outlined,
+        badge: 'Shortcut',
+        insertText: '',
+        onExecute: onOpenPermissions,
+        searchKeywords: const ['security', 'policy', 'approval'],
+      ),
+    if (onOpenConfigure != null)
+      AnticChatCommandItem(
+        id: 'configure',
+        trigger: AnticChatTriggerKind.slash,
+        name: 'configure',
+        description: 'Open this agent\'s configuration panel.',
+        icon: Icons.settings_outlined,
+        badge: 'Shortcut',
+        insertText: '',
+        onExecute: onOpenConfigure,
+        searchKeywords: const ['edit', 'soul', 'brain', 'skills'],
+      ),
+  ];
 }
 
 /// Canonical DRY message item rendered identically by [AnticChatConversationView]
@@ -673,6 +1688,7 @@ class AnticChatConversationView extends StatelessWidget {
     this.streamingStartedAt,
     this.customStreamingBody,
     this.onAction,
+    this.knownSkillSlugs = const {},
   });
 
   final ScrollController scrollController;
@@ -686,6 +1702,7 @@ class AnticChatConversationView extends StatelessWidget {
   final DateTime? streamingStartedAt;
   final Widget? customStreamingBody;
   final AnticChatActionCallback? onAction;
+  final Set<String> knownSkillSlugs;
 
   @override
   Widget build(BuildContext context) {
@@ -776,15 +1793,7 @@ class AnticChatConversationView extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (m.content.isNotEmpty)
-                      Text(
-                        m.content,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AnticColors.textPrimary,
-                          height: 1.45,
-                        ),
-                      ),
+                    if (m.content.isNotEmpty) _buildHumanRichText(m.content),
                     if (m.userFooter != null) ...[
                       if (m.content.isNotEmpty) const SizedBox(height: 6),
                       m.userFooter!,
@@ -817,6 +1826,101 @@ class AnticChatConversationView extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _buildHumanRichText(String content) {
+    final baseStyle = TextStyle(
+      fontSize: 13,
+      color: AnticColors.textPrimary,
+      height: 1.45,
+    );
+    final matches = AnticSlashCommandExpander.tokenPattern.allMatches(content);
+    if (matches.isEmpty) {
+      return Text(content, style: baseStyle);
+    }
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final match in matches) {
+      final rawToken = match.group(2);
+      if (rawToken == null) continue;
+      final slug = rawToken.substring(1).toLowerCase();
+      final isBuiltin = AnticSlashCommandExpander.builtinDirectives.containsKey(
+        slug,
+      );
+      final isSkill = knownSkillSlugs.contains(slug);
+      if (!isBuiltin && !isSkill) continue;
+
+      final tokStart = match.end - rawToken.length;
+      if (tokStart > cursor) {
+        spans.add(TextSpan(text: content.substring(cursor, tokStart)));
+      }
+      final accent = isSkill
+          ? AnticSlashTextEditingController.skillAccent
+          : AnticColors.emerald;
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 1),
+            padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(4),
+              color: accent.withValues(alpha: 0.13),
+              border: Border.all(color: accent.withValues(alpha: 0.42)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isSkill) ...[
+                  Container(
+                    width: 13,
+                    height: 12,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(2.5),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.78),
+                        width: 1.0,
+                      ),
+                    ),
+                    child: Icon(Icons.code_rounded, size: 8.5, color: accent),
+                  ),
+                  const SizedBox(width: 3.5),
+                  Text(
+                    slug,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: accent,
+                      height: 1.15,
+                    ),
+                  ),
+                ] else
+                  Text(
+                    '/$slug',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: accent,
+                      height: 1.15,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      cursor = match.end;
+    }
+
+    if (spans.isEmpty) {
+      return Text(content, style: baseStyle);
+    }
+    if (cursor < content.length) {
+      spans.add(TextSpan(text: content.substring(cursor)));
+    }
+    return Text.rich(TextSpan(style: baseStyle, children: spans));
   }
 
   Widget _buildErrorBubble(AnticChatMessageItem m) {
@@ -959,13 +2063,23 @@ class AnticChatConversationView extends StatelessWidget {
                   ],
                 ),
               ),
-            if (customStreamingBody != null)
-              customStreamingBody!
-            else
+            if (customStreamingBody != null) ...[
+              customStreamingBody!,
+              if (streamingText.trim().isEmpty) ...[
+                const SizedBox(height: 6),
+                AnticThinkingAccordion(
+                  thinkingText: streamingThinking,
+                  isStreaming: true,
+                  startedAt: streamingStartedAt,
+                ),
+              ],
+            ] else
               AnticAssistantReplyBody(
                 content: streamingText,
                 explicitThinking: streamingThinking,
-                isThinkingLive: splitThinkTags(streamingText).body.trim().isEmpty,
+                isThinkingLive: splitThinkTags(streamingText).body
+                    .trim()
+                    .isEmpty,
                 thinkingStartedAt: streamingStartedAt,
                 onAction: onAction,
               ),
@@ -1062,14 +2176,22 @@ class _AnticCopyChatButtonState extends State<AnticCopyChatButton> {
   }
 }
 
+typedef AnticWelcomeGenerator =
+    Future<({String headline, String subtitle})?> Function(
+      CancelToken cancel,
+      void Function(String headline, String subtitle) onStreamUpdate,
+    );
+
 /// Shared Antigravity / ChatGPT-style pre-conversation welcome state displayed
-/// before any messages are sent (only when at least one model is available).
+/// before any messages are sent.
 ///
 /// Renders the trimmed ANTIC emblem (`assets/brand/antic_mark.png`, without text)
-/// plus a greeting tailored to the current time of day, the user's name, and
-/// recent conversation context. When [onGenerateGreeting] is provided, asks the
-/// active model to generate a fresh 1-line greeting and animates it typing out
-/// smoothly (with automatic cancellation if the user starts chatting).
+/// plus a 2-line greeting (headline + contextual subtitle).
+/// - When [onGenerateGreeting] is provided (models exist), streams BOTH lines
+///   live directly from the active model (cancelling automatically if the user
+///   starts chatting).
+/// - When no model exists (or the model is offline), falls back to the built-in
+///   time-of-day + recent-conversation template.
 class AnticChatWelcomeView extends StatefulWidget {
   const AnticChatWelcomeView({
     super.key,
@@ -1085,7 +2207,7 @@ class AnticChatWelcomeView extends StatefulWidget {
   final String? subjectName;
   final List<String> recentConversationTitles;
   final String? cacheKey;
-  final Future<String?> Function(CancelToken cancel)? onGenerateGreeting;
+  final AnticWelcomeGenerator? onGenerateGreeting;
   final DateTime? now;
 
   @override
@@ -1094,18 +2216,31 @@ class AnticChatWelcomeView extends StatefulWidget {
 
 class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
     with SingleTickerProviderStateMixin {
-  static final Map<String, String> _greetingCache = {};
+  static final Map<String, ({String headline, String subtitle})>
+  _greetingCache = {};
 
   CancelToken? _cancel;
   Timer? _typeTimer;
   late final AnimationController _pulseCtrl = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
+  );
+
+  void _syncPulse() {
+    if (_generating) {
+      if (!_pulseCtrl.isAnimating) _pulseCtrl.repeat(reverse: true);
+    } else {
+      if (_pulseCtrl.isAnimating) _pulseCtrl.stop();
+    }
+  }
 
   bool _generating = false;
-  String _fullHeadline = '';
-  int _visibleChars = 0;
+  bool _streamingLive = false;
+  String _headline = '';
+  String _subtitle = '';
+  String _targetHeadline = '';
+  String _targetSubtitle = '';
+  int _visibleTotal = 0;
 
   static bool _isGenericTitle(String t) {
     final low = t.trim().toLowerCase();
@@ -1139,14 +2274,15 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
     return 'Working late$who — what are we tackling?';
   }
 
-  String _buildSubtitle() {
+  String _fallbackSubtitle() {
     final recent = widget.recentConversationTitles
         .map((t) => t.trim())
         .where((t) => !_isGenericTitle(t))
         .firstOrNull;
     if (recent != null) {
-      final clipped =
-          recent.length > 44 ? '${recent.substring(0, 44)}…' : recent;
+      final clipped = recent.length > 44
+          ? '${recent.substring(0, 44)}…'
+          : recent;
       return 'Picking up after "$clipped", or starting something new?';
     }
     final subj = (widget.subjectName ?? '').trim();
@@ -1182,54 +2318,100 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
 
   void _initGreeting() {
     final dt = widget.now ?? DateTime.now();
-    final fallback = _fallbackHeadline(dt, widget.userName.trim());
+    final fbH = _fallbackHeadline(dt, widget.userName.trim());
+    final fbS = _fallbackSubtitle();
     final key = _effectiveCacheKey;
     final cached = _greetingCache[key];
-    if (cached != null && cached.isNotEmpty) {
+    if (cached != null && cached.headline.isNotEmpty) {
       _generating = false;
-      _fullHeadline = cached;
-      _visibleChars = cached.length;
+      _streamingLive = false;
+      _headline = cached.headline;
+      _subtitle = cached.subtitle;
+      _targetHeadline = cached.headline;
+      _targetSubtitle = cached.subtitle;
+      _visibleTotal = cached.headline.length + cached.subtitle.length;
       return;
     }
     final gen = widget.onGenerateGreeting;
     if (gen == null) {
       _generating = false;
-      _startTypewriter(fallback);
+      _streamingLive = false;
+      _startTypewriter(fbH, fbS);
       return;
     }
     _generating = true;
-    _fullHeadline = '';
-    _visibleChars = 0;
+    _streamingLive = true;
+    _syncPulse();
+    _headline = '';
+    _subtitle = '';
     final token = CancelToken();
     _cancel = token;
     unawaited(() async {
-      final produced = await gen(token);
+      final produced = await gen(token, (h, s) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _generating = false;
+          _streamingLive = true;
+          _syncPulse();
+          _headline = h;
+          _subtitle = s;
+        });
+      });
       if (!mounted || token.isCancelled) return;
-      final finalText =
-          (produced != null && produced.trim().isNotEmpty) ? produced.trim() : fallback;
-      if (produced != null && produced.trim().isNotEmpty) {
-        _greetingCache[key] = finalText;
+      if (produced != null && produced.headline.isNotEmpty) {
+        final finalSub = produced.subtitle.isNotEmpty ? produced.subtitle : fbS;
+        _greetingCache[key] = (headline: produced.headline, subtitle: finalSub);
+        setState(() {
+          _generating = false;
+          _streamingLive = false;
+          _syncPulse();
+          _headline = produced.headline;
+          _subtitle = finalSub;
+          _targetHeadline = produced.headline;
+          _targetSubtitle = finalSub;
+          _visibleTotal = produced.headline.length + finalSub.length;
+        });
+      } else {
+        setState(() {
+          _generating = false;
+          _streamingLive = false;
+          _syncPulse();
+        });
+        _startTypewriter(fbH, fbS);
       }
-      setState(() => _generating = false);
-      _startTypewriter(finalText);
     }());
   }
 
-  void _startTypewriter(String text) {
+  void _startTypewriter(String h, String s) {
     _typeTimer?.cancel();
-    _fullHeadline = text;
-    _visibleChars = 0;
-    if (text.isEmpty) return;
-    _typeTimer = Timer.periodic(const Duration(milliseconds: 22), (t) {
+    _targetHeadline = h;
+    _targetSubtitle = s;
+    _visibleTotal = 0;
+    _headline = '';
+    _subtitle = '';
+    final total = h.length + s.length;
+    if (total == 0) return;
+    _typeTimer = Timer.periodic(const Duration(milliseconds: 18), (t) {
       if (!mounted) {
         t.cancel();
         return;
       }
-      if (_visibleChars >= _fullHeadline.length) {
+      if (_visibleTotal >= total) {
         t.cancel();
         return;
       }
-      setState(() => _visibleChars++);
+      setState(() {
+        _visibleTotal++;
+        _headline = _targetHeadline.substring(
+          0,
+          _visibleTotal.clamp(0, _targetHeadline.length),
+        );
+        final subCount = (_visibleTotal - _targetHeadline.length).clamp(
+          0,
+          _targetSubtitle.length,
+        );
+        _subtitle = _targetSubtitle.substring(0, subCount);
+      });
     });
   }
 
@@ -1244,99 +2426,654 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
-    final subtitle = _buildSubtitle();
-    final shown = _fullHeadline.isEmpty
-        ? ''
-        : _fullHeadline.substring(0, _visibleChars.clamp(0, _fullHeadline.length));
-    final isTyping = !_generating && _visibleChars < _fullHeadline.length;
+    final isTyping =
+        _streamingLive ||
+        (!_generating &&
+            _visibleTotal < _targetHeadline.length + _targetSubtitle.length);
+    final cursorOnHeadline = isTyping && _subtitle.isEmpty;
+    final cursorOnSubtitle = isTyping && _subtitle.isNotEmpty;
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: Gap.xl, vertical: Gap.lg),
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Gap.xl,
+          vertical: Gap.lg,
+        ),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 540),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Opacity(
-                opacity: 0.88,
-                child: Image.asset(
-                  'assets/brand/antic_mark.png',
-                  height: 54,
-                  fit: BoxFit.contain,
-                  filterQuality: FilterQuality.medium,
-                  errorBuilder: (_, _, _) => ClipRect(
-                    child: Align(
-                      alignment: Alignment.topCenter,
-                      heightFactor: 0.715,
-                      child: Image.asset(
-                        'assets/brand/antic_logo.png',
-                        height: 76,
-                        fit: BoxFit.contain,
-                        filterQuality: FilterQuality.medium,
+          constraints: BoxConstraints(
+            minWidth: (constraints.maxWidth - Gap.xl * 2).clamp(
+              0,
+              double.infinity,
+            ),
+            minHeight: (constraints.maxHeight - Gap.lg * 2).clamp(
+              0,
+              double.infinity,
+            ),
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 540),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Opacity(
+                    opacity: 0.88,
+                    child: Image.asset(
+                      'assets/brand/antic_mark.png',
+                      height: 54,
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => ClipRect(
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          heightFactor: 0.715,
+                          child: Image.asset(
+                            'assets/brand/antic_logo.png',
+                            height: 76,
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(height: Gap.md),
-              if (_generating)
-                AnimatedBuilder(
-                  animation: _pulseCtrl,
-                  builder: (_, _) => Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: List.generate(3, (i) {
-                      final phase = (_pulseCtrl.value + i * 0.25) % 1.0;
-                      final alpha = 0.28 + 0.65 * (1.0 - (phase - 0.5).abs() * 2);
-                      return Container(
-                        width: 6,
-                        height: 6,
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AnticColors.emerald.withValues(alpha: alpha),
+                  const SizedBox(height: Gap.md),
+                  if (_generating)
+                    AnimatedBuilder(
+                      animation: _pulseCtrl,
+                      builder: (_, _) => Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: List.generate(3, (i) {
+                          final phase = (_pulseCtrl.value + i * 0.25) % 1.0;
+                          final alpha =
+                              0.28 + 0.65 * (1.0 - (phase - 0.5).abs() * 2);
+                          return Container(
+                            width: 6,
+                            height: 6,
+                            margin: const EdgeInsets.symmetric(horizontal: 3),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: AnticColors.emerald.withValues(
+                                alpha: alpha,
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                    )
+                  else ...[
+                    RichText(
+                      key: const ValueKey('antic-chat-welcome-headline'),
+                      textAlign: TextAlign.center,
+                      text: TextSpan(
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: -0.2,
+                          color: AnticColors.textPrimary,
                         ),
-                      );
-                    }),
-                  ),
-                )
-              else
-                RichText(
-                  key: const ValueKey('antic-chat-welcome-headline'),
-                  textAlign: TextAlign.center,
-                  text: TextSpan(
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: -0.2,
-                      color: AnticColors.textPrimary,
+                        children: [
+                          TextSpan(text: _headline),
+                          if (cursorOnHeadline)
+                            TextSpan(
+                              text: '▍',
+                              style: TextStyle(
+                                color: AnticColors.emerald.withValues(
+                                  alpha: 0.8,
+                                ),
+                                fontWeight: FontWeight.w300,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
-                    children: [
-                      TextSpan(text: shown),
-                      if (isTyping)
-                        TextSpan(
-                          text: '▍',
+                    if (_subtitle.isNotEmpty) ...[
+                      const SizedBox(height: Gap.xs),
+                      RichText(
+                        textAlign: TextAlign.center,
+                        text: TextSpan(
                           style: TextStyle(
-                            color: AnticColors.emerald.withValues(alpha: 0.8),
-                            fontWeight: FontWeight.w300,
+                            fontSize: 13,
+                            color: AnticColors.textMuted,
                           ),
+                          children: [
+                            TextSpan(text: _subtitle),
+                            if (cursorOnSubtitle)
+                              TextSpan(
+                                text: '▍',
+                                style: TextStyle(
+                                  color: AnticColors.emerald.withValues(
+                                    alpha: 0.7,
+                                  ),
+                                  fontWeight: FontWeight.w300,
+                                ),
+                              ),
+                          ],
                         ),
+                      ),
                     ],
-                  ),
-                ),
-              const SizedBox(height: Gap.xs),
-              Text(
-                subtitle,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: AnticColors.textMuted,
-                ),
+                  ],
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Builds real `@mention` popup items from live workspace Agents, Models,
+/// Knowledge files, and MCP servers so clicking `Add Context -> Mentions` or
+/// typing `@` injects real workspace context cleanly.
+List<AnticChatCommandItem> buildAnticMentionItems(
+  List<AnticChatMentionRef> refs,
+) {
+  IconData iconForKind(String kind) => switch (kind) {
+    'Agent' => Icons.smart_toy_outlined,
+    'Model' => Icons.memory_rounded,
+    'Knowledge' => Icons.description_outlined,
+    'MCP' => Icons.hub_outlined,
+    _ => Icons.alternate_email_rounded,
+  };
+
+  return [
+    for (final r in refs)
+      AnticChatCommandItem(
+        id: 'mention-${r.kind.toLowerCase()}-${r.slug}',
+        trigger: AnticChatTriggerKind.mention,
+        name: '@${r.slug}',
+        description: '${r.kind} · ${r.summary}',
+        icon: iconForKind(r.kind),
+        badge: r.kind,
+        insertText: '@${r.slug} ',
+        searchKeywords: [r.label, r.slug, r.kind],
+      ),
+  ];
+}
+
+/// Real cross-platform `Add Context -> Folder` picker:
+/// - **Desktop**: opens the native OS directory chooser and builds a compact
+///   structured tree summary (bounded to 80 entries, never loads binaries).
+/// - **Web**: opens a live server folder browser backed by `GET /api/v1/fs/dirs`
+///   (or manual folder path input) and returns the selected folder summary.
+Future<({String name, String path, String summary})?>
+showAnticFolderContextPicker({
+  required BuildContext context,
+  required NativeFilePicker filePicker,
+  String? hostOrigin,
+  String? authToken,
+}) async {
+  if (!kIsWeb) {
+    final pickedPath = await filePicker.pickDirectory();
+    if (pickedPath == null || pickedPath.trim().isEmpty) return null;
+    final dir = Directory(pickedPath);
+    if (!await dir.exists()) return null;
+    final entries = <String>[];
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        final base = entity.path.split(Platform.pathSeparator).last;
+        if (base.startsWith('.') && base != '.env.example') continue;
+        final isDir = entity is Directory;
+        entries.add(isDir ? '$base/' : base);
+        if (isDir && entries.length < 70) {
+          try {
+            var subCount = 0;
+            await for (final sub in entity.list(followLinks: false)) {
+              final subName = sub.path.split(Platform.pathSeparator).last;
+              entries.add(
+                '  $base/${sub is Directory ? '$subName/' : subName}',
+              );
+              subCount++;
+              if (subCount >= 8 || entries.length >= 80) break;
+            }
+          } catch (_) {}
+        }
+        if (entries.length >= 80) break;
+      }
+    } catch (_) {}
+    final folderName =
+        pickedPath
+            .replaceAll('\\', '/')
+            .split('/')
+            .where((s) => s.isNotEmpty)
+            .lastOrNull ??
+        pickedPath;
+    final summary = StringBuffer()
+      ..writeln('Folder: $folderName')
+      ..writeln('Path: $pickedPath')
+      ..writeln('Entries (${entries.length}):')
+      ..writeAll(entries.map((e) => '- $e\n'));
+    return (name: folderName, path: pickedPath, summary: summary.toString());
+  }
+
+  // Web: live server folder browser via GET /api/v1/fs/dirs (with manual path fallback)
+  final origin = (hostOrigin ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+  final pathCtrl = TextEditingController();
+  List<String> dirs = const [];
+  String currentDir = '';
+  String? loadErr;
+  var loading = origin.isNotEmpty;
+
+  Future<void> loadDir(StateSetter setSt, [String? target]) async {
+    if (origin.isEmpty) return;
+    setSt(() {
+      loading = true;
+      loadErr = null;
+    });
+    try {
+      final res =
+          await Dio(
+            BaseOptions(
+              receiveTimeout: const Duration(seconds: 8),
+              validateStatus: (s) => s != null && s < 600,
+            ),
+          ).get<dynamic>(
+            '$origin/api/v1/fs/dirs',
+            queryParameters: (target != null && target.isNotEmpty)
+                ? {'path': target}
+                : null,
+            options: Options(
+              headers: {
+                'Accept': 'application/json',
+                if (authToken != null && authToken.isNotEmpty)
+                  'Authorization': 'Bearer $authToken',
+              },
+            ),
+          );
+      if (res.statusCode == 200 && res.data is Map) {
+        final m = res.data as Map;
+        final cur = m['current']?.toString() ?? '';
+        final rawDirs = (m['directories'] as List<dynamic>? ?? const [])
+            .map((e) => e is Map ? (e['path']?.toString() ?? '') : e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false);
+        setSt(() {
+          currentDir = cur;
+          pathCtrl.text = cur;
+          dirs = rawDirs;
+          loading = false;
+        });
+      } else {
+        setSt(() {
+          loadErr = 'Enter a folder path manually or browse host directories.';
+          loading = false;
+        });
+      }
+    } catch (_) {
+      setSt(() {
+        loadErr = 'Enter a workspace folder path to attach its context.';
+        loading = false;
+      });
+    }
+  }
+
+  final picked = await showDialog<({String name, String path, String summary})>(
+    context: context,
+    builder: (ctx) {
+      var initialized = false;
+      return StatefulBuilder(
+        builder: (ctx, setSt) {
+          AnticColors.of(ctx);
+          if (!initialized) {
+            initialized = true;
+            if (origin.isNotEmpty) {
+              unawaited(loadDir(setSt));
+            }
+          }
+          return AlertDialog(
+            backgroundColor: AnticColors.obsidian,
+            title: Text(
+              'Add Folder Context',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: AnticColors.textPrimary,
+              ),
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: pathCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Folder path',
+                      hintText: '/path/to/folder or workspace subfolder',
+                      suffixIcon: origin.isNotEmpty
+                          ? IconButton(
+                              tooltip: 'Browse path',
+                              icon: const Icon(Icons.refresh_rounded, size: 16),
+                              onPressed: () => unawaited(
+                                loadDir(setSt, pathCtrl.text.trim()),
+                              ),
+                            )
+                          : null,
+                    ),
+                  ),
+                  if (loadErr != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      loadErr!,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                  ],
+                  if (loading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        child: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    )
+                  else if (dirs.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 200),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: dirs.length,
+                        itemBuilder: (_, i) {
+                          final d = dirs[i];
+                          final base =
+                              d
+                                  .replaceAll('\\', '/')
+                                  .split('/')
+                                  .where((s) => s.isNotEmpty)
+                                  .lastOrNull ??
+                              d;
+                          return ListTile(
+                            dense: true,
+                            leading: Icon(
+                              Icons.folder_outlined,
+                              size: 16,
+                              color: AnticColors.emerald,
+                            ),
+                            title: Text(
+                              base,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: AnticColors.textPrimary,
+                              ),
+                            ),
+                            subtitle: Text(
+                              d,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: AnticColors.textMuted,
+                              ),
+                            ),
+                            onTap: () => unawaited(loadDir(setSt, d)),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final chosen = pathCtrl.text.trim().isNotEmpty
+                      ? pathCtrl.text.trim()
+                      : currentDir;
+                  if (chosen.isEmpty) return;
+                  final name =
+                      chosen
+                          .replaceAll('\\', '/')
+                          .split('/')
+                          .where((s) => s.isNotEmpty)
+                          .lastOrNull ??
+                      chosen;
+                  final buf = StringBuffer()
+                    ..writeln('Folder: $name')
+                    ..writeln('Path: $chosen');
+                  if (dirs.isNotEmpty) {
+                    buf.writeln('Subfolders (${dirs.length}):');
+                    for (final d in dirs.take(40)) {
+                      buf.writeln('- $d');
+                    }
+                  }
+                  Navigator.of(ctx)
+                      .pop((name: name, path: chosen, summary: buf.toString()));
+                },
+                child: const Text('Attach Folder'),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+  pathCtrl.dispose();
+  return picked;
+}
+
+/// Real `Add Context -> Web` dialog: fetches a live HTTP/HTTPS webpage (via
+/// `POST /api/v1/proxy/fetch-url` on Web or `Dio` directly on Desktop) and
+/// extracts clean readable text to attach into chat context, OR inserts `/web `
+/// for live web search.
+Future<({String url, String title, String text, bool insertWebCommand})?>
+showAnticWebContextDialog({
+  required BuildContext context,
+  String? hostOrigin,
+  String? authToken,
+}) async {
+  final urlCtrl = TextEditingController();
+  String? err;
+  var fetching = false;
+
+  final res =
+      await showDialog<
+        ({String url, String title, String text, bool insertWebCommand})
+      >(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSt) {
+            AnticColors.of(ctx);
+            Future<void> doFetch() async {
+              var raw = urlCtrl.text.trim();
+              if (raw.isEmpty) return;
+              if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+                raw = 'https://$raw';
+              }
+              final uri = Uri.tryParse(raw);
+              if (uri == null || uri.host.isEmpty) {
+                setSt(() => err = 'Enter a valid http:// or https:// URL.');
+                return;
+              }
+              setSt(() {
+                fetching = true;
+                err = null;
+              });
+              try {
+                final dio = Dio(
+                  BaseOptions(
+                    receiveTimeout: const Duration(seconds: 20),
+                    validateStatus: (s) => s != null && s < 600,
+                  ),
+                );
+                final origin = (hostOrigin ?? '').trim().replaceAll(
+                  RegExp(r'/+$'),
+                  '',
+                );
+                if (kIsWeb && origin.isNotEmpty) {
+                  final r = await dio.post<dynamic>(
+                    '$origin/api/v1/proxy/fetch-url',
+                    data: {'url': raw},
+                    options: Options(
+                      headers: {
+                        'Content-Type': 'application/json',
+                        if (authToken != null && authToken.isNotEmpty)
+                          'Authorization': 'Bearer $authToken',
+                      },
+                    ),
+                  );
+                  if (r.statusCode == 200 &&
+                      r.data is Map &&
+                      r.data['ok'] == true) {
+                    if (ctx.mounted) {
+                      Navigator.of(ctx).pop((
+                        url: raw,
+                        title: (r.data['title']?.toString() ?? uri.host).trim(),
+                        text: (r.data['text']?.toString() ?? '').trim(),
+                        insertWebCommand: false,
+                      ));
+                    }
+                    return;
+                  }
+                  final msg = r.data is Map
+                      ? (r.data['error']?.toString() ?? 'HTTP ${r.statusCode}')
+                      : 'HTTP ${r.statusCode}';
+                  throw Exception(msg);
+                } else {
+                  final r = await dio.get<String>(
+                    raw,
+                    options: Options(
+                      responseType: ResponseType.plain,
+                      headers: const {'User-Agent': 'ANTIC-WebContext/1.0'},
+                    ),
+                  );
+                  final html = r.data ?? '';
+                  final titleMatch = RegExp(
+                    r'<title[^>]*>([\s\S]*?)</title>',
+                    caseSensitive: false,
+                  ).firstMatch(html);
+                  final title =
+                      titleMatch
+                          ?.group(1)
+                          ?.replaceAll(RegExp(r'\s+'), ' ')
+                          .trim() ??
+                      uri.host;
+                  final cleaned = html
+                      .replaceAll(
+                        RegExp(
+                          r'<script[\s\S]*?</script>',
+                          caseSensitive: false,
+                        ),
+                        ' ',
+                      )
+                      .replaceAll(
+                        RegExp(r'<style[\s\S]*?</style>', caseSensitive: false),
+                        ' ',
+                      )
+                      .replaceAll(RegExp(r'<[^>]+>'), ' ')
+                      .replaceAll(RegExp(r'\s+'), ' ')
+                      .trim();
+                  final excerpt = cleaned.length > 12000
+                      ? '${cleaned.substring(0, 12000)}…'
+                      : cleaned;
+                  if (ctx.mounted) {
+                    Navigator.of(ctx).pop((
+                      url: raw,
+                      title: title,
+                      text: excerpt,
+                      insertWebCommand: false,
+                    ));
+                  }
+                }
+              } catch (e) {
+                if (ctx.mounted) {
+                  setSt(() {
+                    fetching = false;
+                    err = e.toString().replaceFirst('Exception: ', '');
+                  });
+                }
+              }
+            }
+
+            return AlertDialog(
+              backgroundColor: AnticColors.obsidian,
+              title: Text(
+                'Add Web Context',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AnticColors.textPrimary,
+                ),
+              ),
+              content: SizedBox(
+                width: 420,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: urlCtrl,
+                      autofocus: true,
+                      onSubmitted: (_) => unawaited(doFetch()),
+                      decoration: const InputDecoration(
+                        labelText: 'Webpage URL',
+                        hintText: 'https://docs.example.com/guide',
+                      ),
+                    ),
+                    if (err != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        err!,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AnticColors.danger,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Text(
+                      'Fetches and extracts readable page text into chat context, or start a live /web search.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: fetching
+                      ? null
+                      : () => Navigator.of(ctx).pop((
+                          url: '',
+                          title: '',
+                          text: '',
+                          insertWebCommand: true,
+                        )),
+                  child: const Text('Use /web Search'),
+                ),
+                TextButton(
+                  onPressed: fetching ? null : () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: fetching ? null : () => unawaited(doFetch()),
+                  child: fetching
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Fetch & Attach'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+  urlCtrl.dispose();
+  return res;
 }

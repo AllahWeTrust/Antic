@@ -62,6 +62,35 @@ typedef ProviderProxyResolver =
 class ModelProviderGateway {
   ModelProviderGateway(this._dio, {this.proxyResolver});
 
+  /// Returns `true` when [error] is a transient client-side transport drop
+  /// (e.g. browser Wi-Fi/Cloudflare disconnect `TypeError: network error`,
+  /// `Failed to fetch`, `XMLHttpRequest`, socket drop) rather than a real
+  /// upstream model/provider error. Transient client drops must NEVER be
+  /// persisted as `role: 'error'` into the shared Host workspace DB.
+  static bool isTransientClientTransportError(Object error) {
+    final msg = error.toString().toLowerCase();
+    if (msg.contains('simulated mid-stream') ||
+        msg.contains('http 4') ||
+        msg.contains('http 5') ||
+        msg.contains('unauthorized') ||
+        msg.contains('api key') ||
+        msg.contains('model not found')) {
+      return false;
+    }
+    return msg.contains('typeerror: network error') ||
+        msg.contains('failed to fetch') ||
+        msg.contains('load failed') ||
+        msg.contains('networkerror') ||
+        msg.contains('xmlhttprequest') ||
+        msg.contains('socketexception') ||
+        msg.contains('connection closed before full') ||
+        msg.contains('connection errored') ||
+        msg.contains('connection reset by peer') ||
+        msg.contains('broken pipe') ||
+        msg.contains('err_network') ||
+        msg.contains('err_internet_disconnected');
+  }
+
   final Dio _dio;
   final ProviderProxyResolver? proxyResolver;
 
@@ -356,14 +385,35 @@ class ModelProviderGateway {
       if (shouldStream) {
         Stream<List<int>>? stream;
         if (kIsWeb) {
-          final webRes = await openWebFetchStream(
-            method: prepared.method,
-            url: prepared.url,
-            headers: effectiveHeaders,
-            queryParameters: prepared.queryParameters,
-            body: prepared.body,
-            cancelToken: cancelToken,
-          );
+          // Retry once on transient initial browser fetch network drops
+          // (e.g. stale HTTP/2 connection reset before any response headers).
+          WebFetchStreamResponse webRes;
+          try {
+            webRes = await openWebFetchStream(
+              method: prepared.method,
+              url: prepared.url,
+              headers: effectiveHeaders,
+              queryParameters: prepared.queryParameters,
+              body: prepared.body,
+              cancelToken: cancelToken,
+            );
+          } catch (firstErr) {
+            final msg = firstErr.toString().toLowerCase();
+            final isTransientFetchDrop =
+                cancelToken?.isCancelled != true &&
+                (msg.contains('network error') ||
+                    msg.contains('failed to fetch'));
+            if (!isTransientFetchDrop) rethrow;
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+            webRes = await openWebFetchStream(
+              method: prepared.method,
+              url: prepared.url,
+              headers: effectiveHeaders,
+              queryParameters: prepared.queryParameters,
+              body: prepared.body,
+              cancelToken: cancelToken,
+            );
+          }
           statusCode = webRes.statusCode;
           stream = webRes.stream;
         } else {
@@ -471,6 +521,8 @@ class ModelProviderGateway {
                   textBuf.write(ev.text);
                 case AnticStreamEventType.reasoningDelta:
                   reasoningBuf.write(ev.text);
+                case AnticStreamEventType.reasoningReset:
+                  reasoningBuf.clear();
                 case AnticStreamEventType.toolCall:
                   if (ev.toolCall != null) toolCalls.add(ev.toolCall!);
                 case AnticStreamEventType.done:

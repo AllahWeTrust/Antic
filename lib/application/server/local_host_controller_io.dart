@@ -5,16 +5,31 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_types.dart';
+import '../../domain/model/interaction_contract.dart';
+import '../../domain/playground/playground_tools.dart';
 import '../../domain/runtime/hardware_profile.dart';
 import '../../domain/runtime/managed_runtime.dart';
 import '../../domain/workspace/deployment.dart';
+import '../../infrastructure/agent/mcp_client_service.dart';
+import '../../infrastructure/playground/playground_tool_executor.dart';
 import '../../server/antic_http_server.dart';
+import '../agent/agent_execution_layer.dart';
+import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
+import '../chat/antic_platform_tools.dart';
+import '../chat/chat_title_generator.dart';
+import '../chat/slash_command_expander.dart';
+import '../model/model_hub_controller.dart';
 import '../providers.dart';
+import '../speech/workspace_speech_controller.dart';
+import '../workspace/opened_workspace.dart';
+import '../workspace/workspace_list_controller.dart';
 import '../workspace/workspace_service.dart';
+import 'host_panel_sync_controller.dart';
 import 'local_host_controller.dart';
 import 'workspace_bundle_service.dart';
 import 'workspace_sync_bus.dart';
@@ -32,10 +47,16 @@ class _IoLocalHostController extends LocalHostControllerBase {
   AnticServer? _server;
   Process? _tunnelProc;
   StreamSubscription<String>? _syncBusSub;
+  StreamSubscription<LiveAgentStreamSnapshot>? _localStreamSub;
   StreamSubscription<void>? _hostPrefsSub;
   StreamSubscription<void>? _hostWorkspacesSub;
   StreamSubscription<ManagedRuntimeState>? _runtimeStreamSub;
   Timer? _runtimeBroadcastDebounce;
+  final Map<String, Timer> _wsBroadcastDebounces = {};
+  final Map<String, Future<Map<String, dynamic>>> _exportInFlight = {};
+  final Map<String, ({DateTime at, Map<String, dynamic> data})> _exportCache = {};
+  final Map<String, CancelToken> _hostAgentCancels = {};
+  static const _uuid = Uuid();
 
   static const _syncedHostPrefKeys = [
     'profile_name',
@@ -60,7 +81,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
     if (supported) {
       unawaited(_loadSavedPrefs());
       _syncBusSub = WorkspaceSyncBus.instance.stream.listen((wsId) {
-        _server?.broadcastWorkspaceChanged(wsId, reason: 'host_mutation');
+        notifyWorkspaceChanged(wsId);
+      });
+      _localStreamSub =
+          WorkspaceSyncBus.instance.localStreamDeltaStream.listen((snap) {
+        _server?.broadcastWorkspaceStreamDelta(snap.workspaceId, snap.toJson());
       });
       _hostPrefsSub = WorkspaceSyncBus.instance.hostPrefsStream.listen((_) {
         if (_server == null) return;
@@ -84,7 +109,18 @@ class _IoLocalHostController extends LocalHostControllerBase {
     }
     ref.onDispose(() {
       _runtimeBroadcastDebounce?.cancel();
+      for (final t in _wsBroadcastDebounces.values) {
+        t.cancel();
+      }
+      _wsBroadcastDebounces.clear();
+      _exportInFlight.clear();
+      _exportCache.clear();
+      for (final tok in _hostAgentCancels.values) {
+        tok.cancel('Host server shutting down');
+      }
+      _hostAgentCancels.clear();
       unawaited(_syncBusSub?.cancel());
+      unawaited(_localStreamSub?.cancel());
       unawaited(_hostPrefsSub?.cancel());
       unawaited(_hostWorkspacesSub?.cancel());
       unawaited(_runtimeStreamSub?.cancel());
@@ -483,17 +519,36 @@ class _IoLocalHostController extends LocalHostControllerBase {
           }
           WorkspaceSyncBus.instance.notifyRemoteApplied(wsId);
         },
-        onExportWorkspaceSync: (wsId) async {
-          final sync = WorkspaceSyncService(
-            agentRepo: ref.read(agentRepositoryProvider),
-            modelRepo: ref.read(modelRepositoryProvider),
-            prefsStore: ref.read(appPrefsStoreProvider),
-            speechRepo: ref.read(speechRepositoryProvider),
-            workspaceRepo: ref.read(workspaceRepositoryProvider),
-          );
-          return sync.exportSnapshot(wsId);
+        onExportWorkspaceSync: (wsId) {
+          final cached = _exportCache[wsId];
+          if (cached != null &&
+              DateTime.now().difference(cached.at).inMilliseconds < 300) {
+            return Future.value(cached.data);
+          }
+          final existing = _exportInFlight[wsId];
+          if (existing != null) return existing;
+          final fut = () async {
+            final sync = WorkspaceSyncService(
+              agentRepo: ref.read(agentRepositoryProvider),
+              modelRepo: ref.read(modelRepositoryProvider),
+              prefsStore: ref.read(appPrefsStoreProvider),
+              speechRepo: ref.read(speechRepositoryProvider),
+              workspaceRepo: ref.read(workspaceRepositoryProvider),
+            );
+            final data = await sync.exportSnapshot(wsId);
+            _exportCache[wsId] = (at: DateTime.now(), data: data);
+            return data;
+          }();
+          _exportInFlight[wsId] = fut;
+          fut.whenComplete(() {
+            if (_exportInFlight[wsId] == fut) {
+              _exportInFlight.remove(wsId);
+            }
+          });
+          return fut;
         },
         onImportWorkspaceSync: (wsId, snapshot) async {
+          _exportCache.remove(wsId);
           final sync = WorkspaceSyncService(
             agentRepo: ref.read(agentRepositoryProvider),
             modelRepo: ref.read(modelRepositoryProvider),
@@ -613,6 +668,12 @@ class _IoLocalHostController extends LocalHostControllerBase {
             WorkspaceSyncBus.instance.notifyRemoteStreamDelta(snap);
           }
         },
+        onExecutePlaygroundTurn: (wsId, payload) =>
+            _handleHostPlaygroundTurn(wsId, payload),
+        onExecuteAgentTurn: (wsId, payload) =>
+            _handleHostAgentTurn(wsId, payload),
+        onCancelHostExecution: (wsId, payload) =>
+            _handleCancelHostExecution(wsId, payload),
       );
       await srv.start();
       _server = srv;
@@ -724,6 +785,38 @@ class _IoLocalHostController extends LocalHostControllerBase {
       final useLocalNamedConfig = namedToken.isEmpty &&
           state.customHostname.trim().isNotEmpty &&
           await cfgFile.exists();
+      // Ensure existing cloudflared-antic.yml configs include streaming-safe
+      // originRequest timeouts (and auto-heal any legacy `$1` corruption) so
+      // long LLM streams never drop mid-generation.
+      if (useLocalNamedConfig) {
+        try {
+          final existingYml = await cfgFile.readAsString();
+          var upgraded = existingYml;
+          // Auto-heal any prior literal `$1` corruption on the service line.
+          if (upgraded.contains(r'$1')) {
+            upgraded = upgraded.replaceFirstMapped(
+              RegExp(r'([ \t]*)\$1[ \t]*originRequest:'),
+              (m) =>
+                  '${m[1]}service: http://127.0.0.1:${state.port}\n'
+                  '${m[1]}originRequest:',
+            );
+          }
+          if (!upgraded.contains('originRequest:')) {
+            upgraded = upgraded.replaceFirstMapped(
+              RegExp(r'(service:\s*http://127\.0\.0\.1:\d+\r?\n)'),
+              (m) =>
+                  '${m[1]}    originRequest:\n'
+                  '      connectTimeout: 30s\n'
+                  '      keepAliveTimeout: 5m\n'
+                  '      tcpKeepAlive: 30s\n'
+                  '      noHappyEyeballs: true\n',
+            );
+          }
+          if (upgraded != existingYml) {
+            await cfgFile.writeAsString(upgraded);
+          }
+        } catch (_) {}
+      }
       final isPermanent = namedToken.isNotEmpty || useLocalNamedConfig;
 
       final args = namedToken.isNotEmpty
@@ -762,6 +855,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
 
       final urlCompleter = Completer<String>();
       final registeredCompleter = Completer<void>();
+      final recentStderr = <String>[];
       final urlRegex = RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com');
       final registeredRegex = RegExp(
         r'Registered tunnel connection',
@@ -769,6 +863,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
       );
 
       void scanLine(String line) {
+        final t = line.trim();
+        if (t.isNotEmpty) {
+          recentStderr.add(t);
+          if (recentStderr.length > 8) recentStderr.removeAt(0);
+        }
         if (registeredRegex.hasMatch(line) && !registeredCompleter.isCompleted) {
           registeredCompleter.complete();
         }
@@ -799,7 +898,15 @@ class _IoLocalHostController extends LocalHostControllerBase {
           .listen(scanLine);
 
       unawaited(
-        proc.exitCode.then((_) {
+        proc.exitCode.then((code) {
+          if (!urlCompleter.isCompleted) {
+            final detail = recentStderr.isEmpty
+                ? 'cloudflared exited with code $code.'
+                : recentStderr.last;
+            urlCompleter.completeError(
+              Exception('cloudflared exited early (code $code): $detail'),
+            );
+          }
           if (_tunnelProc == proc) _tunnelProc = null;
           if (ref.mounted) {
             state = state.copyWith(
@@ -1157,6 +1264,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
         'ingress:\n'
         '  - hostname: $cleanHost\n'
         '    service: http://127.0.0.1:${state.port}\n'
+        '    originRequest:\n'
+        '      connectTimeout: 30s\n'
+        '      keepAliveTimeout: 5m\n'
+        '      tcpKeepAlive: 30s\n'
+        '      noHappyEyeballs: true\n'
         '  - service: http_status:404\n',
       );
 
@@ -1189,6 +1301,533 @@ class _IoLocalHostController extends LocalHostControllerBase {
     }
   }
 
+  Future<Map<String, dynamic>> _handleHostPlaygroundTurn(
+    String wsId,
+    Map<String, dynamic> payload,
+  ) async {
+    final prompt = (payload['prompt']?.toString() ?? '').trim();
+    final modelId = (payload['modelId']?.toString() ?? '').trim();
+    if (prompt.isEmpty) {
+      throw Exception('Field "prompt" is required.');
+    }
+    final hubCtrl = ref.read(modelHubControllerProvider(wsId).notifier);
+    var hub = ref.read(modelHubControllerProvider(wsId));
+    if (hub.models.isEmpty) {
+      await hubCtrl.refresh();
+      hub = ref.read(modelHubControllerProvider(wsId));
+    }
+    final model = modelId.isNotEmpty
+        ? (hub.models.where((m) => m.id == modelId).firstOrNull ??
+              hub.models.firstOrNull)
+        : hub.models.firstOrNull;
+    if (model == null) {
+      throw Exception('No registered model found in workspace "$wsId".');
+    }
+    final modeRaw = (payload['mode']?.toString() ?? 'rawModel').trim();
+    final mode = modeRaw == 'agentic'
+        ? PlaygroundMode.agentic
+        : PlaygroundMode.rawModel;
+    final systemPrompt = payload['systemPrompt']?.toString() ?? '';
+    final temperature = (payload['temperature'] as num?)?.toDouble() ?? 0.6;
+    final topP = (payload['topP'] as num?)?.toDouble() ?? 0.95;
+    final maxTokens = (payload['maxTokens'] as num?)?.toInt() ?? 2048;
+    final reasoningEffort = payload['reasoningEffort']?.toString() ?? '';
+    final userName = payload['userName']?.toString();
+    var convId = (payload['conversationId']?.toString() ?? '').trim();
+    if (convId.isEmpty) {
+      convId = await hubCtrl.createPlaygroundConversation(
+        modelId: model.id,
+        title: 'New Chat',
+        systemPrompt: systemPrompt,
+        temperature: temperature,
+        topP: topP,
+        maxTokens: maxTokens,
+        reasoningEffort: reasoningEffort,
+        mode: mode,
+      );
+    }
+    final ws = await ref.read(workspaceRepositoryProvider).findById(wsId);
+    unawaited(
+      hubCtrl.sendPlaygroundPrompt(
+        model: model,
+        prompt: prompt,
+        systemPrompt: systemPrompt,
+        temperature: temperature,
+        topP: topP,
+        maxTokens: maxTokens,
+        reasoningEffort: reasoningEffort,
+        mode: mode,
+        workspaceRootPath: ws?.location,
+        userName: userName,
+        workspaceName: ws?.name,
+        conversationIdOverride: convId,
+      ),
+    );
+    return {'conversationId': convId, 'mode': mode.name};
+  }
+
+  Future<Map<String, dynamic>> _handleHostAgentTurn(
+    String wsId,
+    Map<String, dynamic> payload,
+  ) async {
+    final agentId = (payload['agentId']?.toString() ?? '').trim();
+    final prompt = (payload['prompt']?.toString() ?? '').trim();
+    if (agentId.isEmpty || prompt.isEmpty) {
+      throw Exception('Fields "agentId" and "prompt" are required.');
+    }
+    final agentRepo = ref.read(agentRepositoryProvider);
+    final targetAgent = await agentRepo.findById(agentId);
+    if (targetAgent == null) {
+      throw Exception('Agent "$agentId" not found.');
+    }
+    var convId = (payload['conversationId']?.toString() ?? '').trim();
+    if (convId.isEmpty) {
+      convId = _uuid.v4();
+      await agentRepo.saveConversation(
+        AgentConversation(
+          id: convId,
+          agentId: targetAgent.id,
+          title: 'New Chat',
+          channel: ConversationChannel.human,
+          updatedAt: DateTime.now(),
+        ),
+      );
+    }
+    await agentRepo.addMessage(
+      AgentMessage(
+        id: _uuid.v4(),
+        conversationId: convId,
+        role: 'user',
+        content: prompt,
+        createdAt: DateTime.now(),
+      ),
+    );
+    final userName = (payload['userName']?.toString() ?? '').trim().isNotEmpty
+        ? payload['userName'].toString().trim()
+        : ref.read(appPrefsProvider).displayName;
+
+    unawaited(
+      _executeHostAgentTurnInBackground(
+        wsId: wsId,
+        targetAgent: targetAgent,
+        convId: convId,
+        prompt: prompt,
+        userName: userName,
+      ),
+    );
+    return {'conversationId': convId, 'agentId': targetAgent.id};
+  }
+
+  Future<void> _executeHostAgentTurnInBackground({
+    required String wsId,
+    required AgentEntity targetAgent,
+    required String convId,
+    required String prompt,
+    required String userName,
+  }) async {
+    final agentRepo = ref.read(agentRepositoryProvider);
+    final modelRepo = ref.read(modelRepositoryProvider);
+    final speechRepo = ref.read(speechRepositoryProvider);
+    final wsRepo = ref.read(workspaceRepositoryProvider);
+    final prefsStore = ref.read(appPrefsStoreProvider);
+    final triggerStore = ref.read(agentTriggerStoreProvider);
+    final runtimeManager = ref.read(managedRuntimeManagerProvider);
+    final gateway = ref.read(modelProviderGatewayProvider);
+    final modelAcq = ref.read(modelAcquisitionServiceProvider);
+    final retrievalService = ref.read(conversationRetrievalServiceProvider);
+    final workspaceService = ref.read(workspaceServiceProvider);
+    final hostPanelSync = ref.read(hostPanelSyncProvider);
+    final speechCtrl = ref.read(
+      workspaceSpeechControllerProvider(wsId).notifier,
+    );
+    final studioCtrl = ref.read(studioControllerProvider(wsId).notifier);
+    final hubCtrl = ref.read(modelHubControllerProvider(wsId).notifier);
+
+    _hostAgentCancels[convId]?.cancel('Superseded');
+    final cancelToken = CancelToken();
+    _hostAgentCancels[convId] = cancelToken;
+
+    final startedAt = DateTime.now();
+    final startedAtMs = startedAt.millisecondsSinceEpoch;
+    var streamingReasoning = '';
+    var streamingText = '';
+    var liveTools = const <PlaygroundToolExecutionRecord>[];
+    var lastRelayAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+    void relay({bool done = false, bool force = false}) {
+      final now = DateTime.now();
+      if (!done && !force && now.difference(lastRelayAt).inMilliseconds < 120) {
+        return;
+      }
+      lastRelayAt = now;
+      WorkspaceSyncBus.instance.emitLocalStreamDelta(
+        LiveAgentStreamSnapshot(
+          workspaceId: wsId,
+          agentId: targetAgent.id,
+          conversationId: convId,
+          reasoning: streamingReasoning,
+          text: streamingText,
+          startedAtMs: startedAtMs,
+          done: done,
+          tools: liveTools.isEmpty
+              ? null
+              : [for (final r in liveTools) r.toJson()],
+        ),
+      );
+    }
+
+    relay(force: true);
+    await agentRepo.writeStudioPref(
+      wsId,
+      'agent_active_conv_${targetAgent.id}',
+      '$convId|$startedAtMs',
+    );
+    await agentRepo.saveAgent(targetAgent.copyWith(status: AgentStatus.active));
+
+    PlaygroundToolExecutor? computerExecutor;
+    var failed = false;
+    var execStatus = ExecutionStatus.completed;
+    String? execError;
+    String? usedModelRef;
+    final events = <String>['Host-executed remote browser chat prompt'];
+
+    try {
+      final res = await agentRepo.loadResources(targetAgent.id);
+      if (!res.permissions.allowManualExecution) {
+        execStatus = ExecutionStatus.blocked;
+        throw Exception(
+          'Execution blocked by Permissions: "Manual execution (Chat)" is disabled for ${targetAgent.name}.',
+        );
+      }
+      final models = await modelRepo.listModels(wsId);
+      final providers = await modelRepo.listProviders(wsId);
+      final matchedModel = (res.brain.primaryModelId != null
+              ? models
+                  .where((m) => m.id == res.brain.primaryModelId)
+                  .firstOrNull
+              : null) ??
+          models
+              .where(
+                (m) =>
+                    m.modelIdentifier == res.brain.modelName ||
+                    m.name == res.brain.modelName,
+              )
+              .firstOrNull;
+      final provider = matchedModel?.providerConnectionId == null
+          ? null
+          : providers
+              .where((p) => p.id == matchedModel!.providerConnectionId)
+              .firstOrNull;
+      if (matchedModel == null || provider == null) {
+        execStatus = ExecutionStatus.failed;
+        throw Exception(
+          'No connected provider found for "${res.brain.modelName}".',
+        );
+      }
+      usedModelRef = matchedModel.modelIdentifier;
+      final effort = res.brain.reasoningMode.trim();
+      final reasoningCfg = AnticReasoningConfig(
+        enabled: effort.isNotEmpty && effort.toLowerCase() != 'off',
+        effort: effort.isEmpty ? 'Medium' : effort,
+      );
+      final allAgents = await agentRepo.listByWorkspace(wsId);
+      final children = allAgents
+          .where((a) => a.parentId == targetAgent.id)
+          .toList(growable: false);
+      final mentionRefs = <AnticChatMentionRef>[
+        for (final a in allAgents)
+          AnticChatMentionRef(
+            slug: AnticSlashCommandExpander.slugify(a.name),
+            kind: 'Agent',
+            label: a.name,
+            summary:
+                'id=${a.id}, type=${a.type.name}${a.description?.isNotEmpty == true ? ', ${a.description}' : ''}',
+          ),
+        for (final m in models)
+          AnticChatMentionRef(
+            slug: AnticSlashCommandExpander.slugify(m.name),
+            kind: 'Model',
+            label: m.name,
+            summary: '${m.modelIdentifier} (${m.category.wireName})',
+          ),
+      ];
+      final convMessages = await agentRepo.listMessages(convId);
+      final interactionMessages = convMessages
+          .where((m) => m.role != 'error')
+          .map(
+            (m) => m.role == 'assistant'
+                ? AnticInteractionMessage.agent(m.content)
+                : AnticInteractionMessage.human(
+                    AnticSlashCommandExpander.expandForModel(
+                      m.content,
+                      skills: res.skills,
+                      mentions: mentionRefs,
+                    ),
+                  ),
+          )
+          .toList(growable: false);
+
+      final ws = await wsRepo.findById(wsId);
+      final wsRoot = (ws?.location.trim().isNotEmpty == true)
+          ? ws!.location.trim()
+          : Directory.current.path;
+      computerExecutor = PlaygroundToolExecutor(
+        workspaceId: wsId,
+        workspaceRootPath: wsRoot,
+        retrievalService: retrievalService,
+      );
+      final mcpClient = McpClientService(Dio());
+      final platformBridge = AnticPlatformToolBridge(
+        workspaceId: wsId,
+        activeAgentId: targetAgent.id,
+        agentRepo: agentRepo,
+        modelRepo: modelRepo,
+        speechRepo: speechRepo,
+        workspaceRepo: wsRepo,
+        prefsStore: prefsStore,
+        triggerStore: triggerStore,
+        runtimeManager: runtimeManager,
+        modelGateway: gateway,
+        modelAcquisition: modelAcq,
+        mcpClient: mcpClient,
+        workspaceService: workspaceService,
+        hostPanelSync: hostPanelSync,
+        localHostController: this,
+        speechController: speechCtrl,
+        onMutated: (area, {agentId}) {
+          if (area == 'agents' || area == 'agent_resources') {
+            if (ref.mounted) {
+              unawaited(studioCtrl.reloadLocal());
+              if (agentId != null) ref.invalidate(agentResourcesProvider(agentId));
+              ref.invalidate(agentResourcesProvider(targetAgent.id));
+            }
+          } else if (area == 'models' || area == 'playground_policy') {
+            if (ref.mounted) unawaited(hubCtrl.refresh());
+            WorkspaceSyncBus.instance.notifyRemoteApplied(wsId);
+          } else if (area == 'speech') {
+            WorkspaceSyncBus.instance.notifyRemoteApplied(wsId);
+          } else if (area == 'app_prefs') {
+            WorkspaceSyncBus.instance.emitHostPrefsChanged();
+            WorkspaceSyncBus.instance.notifyRemoteHostPrefsApplied();
+          } else if (area == 'workspace') {
+            if (ref.mounted) {
+              ref.invalidate(openedWorkspaceProvider(wsId));
+              ref.invalidate(workspaceListControllerProvider);
+            }
+            WorkspaceSyncBus.instance.emitHostWorkspacesChanged();
+          }
+        },
+      );
+      final execLayer = AgentExecutionLayer(
+        gateway: gateway,
+        toolExecutor: BuiltinAgentToolExecutor(agentRepo),
+        repo: agentRepo,
+      );
+      final turn = await execLayer.runTurn(
+        agent: targetAgent,
+        model: matchedModel,
+        provider: provider,
+        resources: res,
+        initialMessages: interactionMessages,
+        reasoning: reasoningCfg,
+        stream: true,
+        mcpClient: mcpClient,
+        cancelToken: cancelToken,
+        platformBridge: platformBridge,
+        computerExecutor: computerExecutor,
+        workspaceRootPath: wsRoot,
+        userName: userName,
+        workspaceName: ws?.name ?? '',
+        childAgents: children,
+        workspaceAgents: allAgents,
+        onStreamEvent: (ev) {
+          if (cancelToken.isCancelled || ev.text.isEmpty) return;
+          if (ev.type == AnticStreamEventType.reasoningDelta) {
+            streamingReasoning += ev.text;
+            relay();
+          } else if (ev.type == AnticStreamEventType.textDelta) {
+            streamingText += ev.text;
+            relay();
+          }
+        },
+        onToolTimelineUpdate: (records) {
+          if (cancelToken.isCancelled) return;
+          liveTools = records;
+          streamingText = '';
+          relay(force: true);
+        },
+        onDelegateToChild: ({required toAgentId, required prompt}) =>
+            studioCtrl.delegatePrompt(
+              fromAgentId: targetAgent.id,
+              toAgentId: toAgentId,
+              prompt: prompt,
+            ),
+      );
+      events.addAll(turn.timelineEvents);
+
+      final rawReply = turn.finalResponse.text;
+      final reasoning = turn.finalResponse.reasoningText.trim();
+      final reply = reasoning.isNotEmpty && !rawReply.contains('<think>')
+          ? '<think>$reasoning</think>\n$rawReply'
+          : rawReply;
+      final msgId = _uuid.v4();
+      await agentRepo.addMessage(
+        AgentMessage(
+          id: msgId,
+          conversationId: convId,
+          role: 'assistant',
+          content: reply.isNotEmpty
+              ? reply
+              : 'Completed ${turn.toolRecords.length} operation(s).',
+          createdAt: DateTime.now(),
+        ),
+      );
+      if (turn.toolRecords.isNotEmpty) {
+        final raw = await agentRepo.readStudioPref(
+          wsId,
+          'agent_turn_activity_$convId',
+        );
+        final map = <String, dynamic>{};
+        if (raw != null && raw.trim().isNotEmpty) {
+          try {
+            final dec = jsonDecode(raw);
+            if (dec is Map) map.addAll(Map<String, dynamic>.from(dec));
+          } catch (_) {}
+        }
+        map[msgId] = [for (final r in turn.toolRecords) r.toJson()];
+        await agentRepo.writeStudioPref(
+          wsId,
+          'agent_turn_activity_$convId',
+          jsonEncode(map),
+        );
+      }
+
+      // Generate title once if still default.
+      final freshRes = await agentRepo.loadResources(targetAgent.id);
+      final curConv =
+          freshRes.conversations.where((c) => c.id == convId).firstOrNull;
+      if (curConv != null &&
+          ChatTitleGenerator.isDefaultTitle(curConv.title) &&
+          prompt.length >= 3 &&
+          reply.isNotEmpty) {
+        final recent = await agentRepo.listMessages(convId);
+        unawaited(() async {
+          final generated = await ChatTitleGenerator.generate(
+            gateway: gateway,
+            provider: provider,
+            model: matchedModel,
+            recentMessages: [
+              for (final m in recent) (role: m.role, content: m.content),
+            ],
+          );
+          if (generated != null && generated.trim().isNotEmpty) {
+            await agentRepo.saveConversation(
+              AgentConversation(
+                id: curConv.id,
+                agentId: curConv.agentId,
+                title: generated.trim(),
+                channel: curConv.channel,
+                updatedAt: DateTime.now(),
+              ),
+            );
+          }
+        }());
+      }
+    } catch (e) {
+      final partial = [
+        if (streamingReasoning.trim().isNotEmpty)
+          '<think>${streamingReasoning.trim()}</think>',
+        if (streamingText.trim().isNotEmpty) streamingText.trim(),
+      ].join('\n');
+      if (partial.isNotEmpty) {
+        await agentRepo.addMessage(
+          AgentMessage(
+            id: _uuid.v4(),
+            conversationId: convId,
+            role: 'assistant',
+            content: partial,
+            createdAt: DateTime.now(),
+          ),
+        );
+      }
+      if (!cancelToken.isCancelled) {
+        failed = true;
+        execStatus = ExecutionStatus.failed;
+        execError = e.toString().replaceFirst('Exception: ', '');
+        await agentRepo.addMessage(
+          AgentMessage(
+            id: _uuid.v4(),
+            conversationId: convId,
+            role: 'error',
+            content: execError,
+            createdAt: DateTime.now().add(const Duration(milliseconds: 1)),
+          ),
+        );
+      }
+    } finally {
+      computerExecutor?.disposeAllProcesses();
+      if (_hostAgentCancels[convId] == cancelToken) {
+        _hostAgentCancels.remove(convId);
+      }
+      relay(done: true);
+      final finishedAt = DateTime.now();
+      try {
+        await agentRepo.saveExecutionLog(
+          AgentExecutionLog(
+            id: _uuid.v4(),
+            agentId: targetAgent.id,
+            workspaceId: wsId,
+            executionType: ExecutionType.humanChat,
+            status: execStatus,
+            summary: prompt.length > 64 ? '${prompt.substring(0, 64)}…' : prompt,
+            startedAt: startedAt,
+            completedAt: finishedAt,
+            durationMs: finishedAt.difference(startedAt).inMilliseconds,
+            modelRef: usedModelRef,
+            errorDetail: execError,
+            eventsJson: jsonEncode(events),
+          ),
+        );
+      } catch (_) {}
+      await agentRepo.writeStudioPref(
+        wsId,
+        'agent_active_conv_${targetAgent.id}',
+        '',
+      );
+      final fresh = await agentRepo.findById(targetAgent.id);
+      if (fresh != null) {
+        await agentRepo.saveAgent(
+          fresh.copyWith(status: failed ? AgentStatus.error : AgentStatus.idle),
+        );
+      }
+      if (ref.mounted) {
+        ref.invalidate(agentResourcesProvider(targetAgent.id));
+        unawaited(studioCtrl.reloadLocal());
+      }
+    }
+  }
+
+  Future<bool> _handleCancelHostExecution(
+    String wsId,
+    Map<String, dynamic> payload,
+  ) async {
+    final kind = (payload['kind']?.toString() ?? '').trim().toLowerCase();
+    final convId = (payload['conversationId']?.toString() ?? '').trim();
+    if (convId.isEmpty) return false;
+    if (kind == 'playground') {
+      ref
+          .read(modelHubControllerProvider(wsId).notifier)
+          .cancelPlaygroundStream(convId);
+      return true;
+    }
+    final tok = _hostAgentCancels[convId];
+    if (tok != null) {
+      tok.cancel('Stopped from connected browser');
+      return true;
+    }
+    return false;
+  }
+
   Map<String, dynamic> _serializeRuntimeState(ManagedRuntimeState rt) => {
     'canManage': true,
     ...rt.toLiveWireJson(),
@@ -1196,7 +1835,19 @@ class _IoLocalHostController extends LocalHostControllerBase {
 
   @override
   void notifyWorkspaceChanged(String workspaceId) {
-    _server?.broadcastWorkspaceChanged(workspaceId);
+    _exportCache.remove(workspaceId);
+    if (_server == null || workspaceId.isEmpty) return;
+    _wsBroadcastDebounces[workspaceId]?.cancel();
+    _wsBroadcastDebounces[workspaceId] = Timer(
+      const Duration(milliseconds: 150),
+      () {
+        _wsBroadcastDebounces.remove(workspaceId);
+        _server?.broadcastWorkspaceChanged(
+          workspaceId,
+          reason: 'host_mutation',
+        );
+      },
+    );
   }
 
   @override

@@ -15,6 +15,7 @@ import '../../core/widgets/antic_button.dart';
 import '../../core/widgets/antic_confirm_dialog.dart';
 import '../../core/widgets/antic_keyboard_scroll.dart';
 import '../../core/widgets/antic_panel.dart';
+import '../../core/widgets/antic_secret_field.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
 
@@ -1190,9 +1191,8 @@ class _ModelsSectionState extends State<_ModelsSection> {
           ),
           if (!_local) ...[
             const SizedBox(height: Gap.md),
-            TextField(
+            AnticSecretField(
               controller: _cred,
-              obscureText: true,
               decoration: const InputDecoration(
                 labelText: 'Model API credential reference',
               ),

@@ -868,6 +868,7 @@ def main():
                 assert wait_for_text(host_page, "Alpha Host WS", timeout_s=10)
                 click_semantic(host_page, "Alpha Host WS")
                 assert wait_for_text(host_page, "Abdullah", timeout_s=15)
+                time.sleep(0.5)
                 click_semantic(host_page, "Workspace", exact=True, prefer_bottom=True)
                 assert wait_for_text(host_page, "ANTIC Managed Runtime (v1.0.0)", timeout_s=12), (
                     f"Unified DRY ANTIC Managed Runtime did not load on same-origin Host Web Panel!\n{semantics_text(host_page)[:1200]}"
@@ -1009,6 +1010,51 @@ def main():
                     host_page,
                     "22_host_playground_new_chat_sync.png",
                     f"Created new Model Playground chat on Web and verified immediate sync to Host ({pg_before} -> {pg_after} chats).",
+                )
+
+                # ── STEP 23: Antigravity-Style `/` Commands & `@` Mentions (Playground + Agent Studio) ─
+                # A) Model Playground: type `/` -> popup with live ANTIC commands -> filter `/disc` + Enter
+                fill_semantic_input(host_page, "Ask ", "/")
+                assert wait_for_text(host_page, "Inspect this workspace, agents, models, settings & ANTIC APIs", timeout_s=8), (
+                    f"Model Playground `/` slash command popup did not appear!\n{semantics_text(host_page)[:1200]}"
+                )
+                host_page.keyboard.type("disc")
+                time.sleep(0.25)
+                host_page.keyboard.press("Enter")
+                time.sleep(0.35)
+                assert wait_for_text(host_page, "Permissions", timeout_s=6), (
+                    f"Selecting `/discover` did not auto-switch Model Playground to Agentic Mode!\n{semantics_text(host_page)[:1200]}"
+                )
+                # Type `@` in Model Playground -> mention popup shows workspace agent Abdullah
+                fill_semantic_input(host_page, "Ask ", "@")
+                assert wait_for_text(host_page, "Abdullah", timeout_s=8), (
+                    f"Model Playground `@` mention popup did not list workspace agent Abdullah!\n{semantics_text(host_page)[:1200]}"
+                )
+                host_page.keyboard.press("Escape")
+                time.sleep(0.2)
+
+                # B) Agent Studio Chat: open Abdullah -> Open Chat & Configure -> type `/` -> popup with ANTIC actions + configure
+                click_semantic(host_page, "Agent Overview", exact=True, prefer_bottom=True)
+                assert wait_for_text(host_page, "Abdullah", timeout_s=10)
+                time.sleep(0.4)
+                click_semantic(host_page, "Abdullah")
+                assert wait_for_text(host_page, "Open Chat & Configure", timeout_s=8)
+                click_semantic(host_page, "Open Chat & Configure")
+                assert wait_for_text(host_page, "Ask Abdullah anything", timeout_s=10), (
+                    f"Agent Studio Chat panel did not open for Abdullah!\n{semantics_text(host_page)[:1200]}"
+                )
+                fill_semantic_input(host_page, "Ask Abdullah anything", "/")
+                assert wait_for_text(host_page, "Inspect, create, update, or connect agents in Agent Studio", timeout_s=8), (
+                    f"Agent Studio `/` slash command popup did not appear!\n{semantics_text(host_page)[:1200]}"
+                )
+                assert wait_for_text(host_page, "Open this agent's configuration panel", timeout_s=6), (
+                    f"Agent Studio `/configure` command missing from `/` popup!\n{semantics_text(host_page)[:1200]}"
+                )
+                record_step(
+                    "23. Slash Commands (/) & Mentions (@) in Both Playground and Agent Studio",
+                    host_page,
+                    "23_slash_commands_and_mentions.png",
+                    "Verified `/` ANTIC action/skill popup and `@` agent/model mentions work cleanly in both Model Playground and Agent Studio Chat.",
                 )
             except Exception:
                 print("\n[E2E TRACE - last 40 WS/HTTP events]:")

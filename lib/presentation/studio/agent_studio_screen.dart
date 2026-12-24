@@ -480,6 +480,9 @@ class _StudioBody extends StatefulWidget {
 
 class _StudioBodyState extends State<_StudioBody> {
   AgentPanelDock? _snapPreview;
+  final GlobalKey _bodyKey = GlobalKey();
+  double? _draggingDockWidth;
+  double? _draggingDockHeight;
 
   Workspace get workspace => widget.workspace;
   StudioState get studio => widget.studio;
@@ -604,61 +607,100 @@ class _StudioBodyState extends State<_StudioBody> {
         if (panel.dock == AgentPanelDock.left ||
             panel.dock == AgentPanelDock.right) {
           final isLeft = panel.dock == AgentPanelDock.left;
-          final maxDockW = (box.maxWidth * 0.65).clamp(240.0, 760.0);
+          final minDockW = 260.0;
+          final maxDockW = (box.maxWidth - 220.0).clamp(
+            minDockW,
+            (box.maxWidth * 0.85).clamp(minDockW, 2400.0),
+          );
+          final rawDockW = _draggingDockWidth ?? panel.dockWidth;
           final dockW = panel.collapsed
               ? (box.maxWidth < 360 ? 180.0 : 240.0)
-              : panel.dockWidth.clamp(240.0, maxDockW);
+              : rawDockW.clamp(minDockW, maxDockW);
           final dockedPanel = SizedBox(
             width: dockW,
             child: buildUnifiedPanel(box.biggest),
           );
           final splitter = _DockSplitter(
             axis: Axis.vertical,
-            onDelta: (dx) {
+            onGlobalPosition: (globalPos) {
               if (panel.collapsed) return;
-              final nextW = isLeft ? dockW + dx : dockW - dx;
-              controller.updateAgentPanelGeometry(
-                dockWidth: nextW.clamp(240.0, maxDockW),
-                persist: false,
-              );
+              final rb =
+                  _bodyKey.currentContext?.findRenderObject() as RenderBox?;
+              if (rb == null) return;
+              final local = rb.globalToLocal(globalPos);
+              final targetW = isLeft ? local.dx : (box.maxWidth - local.dx);
+              final clamped = targetW.clamp(minDockW, maxDockW);
+              if (_draggingDockWidth != clamped) {
+                setState(() => _draggingDockWidth = clamped);
+              }
             },
-            onEnd: () => controller.updateAgentPanelGeometry(
-              dockWidth: panel.dockWidth,
-              persist: true,
-            ),
+            onEnd: () {
+              final finalW = _draggingDockWidth;
+              if (finalW != null) {
+                setState(() => _draggingDockWidth = null);
+                controller.updateAgentPanelGeometry(
+                  dockWidth: finalW,
+                  persist: true,
+                );
+              }
+            },
           );
-          return Row(
-            children: isLeft
-                ? [dockedPanel, splitter, Expanded(child: canvasArea)]
-                : [Expanded(child: canvasArea), splitter, dockedPanel],
+          return SizedBox.expand(
+            key: _bodyKey,
+            child: Row(
+              children: isLeft
+                  ? [dockedPanel, splitter, Expanded(child: canvasArea)]
+                  : [Expanded(child: canvasArea), splitter, dockedPanel],
+            ),
           );
         }
 
         // Docked Bottom
-        final maxDockH = (box.maxHeight * 0.72).clamp(180.0, 620.0);
+        final minDockH = 180.0;
+        final maxDockH = (box.maxHeight - 140.0).clamp(
+          minDockH,
+          (box.maxHeight * 0.85).clamp(minDockH, 1600.0),
+        );
+        final rawDockH = _draggingDockHeight ?? panel.dockHeight;
         final dockH = panel.collapsed
             ? 48.0
-            : panel.dockHeight.clamp(180.0, maxDockH);
+            : rawDockH.clamp(minDockH, maxDockH);
         final dockedPanel = SizedBox(
           height: dockH,
           child: buildUnifiedPanel(box.biggest),
         );
         final splitter = _DockSplitter(
           axis: Axis.horizontal,
-          onDelta: (dy) {
+          onGlobalPosition: (globalPos) {
             if (panel.collapsed) return;
-            controller.updateAgentPanelGeometry(
-              dockHeight: (dockH - dy).clamp(180.0, maxDockH),
-              persist: false,
+            final rb =
+                _bodyKey.currentContext?.findRenderObject() as RenderBox?;
+            if (rb == null) return;
+            final local = rb.globalToLocal(globalPos);
+            final clamped = (box.maxHeight - local.dy).clamp(
+              minDockH,
+              maxDockH,
             );
+            if (_draggingDockHeight != clamped) {
+              setState(() => _draggingDockHeight = clamped);
+            }
           },
-          onEnd: () => controller.updateAgentPanelGeometry(
-            dockHeight: panel.dockHeight,
-            persist: true,
-          ),
+          onEnd: () {
+            final finalH = _draggingDockHeight;
+            if (finalH != null) {
+              setState(() => _draggingDockHeight = null);
+              controller.updateAgentPanelGeometry(
+                dockHeight: finalH,
+                persist: true,
+              );
+            }
+          },
         );
-        return Column(
-          children: [Expanded(child: canvasArea), splitter, dockedPanel],
+        return SizedBox.expand(
+          key: _bodyKey,
+          child: Column(
+            children: [Expanded(child: canvasArea), splitter, dockedPanel],
+          ),
         );
       },
     );
@@ -669,8 +711,14 @@ class _StudioBodyState extends State<_StudioBody> {
     Size containerSize,
     AgentPanelState panel,
   ) {
-    final maxW = (containerSize.width * 0.65).clamp(240.0, 760.0);
-    final maxH = (containerSize.height * 0.72).clamp(180.0, 620.0);
+    final maxW = (containerSize.width - 220.0).clamp(
+      260.0,
+      (containerSize.width * 0.85).clamp(260.0, 2400.0),
+    );
+    final maxH = (containerSize.height - 140.0).clamp(
+      180.0,
+      (containerSize.height * 0.85).clamp(180.0, 1600.0),
+    );
     final previewW = panel.dockWidth.clamp(240.0, maxW);
     final previewH = panel.dockHeight.clamp(180.0, maxH);
 
@@ -888,31 +936,35 @@ class _StudioBodyState extends State<_StudioBody> {
             ),
             content: SizedBox(
               width: 320,
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  ListTile(
-                    dense: true,
-                    leading: Icon(
-                      Icons.hub_outlined,
-                      size: 16,
-                      color: AnticColors.gold,
-                    ),
-                    title: const Text('Top level (Root)'),
-                    onTap: () => Navigator.of(ctx).pop('__root__'),
-                  ),
-                  for (final c in candidates)
-                    ListTile(
+              height: ((candidates.length + 1) * 48.0).clamp(56.0, 320.0),
+              child: ListView.builder(
+                scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                itemCount: candidates.length + 1,
+                itemBuilder: (ctx, i) {
+                  if (i == 0) {
+                    return ListTile(
                       dense: true,
                       leading: Icon(
-                        Icons.account_tree_outlined,
+                        Icons.hub_outlined,
                         size: 16,
-                        color: AnticColors.emerald,
+                        color: AnticColors.gold,
                       ),
-                      title: Text(c.name),
-                      onTap: () => Navigator.of(ctx).pop(c.id),
+                      title: const Text('Top level (Root)'),
+                      onTap: () => Navigator.of(ctx).pop('__root__'),
+                    );
+                  }
+                  final c = candidates[i - 1];
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.account_tree_outlined,
+                      size: 16,
+                      color: AnticColors.emerald,
                     ),
-                ],
+                    title: Text(c.name),
+                    onTap: () => Navigator.of(ctx).pop(c.id),
+                  );
+                },
               ),
             ),
             actions: [
@@ -948,12 +1000,12 @@ class _StudioBodyState extends State<_StudioBody> {
 class _DockSplitter extends StatefulWidget {
   const _DockSplitter({
     required this.axis,
-    required this.onDelta,
+    required this.onGlobalPosition,
     required this.onEnd,
   });
 
   final Axis axis;
-  final ValueChanged<double> onDelta;
+  final ValueChanged<Offset> onGlobalPosition;
   final VoidCallback onEnd;
 
   @override
@@ -962,10 +1014,12 @@ class _DockSplitter extends StatefulWidget {
 
 class _DockSplitterState extends State<_DockSplitter> {
   bool _hovered = false;
+  bool _dragging = false;
 
   @override
   Widget build(BuildContext context) {
     final isVert = widget.axis == Axis.vertical;
+    final active = _hovered || _dragging;
     return MouseRegion(
       cursor: isVert
           ? SystemMouseCursors.resizeColumn
@@ -973,16 +1027,33 @@ class _DockSplitterState extends State<_DockSplitter> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        key: ValueKey('dock-splitter-${isVert ? 'vertical' : 'horizontal'}'),
         behavior: HitTestBehavior.opaque,
-        onPanUpdate: (d) =>
-            widget.onDelta(isVert ? d.delta.dx : d.delta.dy),
-        onPanEnd: (_) => widget.onEnd(),
+        onPanStart: (d) {
+          setState(() => _dragging = true);
+          widget.onGlobalPosition(d.globalPosition);
+        },
+        onPanUpdate: (d) => widget.onGlobalPosition(d.globalPosition),
+        onPanEnd: (_) {
+          setState(() => _dragging = false);
+          widget.onEnd();
+        },
+        onPanCancel: () {
+          setState(() => _dragging = false);
+          widget.onEnd();
+        },
         child: Container(
-          width: isVert ? 5 : double.infinity,
-          height: isVert ? double.infinity : 5,
-          color: _hovered
-              ? AnticColors.emerald.withValues(alpha: 0.45)
-              : AnticColors.hairline,
+          width: isVert ? 7 : double.infinity,
+          height: isVert ? double.infinity : 7,
+          alignment: Alignment.center,
+          color: Colors.transparent,
+          child: Container(
+            width: isVert ? (active ? 3 : 1) : double.infinity,
+            height: isVert ? double.infinity : (active ? 3 : 1),
+            color: active
+                ? AnticColors.emerald.withValues(alpha: 0.75)
+                : AnticColors.hairline,
+          ),
         ),
       ),
     );
@@ -1076,12 +1147,18 @@ class _RemoteSyncBlockedViewState
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 500),
-          child: AnticPanel(
+          constraints: BoxConstraints(
+            minWidth: (constraints.maxWidth - 48).clamp(0, double.infinity),
+            minHeight: (constraints.maxHeight - 48).clamp(0, double.infinity),
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 500),
+              child: AnticPanel(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1188,6 +1265,8 @@ class _RemoteSyncBlockedViewState
               ],
             ),
           ),
+        ),
+      ),
         ),
       ),
     );

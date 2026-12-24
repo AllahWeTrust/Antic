@@ -1152,76 +1152,85 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
             style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
           )
         else
-          for (final m in filtered)
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceInput,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AnticColors.hairline),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+          SizedBox(
+            height: (filtered.length * 88.0).clamp(88.0, 420.0),
+            child: ListView.builder(
+              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+              itemCount: filtered.length,
+              itemBuilder: (context, idx) {
+                final m = filtered[idx];
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AnticColors.surfaceInput,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AnticColors.hairline),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Flexible(
-                              child: Text(
-                                m.title,
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    m.title,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                                 ),
+                                const SizedBox(width: 6),
+                                _TagChip(label: m.tier.label),
+                                const SizedBox(width: 4),
+                                _TagChip(label: m.source, muted: true),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              m.content,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AnticColors.textSecondary,
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            _TagChip(label: m.tier.label),
-                            const SizedBox(width: 4),
-                            _TagChip(label: m.source, muted: true),
                           ],
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          m.content,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: AnticColors.textSecondary,
-                          ),
+                      ),
+                      IconButton(
+                        tooltip: 'Edit memory',
+                        icon: Icon(
+                          Icons.edit_outlined,
+                          size: 15,
+                          color: AnticColors.textSecondary,
                         ),
-                      ],
-                    ),
+                        onPressed: () => setState(() {
+                          _editingId = m.id;
+                          _titleCtrl.text = m.title;
+                          _contentCtrl.text = m.content;
+                          _newTier = m.tier;
+                        }),
+                      ),
+                      IconButton(
+                        tooltip: 'Delete memory',
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 15,
+                          color: AnticColors.danger,
+                        ),
+                        onPressed: () => widget.onDeleteItem(m.id),
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: 'Edit memory',
-                    icon: Icon(
-                      Icons.edit_outlined,
-                      size: 15,
-                      color: AnticColors.textSecondary,
-                    ),
-                    onPressed: () => setState(() {
-                      _editingId = m.id;
-                      _titleCtrl.text = m.title;
-                      _contentCtrl.text = m.content;
-                      _newTier = m.tier;
-                    }),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete memory',
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 15,
-                      color: AnticColors.danger,
-                    ),
-                    onPressed: () => widget.onDeleteItem(m.id),
-                  ),
-                ],
-              ),
+                );
+              },
             ),
+          ),
       ],
     );
   }
@@ -1836,7 +1845,14 @@ class _AgentActivitySectionState extends State<AgentActivitySection> {
             ),
           )
         else
-          for (final log in filtered) _buildLogTile(log),
+          SizedBox(
+            height: (filtered.length * 76.0).clamp(76.0, 440.0),
+            child: ListView.builder(
+              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+              itemCount: filtered.length,
+              itemBuilder: (context, idx) => _buildLogTile(filtered[idx]),
+            ),
+          ),
       ],
     );
   }

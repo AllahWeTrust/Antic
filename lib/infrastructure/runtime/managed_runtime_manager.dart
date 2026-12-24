@@ -863,6 +863,21 @@ class ManagedRuntimeManager {
     if (existing.healthy && workerScriptOutdated) {
       _appendLog('Updating running ANTIC worker to latest script…');
       await stop();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      final stillAlive = await _probeWorkerHealth();
+      if (stillAlive.healthy) {
+        // Externally managed or loopback mock worker did not terminate on
+        // /shutdown — keep using the healthy endpoint rather than failing to
+        // spawn a second worker on an already-bound port.
+        _emit(
+          _state.copyWith(
+            status: ManagedRuntimeStatus.runningHealthy,
+            lastHealth: () => stillAlive,
+            lastError: () => null,
+          ),
+        );
+        return stillAlive;
+      }
     }
 
     _emit(

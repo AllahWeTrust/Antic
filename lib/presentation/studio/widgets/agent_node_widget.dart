@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/antic_colors.dart';
@@ -18,6 +20,7 @@ class AgentNodeWidget extends StatefulWidget {
     required this.selected,
     this.modelLabel,
     required this.isThinking,
+    this.pulseProgress = 0.0,
     required this.isConnectSource,
     required this.isConnectingMode,
     required this.hasChildren,
@@ -35,6 +38,7 @@ class AgentNodeWidget extends StatefulWidget {
   final bool selected;
   final String? modelLabel;
   final bool isThinking;
+  final double pulseProgress;
   final bool isConnectSource;
   final bool isConnectingMode;
   final bool hasChildren;
@@ -105,6 +109,10 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
         ? AnticColors.deepEmerald
         : Colors.transparent;
 
+    final isTree = widget.viewMode == HierarchyViewMode.tree;
+    final breath = widget.isThinking
+        ? (0.5 + 0.5 * math.sin(widget.pulseProgress * math.pi * 2))
+        : 0.0;
     return MouseRegion(
       cursor: widget.isConnectingMode
           ? SystemMouseCursors.precise
@@ -121,24 +129,42 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
           clipBehavior: Clip.none,
           alignment: Alignment.center,
           children: [
+            // Rotating luminous gradient thinking halo (Radial, Tree, & Graph)
+            if (widget.isThinking)
+              Positioned(
+                left: -6,
+                right: -6,
+                top: -6,
+                bottom: -6,
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _RotatingThinkingHaloPainter(
+                      progress: widget.pulseProgress,
+                      isRoundedRect: isTree,
+                      borderRadius: isTree ? 16.0 : (size.width + 12) / 2,
+                      primary: AnticColors.emerald,
+                      secondary: AnticColors.heritageGold,
+                      highlight: AnticColors.softEmerald,
+                    ),
+                  ),
+                ),
+              ),
             AnimatedContainer(
               duration: AnticMotion.fast,
               width: size.width,
               height: size.height,
-              padding: EdgeInsets.all(
-                widget.viewMode == HierarchyViewMode.tree ? 8 : 6,
-              ),
+              padding: EdgeInsets.all(isTree ? 8 : 6),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(
-                  widget.viewMode == HierarchyViewMode.tree
-                      ? 12
-                      : size.width / 2,
+                  isTree ? 12 : size.width / 2,
                 ),
                 gradient: RadialGradient(
                   center: const Alignment(0, -0.3),
                   radius: 0.95,
                   colors: [
-                    if (widget.selected)
+                    if (widget.isThinking)
+                      AnticColors.emerald.withValues(alpha: 0.16 + breath * 0.12)
+                    else if (widget.selected)
                       AnticColors.emerald.withValues(alpha: 0.18)
                     else if (isRoot)
                       AnticColors.heritageGold.withValues(alpha: 0.14)
@@ -150,7 +176,7 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                   ],
                 ),
                 border: Border.all(
-                  color: widget.isThinking ? AnticColors.softEmerald : activeBorder,
+                  color: widget.isThinking ? AnticColors.emerald : activeBorder,
                   width: widget.isThinking || widget.selected || isRoot ? 2.2 : 1.2,
                 ),
                 boxShadow: [
@@ -158,7 +184,7 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                     BoxShadow(
                       color: glowColor.withValues(
                         alpha: widget.isThinking
-                            ? 0.52
+                            ? (0.38 + breath * 0.32)
                             : widget.selected
                             ? 0.36
                             : isRoot
@@ -166,15 +192,15 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                             : 0.16,
                       ),
                       blurRadius: widget.isThinking
-                          ? 28
+                          ? (22 + breath * 14)
                           : (widget.selected ? 22 : 16),
                       spreadRadius: widget.isThinking
-                          ? 4
+                          ? (2 + breath * 4)
                           : (widget.selected ? 2 : 0),
                     ),
                 ],
               ),
-              child: widget.viewMode == HierarchyViewMode.tree
+              child: isTree
                   ? _treeContent(a)
                   : FittedBox(
                       fit: BoxFit.scaleDown,
@@ -184,6 +210,58 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                       ),
                     ),
             ),
+            // Live Thinking pill badge with rotating gradient border (like media gen)
+            if (widget.isThinking)
+              Positioned(
+                top: -15,
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _RotatingThinkingHaloPainter(
+                      progress: widget.pulseProgress,
+                      isRoundedRect: true,
+                      borderRadius: 999,
+                      strokeWidth: 1.7,
+                      showOuterWave: false,
+                      primary: AnticColors.emerald,
+                      secondary: AnticColors.heritageGold,
+                      highlight: AnticColors.softEmerald,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AnticColors.obsidian.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Transform.rotate(
+                            angle: widget.pulseProgress * math.pi * 2,
+                            child: Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 10,
+                              color: AnticColors.emerald,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Thinking',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.textPrimary,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (widget.hasChildren)
               Positioned(
                 bottom: -9,
@@ -388,4 +466,97 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
       ],
     );
   }
+}
+
+class _RotatingThinkingHaloPainter extends CustomPainter {
+  const _RotatingThinkingHaloPainter({
+    required this.progress,
+    required this.isRoundedRect,
+    required this.borderRadius,
+    required this.primary,
+    required this.secondary,
+    required this.highlight,
+    this.strokeWidth = 2.6,
+    this.showOuterWave = true,
+  });
+
+  final double progress;
+  final bool isRoundedRect;
+  final double borderRadius;
+  final Color primary;
+  final Color secondary;
+  final Color highlight;
+  final double strokeWidth;
+  final bool showOuterWave;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final angle = progress * math.pi * 2;
+    final shader = SweepGradient(
+      colors: [
+        primary.withValues(alpha: 0.12),
+        primary,
+        highlight,
+        secondary,
+        primary.withValues(alpha: 0.12),
+      ],
+      stops: const [0.0, 0.32, 0.55, 0.78, 1.0],
+      transform: GradientRotation(angle),
+    ).createShader(rect);
+
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..shader = shader;
+
+    final glowPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth + 3.0
+      ..shader = shader
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
+
+    final rrect = RRect.fromRectAndRadius(
+      rect.deflate(strokeWidth / 2),
+      Radius.circular(borderRadius),
+    );
+    if (isRoundedRect) {
+      canvas.drawRRect(rrect, glowPaint);
+      canvas.drawRRect(rrect, ringPaint);
+    } else {
+      final center = rect.center;
+      final radius = math.min(size.width, size.height) / 2 - strokeWidth / 2;
+      canvas.drawCircle(center, radius, glowPaint);
+      canvas.drawCircle(center, radius, ringPaint);
+    }
+
+    if (showOuterWave) {
+      final expand = progress * 14.0;
+      final waveAlpha = ((1.0 - progress) * 0.45).clamp(0.0, 1.0);
+      final wavePaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = primary.withValues(alpha: waveAlpha);
+      if (isRoundedRect) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            rect.inflate(expand),
+            Radius.circular(borderRadius + expand * 0.5),
+          ),
+          wavePaint,
+        );
+      } else {
+        final center = rect.center;
+        final radius = math.min(size.width, size.height) / 2 + expand;
+        canvas.drawCircle(center, radius, wavePaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RotatingThinkingHaloPainter old) =>
+      old.progress != progress ||
+      old.primary != primary ||
+      old.secondary != secondary ||
+      old.isRoundedRect != isRoundedRect;
 }

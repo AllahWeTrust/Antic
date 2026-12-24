@@ -9,6 +9,7 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_panel.dart';
+import '../../../core/widgets/antic_secret_field.dart';
 import '../../../domain/speech/speech_entities.dart';
 import '../../../domain/speech/speech_types.dart';
 import 'live_voice_bar.dart';
@@ -743,9 +744,8 @@ class _VoiceSpeechSettingsViewState
                     if (selectedKind.requiresApiKey ||
                         selectedKind == SpeechProviderKind.kokoro ||
                         selectedKind == SpeechProviderKind.fasterWhisper) ...[
-                      TextField(
+                      AnticSecretField(
                         controller: apiKeyCtrl,
-                        obscureText: true,
                         decoration: InputDecoration(
                           labelText: selectedKind.requiresApiKey
                               ? 'API Key / Subscription Key (required)'

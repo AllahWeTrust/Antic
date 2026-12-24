@@ -51,6 +51,7 @@ Future<WebFetchStreamResponse> openWebFetchStream({
   init['method'] = method.toUpperCase().toJS;
   init['headers'] = jsHeaders;
   init['credentials'] = 'same-origin'.toJS;
+  init['cache'] = 'no-store'.toJS;
   if (abortCtrl != null) {
     init['signal'] = abortCtrl['signal'];
   }

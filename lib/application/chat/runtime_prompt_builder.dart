@@ -69,31 +69,18 @@ class AnticRuntimePromptBuilder {
         '(ANTIC will prompt the user for approval).';
   }
 
-  /// Shared rich Markdown + interactive native Flutter card (`antic-action`,
-  /// `antic-card`, `antic-chart`) prompt.
+  /// Shared concise Markdown formatting directive (no bloated raw JSON card
+  /// schemas that waste local model tokens or break small-model replies).
   static const String richAndInteractivePrompt =
-      'Format responses in rich Markdown (headings, bullet lists, tables, fenced code blocks with language tags, '
-      'and > [!NOTE] / > [!WARNING] callouts). '
-      'When presenting structured summaries or metrics, you may emit '
-      '```antic-card\n{"title":"...","body":"...","items":[{"label":"...","value":"..."}]}\n``` or '
-      '```antic-chart\n{"title":"...","data":[{"label":"...","value":10}]}\n``` blocks. '
-      'Whenever the user can review, check options, edit, confirm, publish, or execute an action directly from chat '
-      '(such as a social media post draft, email draft, trade order ticket, checklist, or settings confirmation), emit an interactive native Flutter card using:\n'
-      '```antic-action\n'
-      '{"id":"unique_id","badge":"DRAFT","title":"Card Title","subtitle":"Optional details",'
-      '"fields":[{"label":"Key","value":"Value"}],'
-      '"checkboxes":[{"id":"opt1","label":"Checkbox option","checked":true}],'
-      '"toggles":[{"id":"tog1","label":"Toggle option","value":false}],'
-      '"selects":[{"id":"sel1","label":"Choice","options":["A","B"],"value":"A"}],'
-      '"inputs":[{"id":"in1","label":"Field","value":"","placeholder":"Enter value..."}],'
-      '"editable":true,"body":"Optional editable draft text...",'
-      '"actions":[{"id":"confirm","label":"Publish / Execute","style":"primary","payload":{}},{"id":"revise","label":"Revise","style":"outline"}]}\n'
-      '```';
+      'Format responses in clean, concise Markdown (short headings, bullets, code blocks with language tags). '
+      'Never emit raw JSON UI cards (`antic-card`, `antic-chart`, `antic-action`) for status summaries or plans — use `update_plan` for checklists and plain Markdown for replies.';
 
-  /// Shared authoritative description of ANTIC's architecture, workspace
-  /// layout, and configuration UI. Injected identically in both **Agent Studio**
-  /// and **Model Playground Agentic Mode** so models never claim ANTIC has no
-  /// configuration system or invent fake config files.
+  /// Concise dynamic-discovery pointer shared identically by **Agent Studio**
+  /// and **Model Playground Agentic Mode**.
+  ///
+  /// Intentionally does NOT hardcode a static essay defining ANTIC — models
+  /// discover live workspaces, agents, models, settings, and APIs dynamically
+  /// via `antic_discover_platform` and workspace code tools.
   static String anticPlatformContext({
     String? workspaceName,
     String? workspaceRootPath,
@@ -101,23 +88,22 @@ class AnticRuntimePromptBuilder {
   }) {
     final ws = (workspaceName ?? '').trim();
     final root = (workspaceRootPath ?? '').trim();
-    final wsLine = ws.isNotEmpty
-        ? 'Current Workspace: "$ws"${root.isNotEmpty ? ' ($root)' : ''}.'
-        : (root.isNotEmpty ? 'Current Workspace root: $root.' : '');
-    return 'ANTIC Platform Context:\n'
-        '- ANTIC is a local-first AI workspace desktop application with four core areas: '
-        'Workspaces (isolated local/remote environments), Models Hub (Ollama, Hugging Face, Direct URL, Local Import, Cloud Providers, and Voice & Speech), '
-        'Model Playground (direct model chat in Raw or Agentic Mode), and Agent Studio (hierarchical multi-agent orchestration in Radial/Tree/Graph views).\n'
-        '${wsLine.isNotEmpty ? '- $wsLine\n' : ''}'
-        '- Every agent in Agent Studio is configured through its built-in **Edit** panel (no manual JSON config files needed):\n'
-        '  • Identity: Overview (name, description, icon), Soul (purpose, personality, system instructions, behavioral principles, constraints)\n'
-        '  • Intelligence: Brain (autonomy: Assistive/Adaptive/Autonomous; delegation: Disabled/Ask before delegating/Automatic; Advanced Execution Policies), '
-        'Memory (retrieval mode, retention, persistent memories), Models (primary & fallback model, temperature, top-p, max tokens, tool calling)\n'
-        '  • Activation: Triggers (Manual, Event-based/Webhook, Scheduled, Conditional, Agent-to-agent)\n'
-        '  • Capabilities: Skills (reusable instruction modules), Tools (bound executable tools), MCP (external tool servers), Knowledge (attached reference files)\n'
-        '  • Governance: Permissions (communication, delegation, knowledge/memory access, workspace file write, tool execution/write/delete, execution triggers), Activity (execution audit logs)\n'
-        '- Never claim you have no configuration settings or ask the user to create a fake config file—point them to the exact ANTIC Edit section above'
-        '${isAgentStudio ? ' and use `inspect_self_config` / `list_workspace_agents` whenever you need to verify live settings or hierarchy.' : '.'}';
+    final wsPart = ws.isNotEmpty
+        ? 'Current Workspace: "$ws"${root.isNotEmpty ? ' ($root)' : ''}. '
+        : (root.isNotEmpty ? 'Workspace root: $root. ' : '');
+    return '${wsPart}You have live platform discovery, planning, learning, and full configuration tools '
+        '(`update_plan`, `antic_discover_platform`, `antic_manage_agents`, `antic_manage_agent_capabilities`, '
+        '`antic_manage_models_and_runtime`, `antic_manage_settings`). '
+        'Choose and invoke the appropriate tools autonomously from plain user requests without waiting for `/` commands. '
+        'When executing tools, call them directly (batching independent calls in parallel when possible) WITHOUT writing verbose intermediate narration between tool calls. '
+        'For multi-step requests, call `update_plan` to track your steps live (`pending`/`in_progress`/`done`). '
+        'When the user asks you to remember, learn, or save reusable procedures, facts, integrations, or automations '
+        '(with or without `/learn`), persist them directly into the most fitting capability — Skills, Knowledge, Memory, '
+        'Tools, MCP servers, or Triggers — via `antic_manage_agent_capabilities`. '
+        'Never invent or assume what this platform or workspace contains—call '
+        '`antic_discover_platform` (and workspace file tools when applicable) '
+        'to inspect live capabilities, APIs, agents, models, and settings, and '
+        'use the `antic_manage_*` tools to configure them directly when asked.';
   }
 
   /// Composes the full Model Playground Agentic Mode system prompt using the

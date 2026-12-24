@@ -996,8 +996,29 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
           },
     ];
 
-    final explicitThinkOff =
-        !req.reasoning.enabled || req.reasoning.effort.toLowerCase() == 'off';
+    // Size `num_ctx` dynamically to the actual prompt + tool schema + output
+    // budget instead of letting Ollama pre-allocate 256K+ KV cache (which
+    // blows past laptop VRAM and spills 80%+ of small models onto slow CPU).
+    var approxChars = sys.length;
+    for (final m in messages) {
+      approxChars += (m['content']?.toString().length ?? 0);
+    }
+    for (final t in req.tools) {
+      approxChars += t.name.length + t.description.length + 280;
+    }
+    final estPromptTokens = (approxChars / 3.2).ceil();
+    final neededCtx = estPromptTokens + req.maxTokens + 1024;
+    final numCtx = neededCtx <= 8192
+        ? 8192
+        : (neededCtx <= 12288
+              ? 12288
+              : (neededCtx <= 16384
+                    ? 16384
+                    : (neededCtx <= 24576 ? 24576 : 32768)));
+    final effortLower = req.reasoning.effort.trim().toLowerCase();
+    final explicitThinkOff = effortLower == 'off';
+    final explicitThinkOn =
+        req.reasoning.enabled && effortLower != 'off' && effortLower != 'auto';
     return PreparedHttpRequest(
       method: 'POST',
       url: '$base/api/chat',
@@ -1008,12 +1029,13 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
         'stream': req.stream,
         if (explicitThinkOff)
           'think': false
-        else if (req.reasoning.enabled)
+        else if (explicitThinkOn)
           'think': true,
         'options': {
           'temperature': req.temperature,
           if (req.topP != null) 'top_p': req.topP,
           'num_predict': req.maxTokens,
+          'num_ctx': numCtx,
         },
         if (req.tools.isNotEmpty)
           'tools': [
@@ -1065,6 +1087,12 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
     if (trimmed.isEmpty) return const [];
     try {
       final map = jsonDecode(trimmed) as Map<String, dynamic>;
+      final err = map['error']?.toString().trim() ?? '';
+      if (err.isNotEmpty) {
+        return [
+          AnticStreamEvent(type: AnticStreamEventType.error, text: err),
+        ];
+      }
       final msg = map['message'] as Map<String, dynamic>?;
       final content = msg?['content'];
       final thinking = msg?['thinking'];

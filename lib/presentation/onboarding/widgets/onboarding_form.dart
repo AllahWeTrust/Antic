@@ -57,7 +57,7 @@ class OnboardingFormLayout extends StatelessWidget {
 }
 
 /// Text field wrapper with consistent label + helper styling.
-class AnticTextField extends StatelessWidget {
+class AnticTextField extends StatefulWidget {
   const AnticTextField({
     super.key,
     required this.controller,
@@ -94,29 +94,56 @@ class AnticTextField extends StatelessWidget {
   final Iterable<String>? autofillHints;
 
   @override
+  State<AnticTextField> createState() => _AnticTextFieldState();
+}
+
+class _AnticTextFieldState extends State<AnticTextField> {
+  late bool _obscured = widget.obscure;
+
+  @override
+  void didUpdateWidget(covariant AnticTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.obscure != widget.obscure) {
+      _obscured = widget.obscure;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return TextFormField(
-      controller: controller,
-      obscureText: obscure,
-      autofocus: autofocus,
-      enabled: enabled,
-      maxLength: maxLength,
-      keyboardType: keyboardType,
-      textInputAction: textInputAction,
-      onChanged: onChanged,
-      onFieldSubmitted: onSubmitted,
-      validator: validator,
-      autofillHints: autofillHints,
+      controller: widget.controller,
+      obscureText: widget.obscure && _obscured,
+      autofocus: widget.autofocus,
+      enabled: widget.enabled,
+      maxLength: widget.maxLength,
+      keyboardType: widget.keyboardType,
+      textInputAction: widget.textInputAction,
+      onChanged: widget.onChanged,
+      onFieldSubmitted: widget.onSubmitted,
+      validator: widget.validator,
+      autofillHints: widget.autofillHints,
       autocorrect: false,
-      enableSuggestions: !obscure,
+      enableSuggestions: !widget.obscure,
       style: const TextStyle(fontSize: 14),
       decoration: InputDecoration(
-        labelText: label,
-        hintText: hint,
-        helperText: helper,
+        labelText: widget.label,
+        hintText: widget.hint,
+        helperText: widget.helper,
         helperMaxLines: 2,
         helperStyle: TextStyle(color: AnticColors.textMuted, fontSize: 12),
-        prefixIcon: icon == null ? null : Icon(icon, size: 19),
+        prefixIcon: widget.icon == null ? null : Icon(widget.icon, size: 19),
+        suffixIcon: widget.obscure
+            ? IconButton(
+                tooltip: _obscured ? 'Show secret' : 'Hide secret',
+                icon: Icon(
+                  _obscured
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
+                ),
+                onPressed: () => setState(() => _obscured = !_obscured),
+              )
+            : null,
         counterText: '',
       ),
     );

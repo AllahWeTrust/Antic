@@ -5,6 +5,7 @@ import '../../../application/workspace/workspace_list_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../core/widgets/deployment_style.dart';
 import '../../../domain/workspace/deployment.dart';
@@ -82,7 +83,9 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
       if (prev?.query != next.query && _scroll.hasClients) {
         _scroll.jumpTo(0);
       }
-      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeLoadMore());
+      if (next.hasMore && !next.isLoading && next.error == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _maybeLoadMore());
+      }
     });
 
     final search = _SearchField(
@@ -292,46 +295,49 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
 
     return Stack(
       children: [
-        Scrollbar(
+        AnticKeyboardScrollScope(
           controller: _scroll,
-          thumbVisibility: !widget.compact,
-          child: ListView.builder(
-            key: const ValueKey('workspace-list'),
-            controller: _scroll,
-            padding: EdgeInsets.only(right: widget.compact ? 0 : Gap.md),
-            itemExtent: widget.rowExtent,
-            // Render only visible rows plus a small buffer.
-            scrollCacheExtent: ScrollCacheExtent.pixels(widget.rowExtent * 3),
-            itemCount: items.length,
-            itemBuilder: (context, i) {
-              final ws = items[i];
-              return WorkspaceTile(
-                key: ValueKey(ws.id),
-                workspace: ws,
-                now: now,
-                compact: widget.compact,
-                highlighted: _selectionMode
-                    ? _selectedIds.contains(ws.id)
-                    : ws.id == highlightedId,
-                selectionMode: _selectionMode,
-                selected: _selectedIds.contains(ws.id),
-                onToggleSelect: () => setState(() {
-                  if (_selectedIds.contains(ws.id)) {
-                    _selectedIds.remove(ws.id);
-                  } else {
-                    _selectedIds.add(ws.id);
-                  }
-                }),
-                onOpen: () => widget.onOpen(ws),
-                onEdit: () => widget.onEdit(ws),
-                onDelete: () => widget.onDelete(ws),
-                onHighlight: (on) {
-                  if (on && _highlightedId != ws.id) {
-                    setState(() => _highlightedId = ws.id);
-                  }
-                },
-              );
-            },
+          builder: (context, ctrl) => Scrollbar(
+            controller: ctrl,
+            thumbVisibility: !widget.compact,
+            child: ListView.builder(
+              key: const ValueKey('workspace-list'),
+              controller: ctrl,
+              padding: EdgeInsets.only(right: widget.compact ? 0 : Gap.md),
+              itemExtent: widget.rowExtent,
+              // Render only visible rows plus a small buffer.
+              scrollCacheExtent: ScrollCacheExtent.pixels(widget.rowExtent * 3),
+              itemCount: items.length,
+              itemBuilder: (context, i) {
+                final ws = items[i];
+                return WorkspaceTile(
+                  key: ValueKey(ws.id),
+                  workspace: ws,
+                  now: now,
+                  compact: widget.compact,
+                  highlighted: _selectionMode
+                      ? _selectedIds.contains(ws.id)
+                      : ws.id == highlightedId,
+                  selectionMode: _selectionMode,
+                  selected: _selectedIds.contains(ws.id),
+                  onToggleSelect: () => setState(() {
+                    if (_selectedIds.contains(ws.id)) {
+                      _selectedIds.remove(ws.id);
+                    } else {
+                      _selectedIds.add(ws.id);
+                    }
+                  }),
+                  onOpen: () => widget.onOpen(ws),
+                  onEdit: () => widget.onEdit(ws),
+                  onDelete: () => widget.onDelete(ws),
+                  onHighlight: (on) {
+                    if (on && _highlightedId != ws.id) {
+                      setState(() => _highlightedId = ws.id);
+                    }
+                  },
+                );
+              },
+            ),
           ),
         ),
         if (state.isLoading)

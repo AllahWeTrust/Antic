@@ -143,6 +143,7 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
   bool _serverUnreachable = false;
   bool _busy = false;
   bool _obscurePw = true;
+  bool _obscureCurrentPw = true;
   bool _obscureConfirmPw = true;
   String? _error;
   String _initialLoginPassword = '';
@@ -685,7 +686,9 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           child: Scaffold(
             backgroundColor: AnticColors.obsidian,
             body: Container(
-        decoration: BoxDecoration(
+              width: double.infinity,
+              height: double.infinity,
+              decoration: BoxDecoration(
           gradient: RadialGradient(
             center: Alignment.topCenter,
             radius: 1.2,
@@ -695,12 +698,18 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
             ],
           ),
         ),
-        child: Center(
-          child: SingleChildScrollView(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Container(
+              constraints: BoxConstraints(
+                minWidth: (constraints.maxWidth - 48).clamp(0, double.infinity),
+                minHeight: (constraints.maxHeight - 48).clamp(0, double.infinity),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Container(
                 padding: const EdgeInsets.all(28),
                 decoration: BoxDecoration(
                   color: AnticColors.surface,
@@ -779,11 +788,25 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
                       const SizedBox(height: 12),
                       TextField(
                         controller: _currentPwCtrl,
-                        obscureText: true,
+                        obscureText: _obscureCurrentPw,
                         textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Current Password',
                           hintText: 'Enter your current password',
+                          suffixIcon: IconButton(
+                            tooltip: _obscureCurrentPw
+                                ? 'Show password'
+                                : 'Hide password',
+                            icon: Icon(
+                              _obscureCurrentPw
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                              size: 18,
+                            ),
+                            onPressed: () => setState(
+                              () => _obscureCurrentPw = !_obscureCurrentPw,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -875,6 +898,8 @@ class _WebAuthGateState extends ConsumerState<WebAuthGate> {
           ),
         ),
       ),
+        ),
+          ),
           ),
         ),
       ],

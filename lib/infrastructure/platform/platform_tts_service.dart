@@ -48,17 +48,28 @@ class PlatformTtsService implements TtsService {
 
     try {
       if (Platform.isWindows) {
-        final res = await Process.run('powershell', [
+        final proc = await Process.start('powershell', [
           '-NoProfile',
           '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
           '-Command',
           'Add-Type -AssemblyName System.Speech; '
               '\$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
               '\$s.GetInstalledVoices() | Where-Object { \$_.Enabled } | '
               'ForEach-Object { "\$(\$_.VoiceInfo.Name)|\$(\$_.VoiceInfo.Culture.Name)" }',
         ]);
-        if (res.exitCode == 0) {
-          final lines = res.stdout.toString().split(RegExp(r'\r?\n'));
+        unawaited(proc.stderr.drain<void>());
+        final outFut = utf8.decoder.bind(proc.stdout).join();
+        final exitCode = await proc.exitCode.timeout(
+          const Duration(seconds: 6),
+          onTimeout: () {
+            proc.kill(ProcessSignal.sigkill);
+            return -1;
+          },
+        );
+        if (exitCode == 0) {
+          final lines = (await outFut).split(RegExp(r'\r?\n'));
           final voices = <TtsVoice>[];
           for (final l in lines) {
             final t = l.trim();

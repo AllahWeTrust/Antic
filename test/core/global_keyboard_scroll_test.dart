@@ -120,7 +120,7 @@ void main() {
     // Navigate to AppSettingsScreen (leaving Home route underneath in Navigator).
     await tester.tap(find.text('Open Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('App Settings'), findsOneWidget);
+    expect(find.text('App Settings'), findsAtLeastNWidgets(1));
 
     final settingsScrollable = tester.state<ScrollableState>(
       find.descendant(

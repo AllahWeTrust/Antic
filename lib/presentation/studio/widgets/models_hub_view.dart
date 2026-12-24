@@ -14,6 +14,7 @@ import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
+import '../../../core/widgets/antic_secret_field.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../domain/model/canonical_model.dart';
 import '../../../domain/model/model_entities.dart';
@@ -1151,10 +1152,11 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         builder: (context) {
                           final groups = CanonicalModelResolver
                               .groupByCanonicalIdentity(widget.hub.models);
-                          return ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 400),
+                          final listH =
+                              (groups.length * 96.0).clamp(96.0, 400.0);
+                          return SizedBox(
+                            height: listH,
                             child: ListView.builder(
-                              shrinkWrap: true,
                               scrollCacheExtent:
                                   const ScrollCacheExtent.pixels(180),
                               itemCount: groups.length,
@@ -1458,9 +1460,8 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
               ],
             ),
             const SizedBox(height: Gap.sm),
-            TextField(
+            AnticSecretField(
               controller: _hfTokenCtrl,
-              obscureText: true,
               decoration: const InputDecoration(
                 labelText: 'Hugging Face token (optional, for gated repos)',
               ),
@@ -1472,7 +1473,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
             if (_hfRepos.isNotEmpty) ...[
               const SizedBox(height: Gap.md),
               Container(
-                constraints: const BoxConstraints(maxHeight: 220),
+                height: (_hfRepos.length * 54.0).clamp(64.0, 220.0),
                 decoration: BoxDecoration(
                   color: AnticColors.surfaceInput,
                   borderRadius: BorderRadius.circular(8),
@@ -1481,7 +1482,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 child: Material(
                   type: MaterialType.transparency,
                   child: ListView.builder(
-                    shrinkWrap: true,
                     scrollCacheExtent: const ScrollCacheExtent.pixels(160),
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     itemCount: _hfRepos.length,
@@ -1917,7 +1917,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
               if (_hfShowRepoFiles) ...[
               const SizedBox(height: 6),
               Container(
-                constraints: const BoxConstraints(maxHeight: 230),
+                height: (_hfFiles.length * 52.0).clamp(64.0, 230.0),
                 decoration: BoxDecoration(
                   color: AnticColors.surfaceInput,
                   borderRadius: BorderRadius.circular(8),
@@ -1926,7 +1926,6 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 child: Material(
                   type: MaterialType.transparency,
                   child: ListView.builder(
-                    shrinkWrap: true,
                     scrollCacheExtent: const ScrollCacheExtent.pixels(160),
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                     itemCount: _hfFiles.length,
@@ -2090,14 +2089,16 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
               const SizedBox(height: 6),
               Container(
                 key: const ValueKey('ollama-search-results'),
-                constraints: const BoxConstraints(maxHeight: 230),
+                height: ((_ollamaResults.length + (_ollamaHasMore ? 1 : 0)) *
+                        84.0)
+                    .clamp(84.0, 230.0),
                 decoration: BoxDecoration(
                   color: AnticColors.surfaceInput,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: AnticColors.hairline),
                 ),
                 child: ListView.separated(
-                  shrinkWrap: true,
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(180),
                   padding: const EdgeInsets.all(6),
                   itemCount: _ollamaResults.length + (_ollamaHasMore ? 1 : 0),
                   separatorBuilder: (_, _) => const Divider(height: 1),
@@ -2260,10 +2261,12 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     ],
                     if (_ollamaVariants.isNotEmpty) ...[
                       const SizedBox(height: 8),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 190),
+                      SizedBox(
+                        height: (_ollamaVariants.length * 56.0)
+                            .clamp(56.0, 190.0),
                         child: ListView.separated(
-                          shrinkWrap: true,
+                          scrollCacheExtent:
+                              const ScrollCacheExtent.pixels(160),
                           itemCount: _ollamaVariants.length,
                           separatorBuilder: (_, _) => const Divider(height: 1),
                           itemBuilder: (context, idx) {

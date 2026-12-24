@@ -111,6 +111,44 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
   final Map<String, Offset> _dragOverrides = {};
   final Map<String, bool> _ctrlAtPointerDown = {};
   late final AnimationController _pulseCtrl;
+  LayoutResult? _cachedLayout;
+  List<AgentEntity>? _cachedLayoutAgents;
+  List<AgentRelationship>? _cachedLayoutRels;
+  Set<String>? _cachedLayoutCollapsed;
+  HierarchyViewMode? _cachedLayoutViewMode;
+  TreeOrientation? _cachedLayoutOrientation;
+
+  LayoutResult _resolveLayout() {
+    if (_cachedLayout != null &&
+        identical(_cachedLayoutAgents, widget.agents) &&
+        identical(_cachedLayoutRels, widget.relationships) &&
+        identical(_cachedLayoutCollapsed, widget.collapsedIds) &&
+        _cachedLayoutViewMode == widget.viewMode &&
+        _cachedLayoutOrientation == widget.treeOrientation) {
+      return _cachedLayout!;
+    }
+    _cachedLayoutAgents = widget.agents;
+    _cachedLayoutRels = widget.relationships;
+    _cachedLayoutCollapsed = widget.collapsedIds;
+    _cachedLayoutViewMode = widget.viewMode;
+    _cachedLayoutOrientation = widget.treeOrientation;
+    return _cachedLayout = switch (widget.viewMode) {
+      HierarchyViewMode.radial => computeRadialLayout(
+        widget.agents,
+        widget.collapsedIds,
+      ),
+      HierarchyViewMode.tree => computeTreeLayout(
+        widget.agents,
+        widget.collapsedIds,
+        widget.treeOrientation,
+      ),
+      HierarchyViewMode.graph => computeGraphLayout(
+        widget.agents,
+        widget.relationships,
+        widget.collapsedIds,
+      ),
+    };
+  }
 
   // 3D Graph camera angles (radians)
   double _yaw = 0.36;
@@ -261,22 +299,7 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
 
   @override
   Widget build(BuildContext context) {
-    final layout = switch (widget.viewMode) {
-      HierarchyViewMode.radial => computeRadialLayout(
-        widget.agents,
-        widget.collapsedIds,
-      ),
-      HierarchyViewMode.tree => computeTreeLayout(
-        widget.agents,
-        widget.collapsedIds,
-        widget.treeOrientation,
-      ),
-      HierarchyViewMode.graph => computeGraphLayout(
-        widget.agents,
-        widget.relationships,
-        widget.collapsedIds,
-      ),
-    };
+    final layout = _resolveLayout();
 
     final positions = <String, Offset>{
       for (final entry in layout.positions.entries)
@@ -476,14 +499,163 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                                 .instance
                                                 .isMetaPressed;
                                       },
-                                      child: AgentNodeWidget(
+                                      child: widget.thinkingAgentIds
+                                              .contains(agent.id)
+                                          ? AnimatedBuilder(
+                                              animation: _pulseCtrl,
+                                              builder: (context, _) =>
+                                                  AgentNodeWidget(
+                                                agent: agent,
+                                                viewMode: widget.viewMode,
+                                                selected: isNodeSelected,
+                                                modelLabel: widget
+                                                    .agentModelLabels[agent.id],
+                                                isThinking: true,
+                                                pulseProgress: _pulseCtrl.value,
+                                                isConnectSource: agent.id ==
+                                                    widget.connectingFromId,
+                                                isConnectingMode:
+                                                    widget.connectingFromId !=
+                                                    null,
+                                                hasChildren:
+                                                    (childCounts[agent.id] ??
+                                                        0) >
+                                                    0,
+                                                isCollapsed: widget.collapsedIds
+                                                    .contains(agent.id),
+                                                hiddenCount:
+                                                    layout.hiddenChildCounts[
+                                                        agent.id] ??
+                                                    0,
+                                                onTap: () {
+                                                  final ctrlHeld =
+                                                      (_ctrlAtPointerDown
+                                                              .remove(
+                                                                agent.id,
+                                                              ) ??
+                                                          false) ||
+                                                      HardwareKeyboard
+                                                          .instance
+                                                          .isControlPressed ||
+                                                      HardwareKeyboard
+                                                          .instance
+                                                          .isMetaPressed;
+                                                  if (widget.connectingFromId !=
+                                                      null) {
+                                                    if (widget
+                                                            .connectingFromId !=
+                                                        agent.id) {
+                                                      widget
+                                                          .onCompleteConnection(
+                                                        widget
+                                                            .connectingFromId!,
+                                                        agent.id,
+                                                      );
+                                                    } else {
+                                                      widget
+                                                          .onCancelConnection();
+                                                    }
+                                                  } else if (ctrlHeld &&
+                                                      widget.onToggleSelectAgent !=
+                                                          null) {
+                                                    widget
+                                                        .onToggleSelectAgent!(
+                                                      agent.id,
+                                                    );
+                                                  } else {
+                                                    widget.onSelectAgent(
+                                                      agent.id,
+                                                    );
+                                                  }
+                                                },
+                                                onDoubleTap: () =>
+                                                    widget.onOpenAgent(agent),
+                                                onToggleCollapse: () => widget
+                                                    .onToggleCollapse(agent.id),
+                                                onDragUpdate: (delta) {
+                                                  final dWorld =
+                                                      _screenDeltaToWorld(
+                                                    delta,
+                                                    p.scale,
+                                                  );
+                                                  final group =
+                                                      effectiveSelectedIds
+                                                                  .length >
+                                                              1 &&
+                                                          effectiveSelectedIds
+                                                              .contains(
+                                                                agent.id,
+                                                              )
+                                                      ? effectiveSelectedIds
+                                                      : {agent.id};
+                                                  setState(() {
+                                                    for (final gid in group) {
+                                                      final cur =
+                                                          _dragOverrides[gid] ??
+                                                          layout
+                                                              .positions[gid] ??
+                                                          Offset.zero;
+                                                      _dragOverrides[gid] =
+                                                          cur + dWorld;
+                                                    }
+                                                  });
+                                                },
+                                                onDragEnd: () {
+                                                  final group =
+                                                      effectiveSelectedIds
+                                                                  .length >
+                                                              1 &&
+                                                          effectiveSelectedIds
+                                                              .contains(
+                                                                agent.id,
+                                                              )
+                                                      ? effectiveSelectedIds
+                                                      : {agent.id};
+                                                  if (group.length > 1 &&
+                                                      widget.onNodesMoved !=
+                                                          null) {
+                                                    final updates =
+                                                        <
+                                                          String,
+                                                          (double, double)
+                                                        >{};
+                                                    for (final gid in group) {
+                                                      final cur =
+                                                          _dragOverrides
+                                                              .remove(gid);
+                                                      if (cur != null) {
+                                                        updates[gid] = (
+                                                          cur.dx,
+                                                          cur.dy,
+                                                        );
+                                                      }
+                                                    }
+                                                    if (updates.isNotEmpty) {
+                                                      widget.onNodesMoved!(
+                                                        updates,
+                                                      );
+                                                    }
+                                                  } else {
+                                                    final cur = _dragOverrides
+                                                        .remove(agent.id);
+                                                    if (cur != null) {
+                                                      widget.onNodeMoved(
+                                                        agent.id,
+                                                        cur.dx,
+                                                        cur.dy,
+                                                      );
+                                                    }
+                                                  }
+                                                },
+                                              ),
+                                            )
+                                          : AgentNodeWidget(
                                       agent: agent,
                                       viewMode: widget.viewMode,
                                       selected: isNodeSelected,
                                       modelLabel:
                                           widget.agentModelLabels[agent.id],
-                                      isThinking: widget.thinkingAgentIds
-                                          .contains(agent.id),
+                                      isThinking: false,
                                       isConnectSource:
                                           agent.id == widget.connectingFromId,
                                       isConnectingMode:
@@ -1118,25 +1290,67 @@ class _CanvasEdgesPainter extends CustomPainter {
       final s = sProj.screen;
       final t = tProj.screen;
 
+      // Outer luminous glow beam + vivid rotating-gradient core beam
+      final outerBeam = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 7.0
+        ..color = AnticColors.emerald.withValues(alpha: 0.28)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7);
+      canvas.drawLine(s, t, outerBeam);
+
       final beamPaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
-        ..color = AnticColors.emerald.withValues(alpha: 0.78);
+        ..strokeWidth = 2.8
+        ..shader = LinearGradient(
+          colors: [
+            AnticColors.emerald,
+            AnticColors.heritageGold,
+            AnticColors.softEmerald,
+          ],
+        ).createShader(Rect.fromPoints(s, t));
       canvas.drawLine(s, t, beamPaint);
 
-      final pos = Offset.lerp(s, t, pulseProgress)!;
-      final haloPaint = Paint()
-        ..color = AnticColors.emerald.withValues(alpha: 0.45)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
-      canvas.drawCircle(pos, 10, haloPaint);
+      // Two staggered traveling energy comets from orchestrator -> child
+      for (final offset in const [0.0, 0.5]) {
+        final phase = (pulseProgress + offset) % 1.0;
+        final pos = Offset.lerp(s, t, phase)!;
+        final haloPaint = Paint()
+          ..color = AnticColors.emerald.withValues(alpha: 0.58)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10);
+        canvas.drawCircle(pos, 13, haloPaint);
 
-      final corePaint = Paint()..color = AnticColors.heritageGold;
-      canvas.drawCircle(pos, 4.2, corePaint);
+        final midPaint = Paint()
+          ..color = AnticColors.softEmerald.withValues(alpha: 0.9);
+        canvas.drawCircle(pos, 6.2, midPaint);
+
+        final corePaint = Paint()..color = AnticColors.heritageGold;
+        canvas.drawCircle(pos, 3.6, corePaint);
+      }
     }
   }
 
   @override
-  bool shouldRepaint(_CanvasEdgesPainter old) => true;
+  bool shouldRepaint(_CanvasEdgesPainter old) =>
+      old.pulseProgress != pulseProgress ||
+      old.viewMode != viewMode ||
+      old.treeOrientation != treeOrientation ||
+      old.center != center ||
+      old.pan != pan ||
+      old.zoom != zoom ||
+      old.yaw != yaw ||
+      old.pitch != pitch ||
+      old.radialOriginXY != radialOriginXY ||
+      old.gridCenterXY != gridCenterXY ||
+      old.gridCenterZ != gridCenterZ ||
+      old.gridFloorY != gridFloorY ||
+      old.contentSpanX != contentSpanX ||
+      old.contentSpanZ != contentSpanZ ||
+      !identical(old.agents, agents) ||
+      !identical(old.relationships, relationships) ||
+      !identical(old.activeDelegations, activeDelegations) ||
+      old.selectedAgentIds.length != selectedAgentIds.length ||
+      !old.selectedAgentIds.containsAll(selectedAgentIds) ||
+      old.projected.length != projected.length;
 }
 
 class _BulkSelectionBar extends StatelessWidget {

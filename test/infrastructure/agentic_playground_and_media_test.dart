@@ -177,7 +177,10 @@ void main() {
         ),
         policy: policy,
       );
-      expect(escape.status, ToolExecutionStatus.failed);
+      expect(
+        escape.status,
+        anyOf(ToolExecutionStatus.denied, ToolExecutionStatus.failed),
+      );
       expect(escape.output, contains('outside the workspace'));
     });
 

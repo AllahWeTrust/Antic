@@ -9,6 +9,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
 import '../../domain/agent/agent_types.dart';
+import '../../domain/model/interaction_contract.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
@@ -19,6 +20,7 @@ import '../providers.dart';
 import '../server/local_host_controller.dart';
 import '../server/workspace_sync_bus.dart';
 import '../server/workspace_sync_service.dart';
+import 'agent_execution_layer.dart';
 
 /// A model configured at the workspace level (either running directly inside
 /// ANTIC's built-in local runtime or via a configured remote provider).
@@ -191,8 +193,8 @@ class AgentPanelState {
           ((m['fw'] as num?)?.toDouble() ?? 520).clamp(320.0, 1200.0),
           ((m['fh'] as num?)?.toDouble() ?? 560).clamp(260.0, 960.0),
         ),
-        dockWidth: ((m['dw'] as num?)?.toDouble() ?? 440).clamp(300.0, 760.0),
-        dockHeight: ((m['dh'] as num?)?.toDouble() ?? 340).clamp(220.0, 620.0),
+        dockWidth: ((m['dw'] as num?)?.toDouble() ?? 440).clamp(260.0, 2400.0),
+        dockHeight: ((m['dh'] as num?)?.toDouble() ?? 340).clamp(180.0, 1600.0),
       );
     } catch (_) {
       return const AgentPanelState();
@@ -389,6 +391,7 @@ class StudioController extends Notifier<StudioState> {
   static const _uuid = Uuid();
   int _nextZ = 1;
   final List<Timer> _pulseTimers = [];
+  final Set<String> _locallyExecutingAgentIds = {};
   Timer? _remotePushDebounce;
   Timer? _wsReconnectTimer;
   Timer? _wsPingTimer;
@@ -423,11 +426,9 @@ class StudioController extends Notifier<StudioState> {
         WorkspaceSyncBus.instance.localStreamDeltaStream.listen((snap) {
       if (snap.workspaceId != workspaceId || !ref.mounted) return;
       final payload = snap.toJson();
-      // Host Desktop: broadcast live thinking/text tokens to all connected Web browsers.
-      ref
-          .read(localHostControllerProvider.notifier)
-          .broadcastStreamDelta(workspaceId, payload);
       // Remote Web/Client: relay live thinking/text tokens to Host + peer browsers over WS.
+      // (Desktop Host relays localStreamDeltaStream directly in _IoLocalHostController
+      // for ALL workspaces without duplicating WS frames.)
       final wsSock = _syncSocket;
       if (wsSock != null) {
         try {
@@ -848,6 +849,7 @@ class StudioController extends Notifier<StudioState> {
         'sidebar_expanded',
       );
       final viewRaw = await _repo.readStudioPref(workspaceId, 'view_mode');
+      final secRaw = await _repo.readStudioPref(workspaceId, 'active_section');
       if (!ref.mounted) return;
       final delegationThinking = <String>{
         for (final d in state.activeDelegations) ...[
@@ -857,10 +859,18 @@ class StudioController extends Notifier<StudioState> {
       };
       final syncedThinking = <String>{
         ...delegationThinking,
+        ..._locallyExecutingAgentIds,
         ...reconciled.thinkingIds,
       };
+      final liveAgents = [
+        for (final a in agents)
+          _locallyExecutingAgentIds.contains(a.id) &&
+                  a.status != AgentStatus.active
+              ? a.copyWith(status: AgentStatus.active)
+              : a,
+      ];
       state = state.copyWith(
-        agents: agents,
+        agents: liveAgents,
         agentModelLabels: modelLabels,
         relationships: rels,
         thinkingAgentIds: syncedThinking,
@@ -868,6 +878,7 @@ class StudioController extends Notifier<StudioState> {
         sidebarEdgeOffset: double.tryParse(edgeOffsetRaw ?? ''),
         sidebarExpanded: expRaw != null ? expRaw == 'true' : null,
         viewMode: viewRaw != null ? HierarchyViewMode.fromWire(viewRaw) : null,
+        activeSection: secRaw != null ? _parseStudioSection(secRaw) : null,
       );
       for (final a in agents) {
         ref.invalidate(agentResourcesProvider(a.id));
@@ -900,6 +911,7 @@ class StudioController extends Notifier<StudioState> {
         'sidebar_expanded',
       );
       final viewRaw = await _repo.readStudioPref(workspaceId, 'view_mode');
+      final secRaw = await _repo.readStudioPref(workspaceId, 'active_section');
       final panelRaw = await _repo.readStudioPref(
         workspaceId,
         'agent_panel_prefs',
@@ -965,6 +977,9 @@ class StudioController extends Notifier<StudioState> {
         viewMode: viewRaw == null
             ? state.viewMode
             : HierarchyViewMode.fromWire(viewRaw),
+        activeSection: secRaw == null
+            ? state.activeSection
+            : _parseStudioSection(secRaw),
         sidebarDock: SidebarDockSide.fromWire(dockRaw),
         sidebarEdgeOffset:
             double.tryParse(edgeOffsetRaw ?? '')?.clamp(0.0, 1.0) ?? 0.0,
@@ -982,10 +997,16 @@ class StudioController extends Notifier<StudioState> {
 
   Future<void> refresh() => _load();
 
+  /// Reloads Studio state from the local Drift repository WITHOUT pulling a
+  /// stale snapshot from a remote server (safe immediately after local tool
+  /// mutations before the debounced sync push completes).
+  Future<void> reloadLocal() => _reloadFromLocalRepo();
+
   /// Loads one of the curated templates from [AgentTemplateCatalog].
   Future<void> loadTemplate(String templateId) async {
     await AgentTemplateCatalog.applyTemplate(_repo, workspaceId, templateId);
-    await _load();
+    await _reloadFromLocalRepo();
+    _scheduleRemotePush();
   }
 
   Future<void> addWorkspaceModel({
@@ -1020,8 +1041,23 @@ class StudioController extends Notifier<StudioState> {
     );
   }
 
-  void setSection(StudioSection section) =>
-      state = state.copyWith(activeSection: section);
+  static StudioSection _parseStudioSection(String raw) => switch (raw.trim().toLowerCase()) {
+    'models' => StudioSection.models,
+    'workspace' => StudioSection.workspace,
+    'settings' => StudioSection.settings,
+    _ => StudioSection.agentStudio,
+  };
+
+  void setSection(StudioSection section) {
+    state = state.copyWith(activeSection: section);
+    final wire = switch (section) {
+      StudioSection.agentStudio => 'agent_studio',
+      StudioSection.models => 'models',
+      StudioSection.workspace => 'workspace',
+      StudioSection.settings => 'settings',
+    };
+    unawaited(_repo.writeStudioPref(workspaceId, 'active_section', wire));
+  }
 
   Future<void> setViewMode(HierarchyViewMode mode) async {
     state = state.copyWith(viewMode: mode, connectingFromId: () => null);
@@ -1198,8 +1234,8 @@ class StudioController extends Notifier<StudioState> {
       floatingOffset: floatingOffset,
       floatingSize: floatingSize,
       dock: dock,
-      dockWidth: dockWidth?.clamp(300.0, 760.0),
-      dockHeight: dockHeight?.clamp(220.0, 620.0),
+      dockWidth: dockWidth?.clamp(260.0, 2400.0),
+      dockHeight: dockHeight?.clamp(180.0, 1600.0),
       maximized: dock != null ? false : state.agentPanel.maximized,
     );
     state = state.copyWith(agentPanel: nextPanel);
@@ -1212,6 +1248,7 @@ class StudioController extends Notifier<StudioState> {
       'agent_panel_prefs',
       jsonEncode(panel.toPrefsJson()),
     );
+    _scheduleRemotePush();
   }
 
   void toggleBranchCollapse(String agentId) {
@@ -1822,81 +1859,195 @@ class StudioController extends Notifier<StudioState> {
         createdAt: now,
       ),
     );
-    await _repo.saveExecutionLog(
-      AgentExecutionLog(
-        id: _uuid.v4(),
-        agentId: fromAgentId,
-        workspaceId: workspaceId,
-        executionType: ExecutionType.agentDelegation,
-        status: ExecutionStatus.completed,
-        summary: 'Delegated to ${toAgent?.name ?? toAgentId}: $prompt',
-        startedAt: now,
-        completedAt: DateTime.now(),
-        durationMs: DateTime.now().difference(now).inMilliseconds,
-        peerAgentId: toAgentId,
-        eventsJson: jsonEncode([
-          'Delegated task to ${toAgent?.name ?? toAgentId}',
-          'Conversation thread: $convId',
-        ]),
-      ),
-    );
-    await _repo.saveExecutionLog(
-      AgentExecutionLog(
-        id: _uuid.v4(),
-        agentId: toAgentId,
-        workspaceId: workspaceId,
-        executionType: ExecutionType.agentDelegation,
-        status: ExecutionStatus.completed,
-        summary: 'Received task from ${fromAgent?.name ?? fromAgentId}: $prompt',
-        startedAt: now,
-        completedAt: DateTime.now(),
-        durationMs: DateTime.now().difference(now).inMilliseconds,
-        peerAgentId: fromAgentId,
-        eventsJson: jsonEncode([
-          'Received delegated prompt from ${fromAgent?.name ?? fromAgentId}',
-          'Conversation thread: $convId',
-        ]),
-      ),
-    );
-    if (!ref.mounted) return convId;
-    ref.invalidate(agentResourcesProvider(fromAgentId));
-    ref.invalidate(agentResourcesProvider(toAgentId));
-    _scheduleRemotePush();
-
-    // Trigger live delegation edge pulse + thinking rings on canvas.
+    // Trigger live delegation energy pulse + thinking rings on canvas IMMEDIATELY
+    // and keep them pulsing across Radial, Tree, and Graph for the entire
+    // duration while the subordinate agent actually runs!
     final pulseId = _uuid.v4();
-    state = state.copyWith(
-      thinkingAgentIds: {...state.thinkingAgentIds, fromAgentId, toAgentId},
-      activeDelegations: [
-        ...state.activeDelegations,
-        ActiveDelegation(
-          id: pulseId,
-          sourceAgentId: fromAgentId,
-          targetAgentId: toAgentId,
-          label: prompt,
-        ),
-      ],
-    );
-
-    late final Timer timer;
-    timer = Timer(const Duration(seconds: 4), () {
-      _pulseTimers.remove(timer);
-      if (!ref.mounted) return;
-      final remaining = state.activeDelegations
-          .where((d) => d.id != pulseId)
-          .toList(growable: false);
-      final stillThinking = <String>{
-        for (final d in remaining) ...[d.sourceAgentId, d.targetAgentId],
-        for (final a in state.agents)
-          if (a.status == AgentStatus.active) a.id,
-      };
+    if (ref.mounted) {
       state = state.copyWith(
-        activeDelegations: remaining,
-        thinkingAgentIds: stillThinking,
+        thinkingAgentIds: {...state.thinkingAgentIds, fromAgentId, toAgentId},
+        activeDelegations: [
+          ...state.activeDelegations,
+          ActiveDelegation(
+            id: pulseId,
+            sourceAgentId: fromAgentId,
+            targetAgentId: toAgentId,
+            label: prompt,
+          ),
+        ],
       );
-    });
-    _pulseTimers.add(timer);
-    return convId;
+    }
+    if (toAgent != null) {
+      await _repo.saveAgent(toAgent.copyWith(status: AgentStatus.active));
+      _scheduleRemotePush();
+    }
+
+    String childReplyText = '';
+    String? execErr;
+    var childExecStatus = ExecutionStatus.completed;
+    String? childModelRef;
+    final execStart = DateTime.now();
+
+    try {
+      final modelRepo = ref.read(modelRepositoryProvider);
+      final models = await modelRepo.listModels(workspaceId);
+      final providers = await modelRepo.listProviders(workspaceId);
+      final matchedModel = (toRes.brain.primaryModelId != null
+              ? models
+                  .where((m) => m.id == toRes.brain.primaryModelId)
+                  .firstOrNull
+              : null) ??
+          models
+              .where(
+                (m) =>
+                    m.modelIdentifier == toRes.brain.modelName ||
+                    m.name == toRes.brain.modelName,
+              )
+              .firstOrNull ??
+          models.firstOrNull;
+      final provider = matchedModel?.providerConnectionId == null
+          ? providers.firstOrNull
+          : (providers
+                  .where((p) => p.id == matchedModel!.providerConnectionId)
+                  .firstOrNull ??
+              providers.firstOrNull);
+
+      if (toAgent != null && matchedModel != null && provider != null) {
+        childModelRef = matchedModel.modelIdentifier;
+        final convMessages = await _repo.listMessages(convId);
+        final history = [
+          for (final m in convMessages.where((m) => m.role != 'error'))
+            m.role == 'assistant'
+                ? AnticInteractionMessage.agent(m.content)
+                : AnticInteractionMessage.human(m.content),
+        ];
+        final effort = toRes.brain.reasoningMode.trim();
+        final reasoningCfg = AnticReasoningConfig(
+          enabled: effort.isNotEmpty && effort.toLowerCase() != 'off',
+          effort: effort.isEmpty ? 'Low' : effort,
+        );
+        final execLayer = AgentExecutionLayer(
+          gateway: ref.read(modelProviderGatewayProvider),
+          toolExecutor: BuiltinAgentToolExecutor(_repo),
+          repo: _repo,
+        );
+        final ws = await ref
+            .read(workspaceRepositoryProvider)
+            .findById(workspaceId)
+            .catchError((_) => null);
+        final turn = await execLayer.runTurn(
+          agent: toAgent,
+          model: matchedModel,
+          provider: provider,
+          resources: toRes,
+          initialMessages: history,
+          reasoning: reasoningCfg,
+          stream: true,
+          workspaceName: ws?.name ?? '',
+          workspaceAgents: state.agents,
+        );
+        final rawText = turn.finalResponse.text.trim();
+        final rawReason = turn.finalResponse.reasoningText.trim();
+        final storedReply = rawReason.isNotEmpty && !rawText.contains('<think>')
+            ? '<think>$rawReason</think>\n$rawText'
+            : rawText;
+        childReplyText = rawText.isNotEmpty
+            ? rawText
+            : 'Delegated task completed by ${toAgent.name}.';
+        await _repo.addMessage(
+          AgentMessage(
+            id: _uuid.v4(),
+            conversationId: convId,
+            role: 'assistant',
+            content: storedReply.isNotEmpty ? storedReply : childReplyText,
+            createdAt: DateTime.now(),
+          ),
+        );
+      } else {
+        childReplyText =
+            'Delegated task recorded for ${toAgent?.name ?? toAgentId} (no connected model assigned yet).';
+      }
+    } catch (e) {
+      childExecStatus = ExecutionStatus.failed;
+      execErr = e.toString().replaceFirst('Exception: ', '');
+      childReplyText = 'Subordinate agent ${toAgent?.name ?? toAgentId} error: $execErr';
+    } finally {
+      final elapsedMs = DateTime.now().difference(execStart).inMilliseconds;
+      await _repo.saveExecutionLog(
+        AgentExecutionLog(
+          id: _uuid.v4(),
+          agentId: fromAgentId,
+          workspaceId: workspaceId,
+          executionType: ExecutionType.agentDelegation,
+          status: childExecStatus,
+          summary: 'Delegated to ${toAgent?.name ?? toAgentId}: $prompt',
+          startedAt: now,
+          completedAt: DateTime.now(),
+          durationMs: elapsedMs,
+          peerAgentId: toAgentId,
+          modelRef: childModelRef,
+          errorDetail: execErr,
+          eventsJson: jsonEncode([
+            'Delegated task to ${toAgent?.name ?? toAgentId}',
+            'Conversation thread: $convId',
+          ]),
+        ),
+      );
+      await _repo.saveExecutionLog(
+        AgentExecutionLog(
+          id: _uuid.v4(),
+          agentId: toAgentId,
+          workspaceId: workspaceId,
+          executionType: ExecutionType.agentDelegation,
+          status: childExecStatus,
+          summary: 'Executed task from ${fromAgent?.name ?? fromAgentId}: $prompt',
+          startedAt: now,
+          completedAt: DateTime.now(),
+          durationMs: elapsedMs,
+          peerAgentId: fromAgentId,
+          modelRef: childModelRef,
+          errorDetail: execErr,
+          eventsJson: jsonEncode([
+            'Received & executed delegated prompt from ${fromAgent?.name ?? fromAgentId}',
+            'Conversation thread: $convId',
+          ]),
+        ),
+      );
+      if (toAgent != null) {
+        final freshTo = await _repo.findById(toAgentId);
+        if (freshTo != null) {
+          await _repo.saveAgent(
+            freshTo.copyWith(
+              status: childExecStatus == ExecutionStatus.failed
+                  ? AgentStatus.error
+                  : AgentStatus.idle,
+            ),
+          );
+        }
+      }
+      if (ref.mounted) {
+        // Stop the live delegation energy beam & subordinate thinking ring the
+        // exact moment delegation completes (strictly active ONLY while running).
+        final remaining = state.activeDelegations
+            .where((d) => d.id != pulseId)
+            .toList(growable: false);
+        final stillThinking = <String>{
+          ..._locallyExecutingAgentIds,
+          for (final d in remaining) ...[d.sourceAgentId, d.targetAgentId],
+          for (final a in state.agents)
+            if (a.status == AgentStatus.active && a.id != toAgentId) a.id,
+        };
+        state = state.copyWith(
+          activeDelegations: remaining,
+          thinkingAgentIds: stillThinking,
+        );
+        ref.invalidate(agentResourcesProvider(fromAgentId));
+        ref.invalidate(agentResourcesProvider(toAgentId));
+        _scheduleRemotePush();
+      }
+    }
+
+    return '[${toAgent?.name ?? toAgentId} response] $childReplyText';
   }
 
   final Map<String, Future<void>> _statusSaveQueues = {};
@@ -1917,10 +2068,13 @@ class StudioController extends Notifier<StudioState> {
     };
     final nextThinking = {...state.thinkingAgentIds};
     if (isRunning) {
+      _locallyExecutingAgentIds.add(agentId);
       nextThinking.add(agentId);
     } else {
+      _locallyExecutingAgentIds.remove(agentId);
       nextThinking.remove(agentId);
       nextThinking.addAll(stillFromDelegations);
+      nextThinking.addAll(_locallyExecutingAgentIds);
     }
     AgentEntity? updatedAgent;
     final nextAgents = <AgentEntity>[
