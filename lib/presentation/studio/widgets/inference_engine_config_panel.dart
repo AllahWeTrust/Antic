@@ -590,6 +590,7 @@ Future<void> showInferenceEngineConfigDialog({
                           ),
                         ),
                         IconButton(
+                          tooltip: 'Close',
                           icon: const Icon(Icons.close_rounded, size: 18),
                           onPressed: () => Navigator.of(ctx).pop(),
                         ),

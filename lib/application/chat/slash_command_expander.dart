@@ -96,7 +96,7 @@ abstract final class AnticSlashCommandExpander {
             ? skill.instructions.trim()
             : skill.description.trim();
         directives.add(
-          '[Active Skill "/$token" — ${skill.name}]: ${instr.isNotEmpty ? instr : 'Apply this skill carefully to the user request.'}',
+          '[Active Skill "/$token" — ${skill.name} (prompt instruction only — apply directly in your audit/reply; NEVER run it as a shell command and do NOT re-save skills.json)]: ${instr.isNotEmpty ? instr : 'Apply this skill carefully to the user request.'}',
         );
         continue;
       }

@@ -17,6 +17,8 @@ class PlatformTtsService implements TtsService {
   final _ctrl = StreamController<TtsPlaybackState>.broadcast();
   TtsPlaybackState _state = const TtsPlaybackState();
   Process? _winWorker;
+  Future<Process>? _winWorkerStarting;
+  Future<void> _winWriteChain = Future<void>.value();
   Process? _unixProc;
   List<TtsVoice>? _cachedVoices;
 
@@ -54,13 +56,17 @@ class PlatformTtsService implements TtsService {
           '-WindowStyle',
           'Hidden',
           '-Command',
-          'Add-Type -AssemblyName System.Speech; '
+          '\$ProgressPreference = "SilentlyContinue"; '
+              '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; '
+              'Add-Type -AssemblyName System.Speech; '
               '\$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
               '\$s.GetInstalledVoices() | Where-Object { \$_.Enabled } | '
               'ForEach-Object { "\$(\$_.VoiceInfo.Name)|\$(\$_.VoiceInfo.Culture.Name)" }',
         ]);
         unawaited(proc.stderr.drain<void>());
-        final outFut = utf8.decoder.bind(proc.stdout).join();
+        final outFut = const Utf8Decoder(allowMalformed: true)
+            .bind(proc.stdout)
+            .join();
         final exitCode = await proc.exitCode.timeout(
           const Duration(seconds: 6),
           onTimeout: () {
@@ -122,10 +128,55 @@ class PlatformTtsService implements TtsService {
 
   Future<Process> _ensureWindowsWorker() async {
     if (_winWorker != null) return _winWorker!;
+    if (_winWorkerStarting != null) return _winWorkerStarting!;
+    final starting = _spawnWindowsWorker();
+    _winWorkerStarting = starting;
+    try {
+      return await starting;
+    } finally {
+      if (_winWorkerStarting == starting) {
+        _winWorkerStarting = null;
+      }
+    }
+  }
+
+  /// Serializes all stdin writes/flushes to `_winWorker` so concurrent
+  /// `speak()`, `pause()`, `resume()`, and `stop()` calls can NEVER throw
+  /// `Bad state: StreamSink is bound to a stream`.
+  Future<void> _sendWinCommand(
+    Process worker,
+    Map<String, dynamic> payload,
+  ) {
+    final prev = _winWriteChain;
+    final next = prev.then((_) async {
+      if (_winWorker != worker) return;
+      try {
+        worker.stdin.writeln(jsonEncode(payload));
+        final flushFut = worker.stdin.flush();
+        unawaited(flushFut.catchError((_) {}));
+        await flushFut.timeout(const Duration(milliseconds: 600));
+      } catch (_) {
+        // Pipe broken or busy — kill worker cleanly so audio never hangs.
+        if (_winWorker == worker) {
+          _winWorker = null;
+        }
+        try {
+          worker.kill();
+        } catch (_) {}
+      }
+    });
+    _winWriteChain = next.catchError((_) {});
+    return next;
+  }
+
+  Future<Process> _spawnWindowsWorker() async {
     // Run synchronous SpeechSynthesizer.Speak() on a background thread with a
     // monotonic generation counter so {"event":"done"} fires deterministically
     // on every utterance without requiring a Win32/WPF message loop.
     const script = r'''
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -ReferencedAssemblies System.Speech -TypeDefinition @"
 using System;
 using System.Threading;
@@ -191,7 +242,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
   try {
     $cmd = $line | ConvertFrom-Json
     switch ($cmd.cmd) {
-      "speak"  { $tts.Speak([string]$cmd.text, [string]$cmd.voice, [int]$cmd.rate) }
+      "speak"  {
+        $txt = if ($cmd.textB64) { [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$cmd.textB64)) } else { [string]$cmd.text }
+        $tts.Speak($txt, [string]$cmd.voice, [int]$cmd.rate)
+      }
       "pause"  { $tts.Pause() }
       "resume" { $tts.Resume() }
       "stop"   { $tts.Stop() }
@@ -212,9 +266,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     unawaited(proc.stderr.drain<void>());
     _winWorker = proc;
     proc.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
-        .listen((line) {
+        .listen(
+          (line) {
           final t = line.trim();
           if (t.isEmpty) return;
           try {
@@ -307,17 +362,18 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
       } else if (Platform.isWindows) {
         final worker = await _ensureWindowsWorker();
+        if (_state.activeMessageId != messageId ||
+            _state.status != TtsPlaybackStatus.playing) {
+          return;
+        }
         // Map 0.5x..2.0x to Windows SpeechSynthesizer Rate -5..+5
         final winRate = ((clampedRate - 1.0) * 5).round().clamp(-5, 5);
-        worker.stdin.writeln(
-          jsonEncode({
-            'cmd': 'speak',
-            'text': cleaned,
-            'voice': voiceId ?? _state.selectedVoiceId ?? '',
-            'rate': winRate,
-          }),
-        );
-        await worker.stdin.flush();
+        await _sendWinCommand(worker, {
+          'cmd': 'speak',
+          'textB64': base64Encode(utf8.encode(cleaned)),
+          'voice': voiceId ?? _state.selectedVoiceId ?? '',
+          'rate': winRate,
+        });
       } else if (Platform.isMacOS) {
         _unixProc?.kill();
         final wpm = (180 * clampedRate).round();
@@ -379,9 +435,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       return;
     }
     if (!kIsWeb && Platform.isWindows && _winWorker != null) {
-      _winWorker!.stdin.writeln(jsonEncode({'cmd': 'pause'}));
-      await _winWorker!.stdin.flush();
+      final worker = _winWorker!;
       _emit(_state.copyWith(status: TtsPlaybackStatus.paused));
+      await _sendWinCommand(worker, const {'cmd': 'pause'});
     } else {
       await stop();
     }
@@ -396,22 +452,16 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       return;
     }
     if (!kIsWeb && Platform.isWindows && _winWorker != null) {
-      _winWorker!.stdin.writeln(jsonEncode({'cmd': 'resume'}));
-      await _winWorker!.stdin.flush();
+      final worker = _winWorker!;
       _emit(_state.copyWith(status: TtsPlaybackStatus.playing));
+      await _sendWinCommand(worker, const {'cmd': 'resume'});
     }
   }
 
   @override
   Future<void> stop() async {
-    if (kIsWeb) {
-      await WebSpeechBridge.stopTts();
-    } else if (Platform.isWindows && _winWorker != null) {
-      _winWorker!.stdin.writeln(jsonEncode({'cmd': 'stop'}));
-      await _winWorker!.stdin.flush();
-    }
-    _unixProc?.kill();
-    _unixProc = null;
+    // Emit idle immediately so UI stop indicators respond with zero latency
+    // and concurrent rapid taps never race.
     _emit(
       _state.copyWith(
         status: TtsPlaybackStatus.idle,
@@ -419,6 +469,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         errorMessage: () => null,
       ),
     );
+    if (kIsWeb) {
+      await WebSpeechBridge.stopTts();
+    } else if (Platform.isWindows && _winWorker != null) {
+      final worker = _winWorker!;
+      await _sendWinCommand(worker, const {'cmd': 'stop'});
+    }
+    _unixProc?.kill();
+    _unixProc = null;
   }
 
   @override

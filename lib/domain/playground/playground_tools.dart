@@ -14,8 +14,8 @@ enum PlaygroundMode {
   final String label;
 
   static PlaygroundMode fromWire(String? v) => PlaygroundMode.values.firstWhere(
-    (e) => e.wireName == v,
-    orElse: () => PlaygroundMode.rawModel,
+    (e) => e.wireName == v || e.name == v,
+    orElse: () => PlaygroundMode.agentic,
   );
 }
 

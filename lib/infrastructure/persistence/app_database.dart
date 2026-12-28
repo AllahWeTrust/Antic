@@ -481,6 +481,98 @@ class GeneratedMediaItems extends Table {
   Set<Column> get primaryKey => {id};
 }
 
+/// Individual AI request usage accounting records (schema v13).
+/// Separate from conversation content, linked via `taskId` and `messageId`.
+@DataClassName('AiUsageRecordRow')
+@TableIndex(name: 'idx_usage_ws_time', columns: {#workspaceId, #createdAt})
+@TableIndex(name: 'idx_usage_task', columns: {#taskId, #createdAt})
+@TableIndex(name: 'idx_usage_message', columns: {#messageId})
+@TableIndex(name: 'idx_usage_model', columns: {#modelId, #createdAt})
+class AiUsageRecords extends Table {
+  TextColumn get id => text()();
+  TextColumn get workspaceId => text()();
+  TextColumn get agentId => text().nullable()();
+  TextColumn get agentName => text().withDefault(const Constant(''))();
+  TextColumn get taskId => text()();
+  TextColumn get taskTitle => text().withDefault(const Constant(''))();
+  TextColumn get taskCategory => text().withDefault(const Constant('agent_chat'))();
+  TextColumn get messageId => text().nullable()();
+  TextColumn get modelId => text()();
+  TextColumn get modelName => text()();
+  TextColumn get modelIdentifier => text()();
+  TextColumn get providerId => text()();
+  TextColumn get providerName => text()();
+  TextColumn get providerKind => text()();
+  BoolColumn get isLocal => boolean().withDefault(const Constant(false))();
+  IntColumn get iterationNumber => integer().withDefault(const Constant(1))();
+  IntColumn get inputTokens => integer().withDefault(const Constant(0))();
+  IntColumn get outputTokens => integer().withDefault(const Constant(0))();
+  IntColumn get reasoningTokens => integer().withDefault(const Constant(0))();
+  IntColumn get cachedTokens => integer().withDefault(const Constant(0))();
+  IntColumn get imageCount => integer().withDefault(const Constant(0))();
+  RealColumn get audioSeconds => real().withDefault(const Constant(0.0))();
+  RealColumn get videoSeconds => real().withDefault(const Constant(0.0))();
+  IntColumn get toolCallsCount => integer().withDefault(const Constant(0))();
+  TextColumn get toolNamesJson => text().withDefault(const Constant('[]'))();
+  RealColumn get toolCostUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get apiCostUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get totalCostUsd => real().withDefault(const Constant(0.0))();
+  TextColumn get costSource => text().withDefault(const Constant('unknown'))();
+  TextColumn get usageSource => text().withDefault(const Constant('unknown'))();
+  TextColumn get pricingSnapshotJson => text().withDefault(const Constant('{}'))();
+  IntColumn get durationMs => integer().withDefault(const Constant(0))();
+  TextColumn get status => text().withDefault(const Constant('completed'))();
+  TextColumn get errorMessage => text().nullable()();
+  IntColumn get createdAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// Provider-specific pricing rates and historical snapshots (schema v13).
+@DataClassName('ModelPricingRateRow')
+@TableIndex(name: 'idx_pricing_provider', columns: {#providerKind, #effectiveFrom})
+class ModelPricingRates extends Table {
+  TextColumn get id => text()();
+  TextColumn get providerKind => text()();
+  TextColumn get modelPattern => text()();
+  RealColumn get inputPer1MTokensUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get outputPer1MTokensUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get cachedInputPer1MTokensUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get reasoningPer1MTokensUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get imageCostUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get audioPerMinuteUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get videoPerSecondUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get toolCallCostUsd => real().withDefault(const Constant(0.0))();
+  RealColumn get localComputePer1MTokensUsd => real().withDefault(const Constant(0.0))();
+  IntColumn get effectiveFrom => integer()();
+  TextColumn get notes => text().withDefault(const Constant(''))();
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// Backend-enforced budget spending limits across Global/Model/Agent/Task (schema v13).
+@DataClassName('UsageBudgetRuleRow')
+@TableIndex(name: 'idx_budget_ws_scope', columns: {#workspaceId, #scope})
+class UsageBudgetRules extends Table {
+  TextColumn get id => text()();
+  TextColumn get workspaceId => text()();
+  TextColumn get scope => text()();
+  TextColumn get targetId => text().withDefault(const Constant('*'))();
+  TextColumn get targetLabel => text().withDefault(const Constant('All'))();
+  TextColumn get period => text().withDefault(const Constant('monthly'))();
+  RealColumn get limitUsd => real()();
+  TextColumn get policy => text().withDefault(const Constant('pause_and_notify'))();
+  TextColumn get fallbackModelId => text().nullable()();
+  BoolColumn get enabled => boolean().withDefault(const Constant(true))();
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
 @DriftDatabase(
   tables: [
     Workspaces,
@@ -506,6 +598,9 @@ class GeneratedMediaItems extends Table {
     SpeechProviderConnections,
     WorkspaceSpeechSettingsTable,
     GeneratedMediaItems,
+    AiUsageRecords,
+    ModelPricingRates,
+    UsageBudgetRules,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -525,7 +620,7 @@ class AppDatabase extends _$AppDatabase {
   );
 
   @override
-  int get schemaVersion => 12;
+  int get schemaVersion => 13;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -675,6 +770,11 @@ class AppDatabase extends _$AppDatabase {
             modelPlaygroundMessages.toolEventsJson,
           );
         }
+      }
+      if (from < 13) {
+        await m.createTable(aiUsageRecords);
+        await m.createTable(modelPricingRates);
+        await m.createTable(usageBudgetRules);
       }
     },
     beforeOpen: (details) async {

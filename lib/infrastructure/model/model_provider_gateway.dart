@@ -9,6 +9,7 @@ import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/model/universal_connector.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../network/web_stream_client.dart';
 import 'provider_request_templates.dart';
 import 'universal_connector_engine.dart';
@@ -384,6 +385,7 @@ class ModelProviderGateway {
     try {
       if (shouldStream) {
         Stream<List<int>>? stream;
+        double? streamHeaderCostUsd;
         if (kIsWeb) {
           // Retry once on transient initial browser fetch network drops
           // (e.g. stale HTTP/2 connection reset before any response headers).
@@ -434,10 +436,21 @@ class ModelProviderGateway {
           );
           statusCode = res.statusCode;
           stream = res.data?.stream;
+          final headerCost = _extractHeaderCostUsd(res.headers);
+          if (headerCost != null) {
+            streamHeaderCostUsd = headerCost;
+          }
         }
         final textBuf = StringBuffer();
         final reasoningBuf = StringBuffer();
         final toolCalls = <AnticToolCall>[];
+        final generatedImages = <AnticGeneratedImage>[];
+        var streamUsage = streamHeaderCostUsd != null
+            ? AnticTokenUsage(
+                providerReported: true,
+                providerReportedCostUsd: streamHeaderCostUsd,
+              )
+            : const AnticTokenUsage();
         var finishReason = 'completed';
 
         if (stream != null) {
@@ -525,6 +538,16 @@ class ModelProviderGateway {
                   reasoningBuf.clear();
                 case AnticStreamEventType.toolCall:
                   if (ev.toolCall != null) toolCalls.add(ev.toolCall!);
+                case AnticStreamEventType.mediaGenerating:
+                  break;
+                case AnticStreamEventType.mediaGenerated:
+                  if (ev.mediaImage != null) {
+                    generatedImages.add(ev.mediaImage!);
+                  }
+                case AnticStreamEventType.usage:
+                  if (ev.usage != null) {
+                    streamUsage = streamUsage.merge(ev.usage!);
+                  }
                 case AnticStreamEventType.done:
                   if (ev.finishReason != null) {
                     finishReason = ev.finishReason!;
@@ -611,11 +634,18 @@ class ModelProviderGateway {
           }
         }
 
+        final finalStreamUsage = generatedImages.isNotEmpty
+            ? streamUsage.merge(
+                AnticTokenUsage(imageCount: generatedImages.length),
+              )
+            : streamUsage;
         final normalized = AnticInteractionResponse(
           text: textBuf.toString().trim(),
           reasoningText: reasoningBuf.toString().trim(),
           toolCalls: toolCalls,
+          generatedImages: generatedImages,
           finishReason: finishReason,
+          usage: finalStreamUsage,
         );
         _recordInspection(
           RequestInspectionRecord(
@@ -656,12 +686,31 @@ class ModelProviderGateway {
         ),
       );
       statusCode = res.statusCode;
-      final normalized = connectorDef != null
+      final parsedResp = connectorDef != null
           ? UniversalConnectorEngine.parseResponse(
               res.data ?? const {},
               connectorDef,
             )
           : template.parseResponse(res.data ?? const {});
+      final headerCost = _extractHeaderCostUsd(res.headers);
+      final normalized = (headerCost != null &&
+              parsedResp.usage.providerReportedCostUsd == null)
+          ? AnticInteractionResponse(
+              text: parsedResp.text,
+              reasoningText: parsedResp.reasoningText,
+              toolCalls: parsedResp.toolCalls,
+              generatedImages: parsedResp.generatedImages,
+              structuredOutput: parsedResp.structuredOutput,
+              finishReason: parsedResp.finishReason,
+              usage: parsedResp.usage.merge(
+                AnticTokenUsage(
+                  providerReported: true,
+                  providerReportedCostUsd: headerCost,
+                ),
+              ),
+              rawProviderMetadata: parsedResp.rawProviderMetadata,
+            )
+          : parsedResp;
       _recordInspection(
         RequestInspectionRecord(
           id: _uuid.v4(),
@@ -772,6 +821,374 @@ class ModelProviderGateway {
       ),
     );
     return response.text;
+  }
+
+  static double? _extractHeaderCostUsd(Headers? headers) {
+    if (headers == null) return null;
+    for (final name in const [
+      'x-litellm-response-cost',
+      'x-cost-usd',
+      'x-billing-cost',
+      'x-response-cost',
+      'x-openai-cost',
+    ]) {
+      final raw = headers.value(name)?.trim();
+      if (raw != null && raw.isNotEmpty) {
+        final v = double.tryParse(raw);
+        if (v != null && v >= 0) return v;
+      }
+    }
+    return null;
+  }
+
+  static bool _isLocalOrPrivateEndpoint(String url) {
+    final trimmed = url.trim().toLowerCase();
+    if (trimmed.isEmpty) return true;
+    final host = Uri.tryParse(trimmed)?.host.toLowerCase() ?? '';
+    if (host.isEmpty ||
+        host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == '::1' ||
+        host == '0.0.0.0' ||
+        host.endsWith('.local') ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.')) {
+      return true;
+    }
+    final m172 = RegExp(r'^172\.(\d+)\.').firstMatch(host);
+    if (m172 != null) {
+      final second = int.tryParse(m172.group(1)!) ?? 0;
+      if (second >= 16 && second <= 31) return true;
+    }
+    return false;
+  }
+
+  /// Queries a connected third-party provider's REAL billing / credits API
+  /// directly from the provider's servers (OpenRouter `/credits`, DeepSeek
+  /// `/user/balance`, OpenAI `/organization/costs`, Anthropic
+  /// `/organizations/cost_report`) instead of guessing costs locally.
+  Future<ProviderBillingSnapshot> fetchProviderBilling(
+    ProviderConnection raw,
+  ) async {
+    final now = DateTime.now();
+    final isLocalKind =
+        raw.kind == ProviderKind.ollama ||
+        raw.kind == ProviderKind.lmStudio ||
+        raw.kind == ProviderKind.comfyUi ||
+        raw.kind == ProviderKind.anticManagedRuntime;
+    if (isLocalKind || _isLocalOrPrivateEndpoint(raw.endpointUrl)) {
+      return ProviderBillingSnapshot(
+        providerId: raw.id,
+        providerName: raw.name,
+        providerKind: raw.kind.wireName,
+        endpointUrl: raw.endpointUrl,
+        syncedAt: now,
+        billingSource: 'Self-Hosted / Free',
+        isSelfHostedFree: true,
+        statusMessage: 'Local or self-hosted endpoint (\$0.00).',
+      );
+    }
+
+    final resolved = await _resolveProvider(raw);
+    final p = resolved.provider;
+    final proxyHeaders = resolved.extraHeaders;
+    final base = p.endpointUrl.trim().replaceAll(RegExp(r'/$'), '');
+    final key = p.apiKey.trim();
+    final lowerBase = base.toLowerCase();
+    final lowerName = p.name.toLowerCase();
+
+    try {
+      // 1. OpenRouter: GET /credits returns live total_credits + total_usage in USD
+      if (p.kind == ProviderKind.openRouter ||
+          lowerBase.contains('openrouter.ai')) {
+        final res = await _dio.get<Map<String, dynamic>>(
+          '$base/credits',
+          options: Options(
+            headers: {
+              ...proxyHeaders,
+              if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+            },
+            receiveTimeout: const Duration(seconds: 15),
+          ),
+        );
+        final data =
+            (res.data?['data'] as Map<String, dynamic>?) ??
+            res.data ??
+            const <String, dynamic>{};
+        final totalCredits = (data['total_credits'] as num?)?.toDouble();
+        final totalUsage = (data['total_usage'] as num?)?.toDouble();
+        final remaining = (totalCredits != null && totalUsage != null)
+            ? (totalCredits - totalUsage).clamp(0.0, double.infinity)
+            : null;
+        return ProviderBillingSnapshot(
+          providerId: raw.id,
+          providerName: raw.name,
+          providerKind: raw.kind.wireName,
+          endpointUrl: raw.endpointUrl,
+          syncedAt: now,
+          billingSource: 'OpenRouter Credits API',
+          accountCreditsUsd: totalCredits,
+          accountSpendUsd: totalUsage,
+          accountRemainingUsd: remaining,
+          statusMessage: 'Live credits & usage synced from OpenRouter.',
+        );
+      }
+
+      // 2. DeepSeek: GET /user/balance returns exact live account balance
+      if (lowerBase.contains('deepseek') || lowerName.contains('deepseek')) {
+        final res = await _dio.get<Map<String, dynamic>>(
+          '$base/user/balance',
+          options: Options(
+            headers: {
+              ...proxyHeaders,
+              if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+            },
+            receiveTimeout: const Duration(seconds: 15),
+          ),
+        );
+        final infos = (res.data?['balance_infos'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        final primary = infos.firstOrNull;
+        final totalBal = primary == null
+            ? null
+            : double.tryParse(primary['total_balance']?.toString() ?? '');
+        final currency = primary?['currency']?.toString().trim().isNotEmpty == true
+            ? primary!['currency'].toString().trim()
+            : 'USD';
+        return ProviderBillingSnapshot(
+          providerId: raw.id,
+          providerName: raw.name,
+          providerKind: raw.kind.wireName,
+          endpointUrl: raw.endpointUrl,
+          syncedAt: now,
+          billingSource: 'DeepSeek Balance API',
+          accountRemainingUsd: totalBal,
+          currency: currency,
+          statusMessage: totalBal != null
+              ? 'Live balance synced from DeepSeek ($currency ${totalBal.toStringAsFixed(2)}).'
+              : 'Connected to DeepSeek; no balance data returned.',
+        );
+      }
+
+      // 3. OpenAI: GET /organization/costs (works with Org Admin API keys)
+      if (p.kind == ProviderKind.openai || lowerBase.contains('api.openai.com')) {
+        final monthStart = DateTime.utc(now.year, now.month, 1);
+        final startSec = monthStart.millisecondsSinceEpoch ~/ 1000;
+        try {
+          final res = await _dio.get<Map<String, dynamic>>(
+            '$base/organization/costs',
+            queryParameters: {'start_time': startSec, 'limit': 31},
+            options: Options(
+              headers: {
+                ...proxyHeaders,
+                if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+              },
+              receiveTimeout: const Duration(seconds: 15),
+            ),
+          );
+          var sumUsd = 0.0;
+          final buckets = res.data?['data'] as List<dynamic>? ?? const [];
+          for (final b in buckets.whereType<Map<String, dynamic>>()) {
+            for (final item in (b['results'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()) {
+              final amt = item['amount'];
+              if (amt is Map) {
+                sumUsd += (amt['value'] as num?)?.toDouble() ?? 0.0;
+              }
+            }
+          }
+          return ProviderBillingSnapshot(
+            providerId: raw.id,
+            providerName: raw.name,
+            providerKind: raw.kind.wireName,
+            endpointUrl: raw.endpointUrl,
+            syncedAt: now,
+            billingSource: 'OpenAI Org Costs API',
+            accountSpendUsd: sumUsd,
+            statusMessage: 'Live monthly spend synced from OpenAI.',
+          );
+        } on DioException catch (e) {
+          final code = e.response?.statusCode;
+          return ProviderBillingSnapshot(
+            providerId: raw.id,
+            providerName: raw.name,
+            providerKind: raw.kind.wireName,
+            endpointUrl: raw.endpointUrl,
+            syncedAt: now,
+            billingSource: 'OpenAI Usage Tokens',
+            statusMessage: (code == 401 || code == 403)
+                ? 'Per-request tokens tracked; OpenAI org billing API requires an Admin key.'
+                : 'OpenAI billing sync unavailable (HTTP ${code ?? e.type.name}).',
+          );
+        }
+      }
+
+      // 4. Anthropic: GET /organizations/cost_report (works with Admin API keys)
+      if (p.kind == ProviderKind.anthropic ||
+          lowerBase.contains('api.anthropic.com')) {
+        final monthStart = DateTime.utc(now.year, now.month, 1).toIso8601String();
+        try {
+          final res = await _dio.get<Map<String, dynamic>>(
+            '$base/organizations/cost_report',
+            queryParameters: {'starting_at': monthStart},
+            options: Options(
+              headers: {
+                ...proxyHeaders,
+                if (key.isNotEmpty) 'x-api-key': key,
+                'anthropic-version': '2023-06-01',
+              },
+              receiveTimeout: const Duration(seconds: 15),
+            ),
+          );
+          var sumUsd = 0.0;
+          final buckets = res.data?['data'] as List<dynamic>? ?? const [];
+          for (final b in buckets.whereType<Map<String, dynamic>>()) {
+            for (final item in (b['results'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()) {
+              final amt = double.tryParse(item['amount']?.toString() ?? '');
+              if (amt != null) sumUsd += amt / 100.0; // Anthropic reports cents
+            }
+          }
+          return ProviderBillingSnapshot(
+            providerId: raw.id,
+            providerName: raw.name,
+            providerKind: raw.kind.wireName,
+            endpointUrl: raw.endpointUrl,
+            syncedAt: now,
+            billingSource: 'Anthropic Cost Report API',
+            accountSpendUsd: sumUsd,
+            statusMessage: 'Live monthly spend synced from Anthropic.',
+          );
+        } on DioException catch (e) {
+          final code = e.response?.statusCode;
+          return ProviderBillingSnapshot(
+            providerId: raw.id,
+            providerName: raw.name,
+            providerKind: raw.kind.wireName,
+            endpointUrl: raw.endpointUrl,
+            syncedAt: now,
+            billingSource: 'Anthropic Usage Tokens',
+            statusMessage: (code == 401 || code == 403)
+                ? 'Per-request tokens tracked; Anthropic cost report API requires an Admin key.'
+                : 'Anthropic billing sync unavailable (HTTP ${code ?? e.type.name}).',
+          );
+        }
+      }
+
+      // 5. Gemini / Custom cloud endpoints without a public billing balance API
+      return ProviderBillingSnapshot(
+        providerId: raw.id,
+        providerName: raw.name,
+        providerKind: raw.kind.wireName,
+        endpointUrl: raw.endpointUrl,
+        syncedAt: now,
+        billingSource: 'Provider Per-Request Usage',
+        statusMessage: p.kind == ProviderKind.googleGemini
+            ? 'Gemini API reports exact tokens per request; billing lives in Google Cloud Billing.'
+            : 'Tracks provider-reported cost/tokens per request (no balance endpoint).',
+      );
+    } catch (e) {
+      return ProviderBillingSnapshot(
+        providerId: raw.id,
+        providerName: raw.name,
+        providerKind: raw.kind.wireName,
+        endpointUrl: raw.endpointUrl,
+        syncedAt: now,
+        billingSource: 'Provider Sync Error',
+        statusMessage: 'Could not sync billing: ${e.toString().replaceFirst('Exception: ', '')}',
+      );
+    }
+  }
+
+  /// Pulls live provider-published per-token pricing directly from OpenRouter's
+  /// live `/models` catalog (or a custom catalog URL / connected OpenRouter host)
+  /// so ANTIC never relies on stale hardcoded rates.
+  Future<List<ModelPricingRate>> fetchLiveModelPricingCatalog({
+    ProviderConnection? openRouterProvider,
+    String? catalogUrlOverride,
+  }) async {
+    final now = DateTime.now();
+    final url = (catalogUrlOverride != null && catalogUrlOverride.trim().isNotEmpty)
+        ? catalogUrlOverride.trim()
+        : (openRouterProvider != null
+              ? '${openRouterProvider.endpointUrl.trim().replaceAll(RegExp(r'/$'), '')}/models'
+              : 'https://openrouter.ai/api/v1/models');
+    final headers = <String, String>{};
+    if (openRouterProvider != null && openRouterProvider.apiKey.trim().isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${openRouterProvider.apiKey.trim()}';
+    }
+    final res = await _dio.get<Map<String, dynamic>>(
+      url,
+      options: Options(
+        headers: headers.isEmpty ? null : headers,
+        receiveTimeout: const Duration(seconds: 20),
+      ),
+    );
+    final list = res.data?['data'] as List<dynamic>? ?? const [];
+    final out = <ModelPricingRate>[];
+    for (final entry in list.whereType<Map<String, dynamic>>()) {
+      final rawId = entry['id']?.toString().trim() ?? '';
+      final pricing = entry['pricing'];
+      if (rawId.isEmpty || pricing is! Map) continue;
+      final promptPerTok = double.tryParse(pricing['prompt']?.toString() ?? '');
+      final compPerTok =
+          double.tryParse(pricing['completion']?.toString() ?? '');
+      if (promptPerTok == null || compPerTok == null) continue;
+      if (promptPerTok < 0 || compPerTok < 0) continue;
+      final cacheReadPerTok = double.tryParse(
+        pricing['input_cache_read']?.toString() ?? '',
+      );
+      final inPer1M = promptPerTok * 1000000.0;
+      final outPer1M = compPerTok * 1000000.0;
+      final cachePer1M = (cacheReadPerTok != null && cacheReadPerTok >= 0)
+          ? cacheReadPerTok * 1000000.0
+          : 0.0;
+
+      // Save exact OpenRouter ID rate
+      out.add(
+        ModelPricingRate(
+          id: 'live-sync-openrouter-$rawId',
+          providerKind: 'openrouter',
+          modelPattern: rawId,
+          inputPer1MTokensUsd: inPer1M,
+          outputPer1MTokensUsd: outPer1M,
+          cachedInputPer1MTokensUsd: cachePer1M,
+          effectiveFrom: now,
+          notes: 'Live pricing synced from provider catalog ($rawId)',
+          updatedAt: now,
+        ),
+      );
+      // Also map canonical vendor prefix (openai/*, anthropic/*, google/*, deepseek/*)
+      final slash = rawId.indexOf('/');
+      if (slash > 0) {
+        final vendor = rawId.substring(0, slash).toLowerCase();
+        final modelSlug = rawId.substring(slash + 1);
+        final mappedKind = switch (vendor) {
+          'openai' => 'openai',
+          'anthropic' => 'anthropic',
+          'google' => 'google_gemini',
+          'deepseek' => 'openai_compatible',
+          _ => null,
+        };
+        if (mappedKind != null && modelSlug.isNotEmpty) {
+          out.add(
+            ModelPricingRate(
+              id: 'live-sync-$mappedKind-$modelSlug',
+              providerKind: mappedKind,
+              modelPattern: modelSlug,
+              inputPer1MTokensUsd: inPer1M,
+              outputPer1MTokensUsd: outPer1M,
+              cachedInputPer1MTokensUsd: cachePer1M,
+              effectiveFrom: now,
+              notes: 'Live pricing synced from provider catalog ($rawId)',
+              updatedAt: now,
+            ),
+          );
+        }
+      }
+    }
+    return out;
   }
 
   /// Executes a live diagnostic request against [connection] + [def] and

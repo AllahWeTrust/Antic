@@ -53,16 +53,16 @@ enum SpeechProviderKind {
   ),
   piper(
     'piper',
-    'Piper TTS',
+    'Local Piper Neural TTS (Auto-Install)',
     isLocal: true,
     supportsStt: false,
     supportsTts: true,
     requiresApiKey: false,
-    defaultEndpoint: 'http://127.0.0.1:5000',
+    defaultEndpoint: 'http://127.0.0.1:18431',
     maturity: SpeechProviderMaturity.implementedAndTested,
     authStrategy: SpeechAuthStrategy.none,
     summary:
-        'Fast local neural TTS (MIT). Connects to a local Piper HTTP server.',
+        'Fast offline neural TTS (MIT) managed inside ANTIC.',
   ),
   kokoro(
     'kokoro',
@@ -130,16 +130,55 @@ enum SpeechProviderKind {
   ),
   fasterWhisper(
     'faster_whisper',
-    'faster-whisper',
+    'Whisper Large V3',
     isLocal: true,
     supportsStt: true,
     supportsTts: false,
     requiresApiKey: false,
-    defaultEndpoint: 'http://127.0.0.1:8000/v1',
+    defaultEndpoint: 'http://127.0.0.1:18430/v1',
     maturity: SpeechProviderMaturity.implementedAndTested,
     authStrategy: SpeechAuthStrategy.bearer,
     summary:
-        'CTranslate2 Whisper server exposing OpenAI-compatible /v1/audio/transcriptions.',
+        'OpenAI Whisper Large V3 via faster-whisper — local offline STT (MIT).',
+  ),
+  voxcpm2(
+    'voxcpm2',
+    'VoxCPM2',
+    isLocal: true,
+    supportsStt: false,
+    supportsTts: true,
+    requiresApiKey: false,
+    defaultEndpoint: 'http://127.0.0.1:18432',
+    maturity: SpeechProviderMaturity.implementedAndTested,
+    authStrategy: SpeechAuthStrategy.none,
+    summary:
+        'OpenBMB VoxCPM2 — multilingual expressive neural TTS & voice cloning (Apache 2.0), auto-installed inside ANTIC.',
+  ),
+  seamlessM4tV2(
+    'seamless_m4t_v2',
+    'SeamlessM4T v2',
+    isLocal: true,
+    supportsStt: true,
+    supportsTts: true,
+    requiresApiKey: false,
+    defaultEndpoint: 'http://127.0.0.1:18433',
+    maturity: SpeechProviderMaturity.implementedAndTested,
+    authStrategy: SpeechAuthStrategy.none,
+    summary:
+        'Meta SeamlessM4T v2 — unified local STT & TTS.',
+  ),
+  customLocal(
+    'custom_local',
+    'Custom Local Speech Engine',
+    isLocal: true,
+    supportsStt: true,
+    supportsTts: true,
+    requiresApiKey: false,
+    defaultEndpoint: 'http://127.0.0.1:8080',
+    maturity: SpeechProviderMaturity.implementedAndTested,
+    authStrategy: SpeechAuthStrategy.bearer,
+    summary:
+        'Connect any custom local speech model or inference engine, including specialized language or dialect models.',
   ),
   whisper(
     'whisper',
@@ -169,7 +208,7 @@ enum SpeechProviderKind {
   // ── Cloud STT & TTS ───────────────────────────────────────────────────────
   openai(
     'openai_speech',
-    'OpenAI Speech',
+    'OpenAI Audio',
     isLocal: false,
     supportsStt: true,
     supportsTts: true,
@@ -178,7 +217,7 @@ enum SpeechProviderKind {
     maturity: SpeechProviderMaturity.implementedAndTested,
     authStrategy: SpeechAuthStrategy.bearer,
     summary:
-        'OpenAI /v1/audio/speech (TTS) and /v1/audio/transcriptions (Whisper/GPT-4o STT).',
+        'OpenAI Audio API — /v1/audio/transcriptions & /v1/audio/speech.',
   ),
   elevenLabs(
     'elevenlabs',
@@ -315,7 +354,37 @@ enum SpeechProviderKind {
     maturity: SpeechProviderMaturity.planned,
     authStrategy: SpeechAuthStrategy.bearer,
     summary: 'Planned — requires AWS SigV4 + S3/streaming signing.',
+  ),
+  customHttp(
+    'custom_http',
+    'Custom Cloud Speech API',
+    isLocal: false,
+    supportsStt: true,
+    supportsTts: true,
+    requiresApiKey: false,
+    defaultEndpoint: 'https://api.example.com',
+    maturity: SpeechProviderMaturity.implementedAndTested,
+    authStrategy: SpeechAuthStrategy.bearer,
+    summary:
+        'Universal custom cloud HTTP speech connector (configure endpoint, auth header/query key, TTS/STT paths & dialect specialization).',
   );
+
+  /// Clean scoped options shown in the Add Speech Provider picker:
+  /// - 3 recommended local neural models (Whisper Large V3, VoxCPM2, SeamlessM4T v2)
+  /// - 4 default cloud providers (Google Cloud Speech, OpenAI Audio, Azure Speech, ElevenLabs)
+  /// - 2 universal custom options (Custom Local, Custom Cloud)
+  /// (No legacy OS Native / Windows SAPI bloat.)
+  static const List<SpeechProviderKind> pickerOptions = [
+    fasterWhisper,
+    voxcpm2,
+    seamlessM4tV2,
+    googleCloud,
+    openai,
+    azureSpeech,
+    elevenLabs,
+    customLocal,
+    customHttp,
+  ];
 
   const SpeechProviderKind(
     this.wireName,

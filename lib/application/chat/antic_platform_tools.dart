@@ -10,16 +10,20 @@ import '../../domain/agent/agent_repository.dart';
 import '../../domain/agent/agent_trigger.dart';
 import '../../domain/agent/agent_types.dart';
 import '../../domain/media/media_generation.dart';
+import '../../domain/model/inference_compatibility.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_capabilities.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
+import '../../domain/model/model_specification.dart';
 import '../../domain/model/model_types.dart';
 import '../../domain/playground/playground_tools.dart';
-import '../../domain/runtime/hardware_profile.dart';
+import '../../domain/runtime/host_runtime_suite.dart';
 import '../../domain/speech/speech_entities.dart';
 import '../../domain/speech/speech_repository.dart';
+import '../../domain/speech/speech_routing.dart';
 import '../../domain/speech/speech_types.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
@@ -28,7 +32,10 @@ import '../../infrastructure/agent/agent_templates.dart';
 import '../../infrastructure/agent/mcp_client_service.dart';
 import '../../infrastructure/model/model_acquisition_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
+import '../../infrastructure/platform/local_file_b64.dart';
+import '../../infrastructure/runtime/host_runtime_provisioner.dart';
 import '../../infrastructure/runtime/managed_runtime_manager.dart';
+import '../../infrastructure/speech/audio_io_services.dart';
 import '../agent/agent_trigger_engine.dart';
 import '../app_prefs_provider.dart';
 import '../server/host_panel_sync_controller.dart';
@@ -37,6 +44,7 @@ import '../server/remote_proxy_resolver.dart';
 import '../server/workspace_bundle_service.dart';
 import '../server/workspace_sync_service.dart';
 import '../speech/workspace_speech_controller.dart';
+import '../usage/ai_usage_service.dart';
 import '../workspace/workspace_service.dart';
 import 'change_diff_engine.dart';
 
@@ -64,6 +72,17 @@ typedef AnticGenerateMediaCallback =
       int? width,
       int? height,
       MediaGenerationTask task,
+      int? steps,
+      double? cfgScale,
+      int? seed,
+      int? batchSize,
+      double? denoiseStrength,
+      int? durationSeconds,
+      int? fps,
+      String? inputImagePath,
+      MediaGenerationBackendKind? backend,
+      String? endpointUrl,
+      String? checkpointName,
     });
 
 class AnticPlatformToolBridge {
@@ -76,7 +95,10 @@ class AnticPlatformToolBridge {
     required this.workspaceRepo,
     required this.prefsStore,
     required this.triggerStore,
+    this.usageRepo,
+    this.usageService,
     this.runtimeManager,
+    this.runtimeProvisioner,
     this.modelGateway,
     this.modelAcquisition,
     this.mcpClient,
@@ -96,7 +118,10 @@ class AnticPlatformToolBridge {
   final WorkspaceRepository workspaceRepo;
   final AppPrefsStore prefsStore;
   final AgentTriggerStore triggerStore;
+  final UsageRepository? usageRepo;
+  final AiUsageService? usageService;
   final ManagedRuntimeManager? runtimeManager;
+  final HostRuntimeProvisioner? runtimeProvisioner;
   final ModelProviderGateway? modelGateway;
   final ModelAcquisitionService? modelAcquisition;
   final McpClientService? mcpClient;
@@ -135,15 +160,24 @@ class AnticPlatformToolBridge {
             action != 'list_logs' &&
             action != 'list_templates',
       'antic_manage_agent_capabilities' =>
-        action.isNotEmpty && action != 'list' && action != 'history',
+        action.isNotEmpty &&
+            action != 'list' &&
+            action != 'read' &&
+            action != 'history',
       'antic_manage_models_and_runtime' =>
         action.isNotEmpty &&
             action != 'list_models' &&
+            action != 'inspect_model' &&
             action != 'search_hub_models' &&
+            action != 'list_ollama_variants' &&
+            action != 'inspect_hf_repo' &&
             action != 'list_providers' &&
             action != 'list_conversations' &&
+            action != 'read_conversation' &&
             action != 'list_media' &&
             action != 'runtime_status' &&
+            action != 'runtime_suite_status' &&
+            action != 'list_runtimes' &&
             action != 'verify_provider' &&
             action != 'test_model',
       'antic_manage_settings' =>
@@ -151,11 +185,23 @@ class AnticPlatformToolBridge {
             action != 'get' &&
             action != 'list' &&
             action != 'list_connections' &&
+            action != 'list_microphones' &&
             action != 'test_connection' &&
+            action != 'speak' &&
+            action != 'stop_speaking' &&
             action != 'export_bundle' &&
+            action != 'export_settings' &&
+            action != 'discover_remote' &&
             action != 'status' &&
             action != 'list_api_tokens' &&
-            action != 'list_sessions',
+            action != 'list_sessions' &&
+            action != 'summary' &&
+            action != 'global_summary' &&
+            action != 'model_summary' &&
+            action != 'task_summary' &&
+            action != 'list_records' &&
+            action != 'list_budgets' &&
+            action != 'list_pricing',
       _ => false,
     };
   }
@@ -166,14 +212,20 @@ class AnticPlatformToolBridge {
     final rtCmd =
         (call.arguments['runtime_command']?.toString() ?? '').toLowerCase();
     return action == 'delete' ||
+        action == 'bulk_delete' ||
         action == 'disconnect' ||
         action == 'delete_model' ||
         action == 'delete_provider' ||
         action == 'delete_conversation' ||
         action == 'delete_connection' ||
         action == 'delete_media' ||
+        action == 'delete_budget' ||
+        action == 'delete_pricing' ||
         action == 'revoke_api_token' ||
-        (action == 'runtime_action' && rtCmd == 'uninstall');
+        action == 'uninstall' ||
+        action == 'uninstall_runtime' ||
+        ((action == 'runtime_action' || action == 'runtime_suite_action') &&
+            rtCmd == 'uninstall');
   }
 
   /// Compact 6-tool schema set shared identically between Model Playground
@@ -182,7 +234,7 @@ class AnticPlatformToolBridge {
     AnticToolDefinition(
       name: 'update_plan',
       description:
-          'Publish or update your live step-by-step plan checklist visible in chat while solving multi-step requests. Send the full ordered step list each time, execute steps STRICTLY in top-to-bottom order (1 -> 2 -> ... -> N) without jumping ahead to later steps before completing earlier ones, and mark completed steps "done" and the active step "in_progress".',
+          'Publish or update your live step-by-step plan checklist in chat. Send the full ordered step list (statuses: pending, in_progress, done, failed).',
       parametersSchema: {
         'type': 'object',
         'properties': {
@@ -191,10 +243,7 @@ class AnticPlatformToolBridge {
             'items': {
               'type': 'object',
               'properties': {
-                'title': {
-                  'type': 'string',
-                  'description': 'Short imperative step label (2-7 words).',
-                },
+                'title': {'type': 'string'},
                 'status': {
                   'type': 'string',
                   'enum': ['pending', 'in_progress', 'done', 'failed'],
@@ -210,21 +259,18 @@ class AnticPlatformToolBridge {
     AnticToolDefinition(
       name: 'antic_discover_platform',
       description:
-          'Discover live ANTIC workspace state, all workspaces, agents, models, providers, playground chats, speech settings/connections, managed runtime status, studio layout, global app theme/palettes/profile, tool permissions, and HTTP/WS API routes.',
+          'Discover live ANTIC workspaces, agents, models, providers, speech, runtimes, settings, and API routes.',
       parametersSchema: {
         'type': 'object',
         'properties': {
-          'include_api_routes': {
-            'type': 'boolean',
-            'description': 'Include the live ANTIC HTTP/WS API route catalog (default true).',
-          },
+          'include_api_routes': {'type': 'boolean'},
         },
       },
     ),
     AnticToolDefinition(
       name: 'antic_manage_agents',
       description:
-          'Full CRUD on Agent Studio agents (metadata, status, canvas posX/posY, soul, brain, permissions, voiceOverride), duplicate, templates (list/load), reset_positions, relationships, agent conversations (list/create/rename/delete), and execution logs. Creating a child agent with parent_id automatically links parent -> child on Radial/Tree/Graph (only call connect for extra peer/cross-branch links).',
+          'CRUD on agents (metadata, soul, brain, permissions, voiceOverride), duplicate, templates, reset_positions, relationships, agent chats, and logs.',
       parametersSchema: {
         'type': 'object',
         'properties': {
@@ -250,63 +296,38 @@ class AnticPlatformToolBridge {
               'list_logs',
             ],
           },
-          'agent_id': {
-            'type': 'string',
-            'description': 'Target agent ID or exact name.',
-          },
-          'template_id': {
-            'type': 'string',
-            'description': 'Template ID for load_template (e.g. software_studio, research_lab, minimal_dual).',
-          },
-          'view_mode': {
-            'type': 'string',
-            'description': 'Optional radial | tree | graph for reset_positions (omit to reset all).',
-          },
-          'channel': {
-            'type': 'string',
-            'description': 'Conversation channel for create_conversation: human | agent.',
-          },
+          'agent_id': {'type': 'string'},
+          'template_id': {'type': 'string'},
+          'view_mode': {'type': 'string'},
+          'channel': {'type': 'string'},
           'name': {'type': 'string'},
           'description': {'type': 'string'},
           'parent_id': {'type': 'string'},
-          'type': {
-            'type': 'string',
-            'description': 'rootOrchestrator | subOrchestrator | specialized | utility',
-          },
-          'status': {
-            'type': 'string',
-            'description': 'idle | active | paused | error',
-          },
+          'type': {'type': 'string'},
+          'status': {'type': 'string'},
           'icon_key': {'type': 'string'},
           'pos_x': {'type': 'number'},
           'pos_y': {'type': 'number'},
           'soul': {
             'type': 'object',
             'description':
-                'Soul fields: purpose, personality, systemInstructions, behavioralPrinciples, constraints, identityNotes',
+                'purpose, personality, systemInstructions, behavioralPrinciples, constraints, identityNotes',
           },
           'brain': {
             'type': 'object',
             'description':
-                'Brain fields: primaryModelId, fallbackModelId, provider, modelName, fallbackModel, reasoningMode, autonomyLevel, delegationStrategy, planningBehavior, taskDecomposition, contextManagement, decisionStrategy, responseStyle, errorHandling, temperature, topP, maxTokens, toolCallingEnabled, memoryRetrievalMode, memoryRetentionPolicy, scheduleMode, scheduleExpression, isLocalModel, apiCredentialRef',
+                'EXPLICIT user request ONLY: primaryModelId, fallbackModelId, provider, modelName, fallbackModel, reasoningMode, autonomyLevel, delegationStrategy, planningBehavior, taskDecomposition, contextManagement, decisionStrategy, responseStyle, errorHandling, temperature, topP, maxTokens, toolCallingEnabled, memoryRetrievalMode, memoryRetentionPolicy',
           },
           'permissions': {
             'type': 'object',
             'description':
-                'All 15 permission flags: readKnowledge, executeTools, canDelegate, canCommunicate, allowExternalNetwork, allowInboundInvocation, restrictToHierarchy, writeWorkspaceFiles, accessSharedKnowledge, accessMemory, allowToolWrite, allowToolDelete, allowManualExecution, allowScheduledExecution, allowEventExecution',
+                'readKnowledge, executeTools, canDelegate, canCommunicate, allowExternalNetwork, allowInboundInvocation, restrictToHierarchy, writeWorkspaceFiles, accessSharedKnowledge, accessMemory, allowToolWrite, allowToolDelete, allowManualExecution, allowScheduledExecution, allowEventExecution',
           },
-          'voice_override': {
-            'type': 'object',
-            'description':
-                'Per-agent TTS override (null to clear): {ttsConnectionId, voiceId, speed}',
-          },
+          'voice_override': {'type': 'object'},
           'source_agent_id': {'type': 'string'},
           'target_agent_id': {'type': 'string'},
           'relationship_id': {'type': 'string'},
-          'relationship_type': {
-            'type': 'string',
-            'description': 'delegation | communication | collaboration | dataFlow | supervision',
-          },
+          'relationship_type': {'type': 'string'},
           'relationship_label': {'type': 'string'},
           'conversation_id': {'type': 'string'},
           'title': {'type': 'string'},
@@ -317,31 +338,21 @@ class AnticPlatformToolBridge {
     AnticToolDefinition(
       name: 'antic_manage_agent_capabilities',
       description:
-          'Full CRUD on an agent\'s skills, custom tools, MCP servers (including live connect/discover), memories, triggers (with schedules/conditions), or knowledge items.',
+          'CRUD on an agent\'s skills, custom tools, MCP servers (connect/discover), memories, triggers, or knowledge items.',
       parametersSchema: {
         'type': 'object',
         'properties': {
-          'agent_id': {
-            'type': 'string',
-            'description': 'Target agent ID or exact name.',
-          },
+          'agent_id': {'type': 'string'},
           'target': {
             'type': 'string',
             'enum': ['skill', 'tool', 'mcp', 'memory', 'trigger', 'knowledge'],
           },
           'action': {
             'type': 'string',
-            'enum': ['list', 'save', 'delete', 'connect', 'history', 'fire'],
+            'enum': ['list', 'read', 'save', 'delete', 'connect', 'history', 'fire'],
           },
-          'item_id': {
-            'type': 'string',
-            'description': 'Existing item ID for update, delete, or MCP connect.',
-          },
-          'data': {
-            'type': 'object',
-            'description':
-                'Fields by target — skill: {name, description, instructions, enabled, version}; tool: {name, description, permissionLevel, enabled, inputSchemaJson, configJson}; mcp: {name, endpoint, transport, authHeader, enabled}; memory: {title, content, tier, kind, category}; trigger: {name, description, category ("scheduled"|"event"|"webhook"), eventSource ("daily_schedule"|"interval_timer"|"cron_schedule"|...), scheduleExpression (e.g. "09:00"), enabled, inputPayloadTemplate}; knowledge: {name, content, sourceType, filePath, indexed}.',
-          },
+          'item_id': {'type': 'string'},
+          'data': {'type': 'object'},
         },
         'required': ['agent_id', 'target', 'action'],
       },
@@ -349,7 +360,7 @@ class AnticPlatformToolBridge {
     AnticToolDefinition(
       name: 'antic_manage_models_and_runtime',
       description:
-          'Full CRUD on registered models (including test_model & pull_ollama_model), provider connections (including Universal Connector templateConfigJson & live verify_provider, secrets redacted), generated media (list/delete), Model Playground conversations (mode/settings/CRUD), and ANTIC Managed Runtime (status & all lifecycle/package/hardware/remote-GPU actions on Desktop & Web).',
+          'CRUD on registered models, hub search/pull/acquire, providers, generated media, Model Playground chats, Managed Runtime, and Host Runtime Suite.',
       parametersSchema: {
         'type': 'object',
         'properties': {
@@ -357,7 +368,10 @@ class AnticPlatformToolBridge {
             'type': 'string',
             'enum': [
               'list_models',
+              'inspect_model',
               'search_hub_models',
+              'list_ollama_variants',
+              'inspect_hf_repo',
               'acquire_model',
               'create_model',
               'update_model',
@@ -372,12 +386,20 @@ class AnticPlatformToolBridge {
               'generate_media',
               'delete_media',
               'list_conversations',
+              'read_conversation',
               'create_conversation',
               'update_conversation',
               'delete_conversation',
               'runtime_status',
               'runtime_action',
+              'runtime_suite_status',
+              'runtime_suite_action',
             ],
+          },
+          'component': {
+            'type': 'string',
+            'description':
+                'ollama | diffusers | comfyui | speech_stt | speech_tts | speech_s2s | ffmpeg | cloudflared',
           },
           'model_id': {'type': 'string'},
           'provider_id': {'type': 'string'},
@@ -401,11 +423,7 @@ class AnticPlatformToolBridge {
               'disconnect_remote',
             ],
           },
-          'data': {
-            'type': 'object',
-            'description':
-                'Fields by action — create_model/acquire_model/update_model: {name, modelIdentifier, source ("hugging_face"|"ollama_library"|"direct_url"|"local_import"|"provider_api"), sourceRepo, localPath, category ("remote_api"|"local_artifact"), providerConnectionId, inferenceNotes}; save_provider: {name, kind, endpointUrl, apiKey, requestTemplate, templateConfigJson}; create_conversation/update_conversation: {title, modelId, mode ("raw_model"|"agentic"), systemPrompt, temperature, topP, maxTokens, reasoningEffort}; pull_ollama_model: {model}; runtime_action: set_version_prefs={autoUpdate, diffusersVersion, transformersVersion, torchVersion}, set_hardware_scale={cpuThreads, gpuEnabled, maxRamGb, maxVramGb}, connect_remote={url, apiKey}.',
-          },
+          'data': {'type': 'object'},
         },
         'required': ['action'],
       },
@@ -413,7 +431,7 @@ class AnticPlatformToolBridge {
     AnticToolDefinition(
       name: 'antic_manage_settings',
       description:
-          'Read or configure EVERYTHING across workspaces (list/get/create/update/delete/open_folder/export_bundle/import_bundle), voice & speech (settings + connections CRUD + test_connection/speak/stop_speaking), Agentic Mode tool policy, Agent Studio layout (view_mode/sidebar), global app settings (profile_name, theme_mode, dark/light palettes), and host_server (status, server/tunnel/tray/token/API keys/sessions).',
+          'Read or configure workspaces, voice/speech, Agentic Mode tool policy, studio layout, AI usage/budgets/pricing, global app settings (theme/palettes/profile), and host server/tunnel/API tokens.',
       parametersSchema: {
         'type': 'object',
         'properties': {
@@ -421,9 +439,11 @@ class AnticPlatformToolBridge {
             'type': 'string',
             'enum': [
               'workspace',
+              'runtime',
               'speech',
               'playground_policy',
               'studio',
+              'usage',
               'app',
               'host_server',
             ],
@@ -436,21 +456,42 @@ class AnticPlatformToolBridge {
               'create',
               'update',
               'delete',
+              'bulk_delete',
               'open_folder',
               'export_bundle',
               'import_bundle',
+              'discover_remote',
+              'connect_remote',
+              'export_settings',
+              'import_settings',
               'list_connections',
+              'list_microphones',
               'save_connection',
               'delete_connection',
               'test_connection',
               'speak',
               'stop_speaking',
+              'summary',
+              'global_summary',
+              'model_summary',
+              'task_summary',
+              'list_records',
+              'list_budgets',
+              'save_budget',
+              'delete_budget',
+              'list_pricing',
+              'save_pricing',
+              'delete_pricing',
               'status',
               'start_server',
               'stop_server',
               'start_tunnel',
               'stop_tunnel',
               'set_minimize_to_tray',
+              'save_permanent_tunnel',
+              'clear_permanent_tunnel',
+              'setup_named_tunnel',
+              'login_cloudflare',
               'rotate_token',
               'list_api_tokens',
               'create_api_token',
@@ -458,15 +499,8 @@ class AnticPlatformToolBridge {
               'list_sessions',
             ],
           },
-          'target_id': {
-            'type': 'string',
-            'description': 'Workspace ID, Speech connection ID, or API token ID.',
-          },
-          'data': {
-            'type': 'object',
-            'description':
-                'Fields by scope — workspace: {name, description, path, bundleJson}; speech: {voiceEnabled, ttsVoiceId, ttsLanguage, ttsSpeed, ttsPitch, ttsVolume, sttLanguage, sttAutoDetect, autoSpeakResponses, continuousVoiceMode}; studio: {view_mode ("radial"|"tree"|"graph"), sidebar_dock ("left"|"right"|"top"|"bottom"), sidebar_expanded}; app: {profile_name, theme_mode ("dark"|"light"), dark_palette_preset ("Emerald Tech"|"Antique Gold"|"Cobalt Steel"|"Amethyst Neural"), light_palette_preset ("Emerald Mist"|"Warm Marble"|"Cobalt Day"|"Amethyst Light"), dark_palette, light_palette}; playground_policy: {allowFilesystemRead, allowFilesystemWrite, allowTerminal, ...}; host_server: {enabled, name}.',
-          },
+          'target_id': {'type': 'string'},
+          'data': {'type': 'object'},
         },
         'required': ['scope', 'action'],
       },
@@ -952,7 +986,9 @@ class AnticPlatformToolBridge {
         .firstOrNull;
   }
 
-  Future<({String origin, String token})?> _resolveRemoteHost() async {
+  /// Resolves the active **workspace's** remote host (used strictly for
+  /// workspace-scoped operations like workspace runtime or Ollama proxying).
+  Future<({String origin, String token})?> _resolveWorkspaceHost() async {
     final ws = await workspaceRepo.findById(workspaceId);
     String origin = '';
     if (ws != null && ws.location.trim().isNotEmpty) {
@@ -977,6 +1013,32 @@ class AnticPlatformToolBridge {
     return (origin: origin, token: token);
   }
 
+  /// Resolves **THIS ANTIC app's** own host ONLY (NEVER the external server an
+  /// imported/remote workspace came from). Used strictly for app-level actions:
+  /// host_server tokens/sessions/status, app workspace open_folder/import_bundle.
+  Future<({String origin, String token})?> _resolveAppHost() async {
+    final hostCtrl = localHostController;
+    if (!kIsWeb) {
+      if (hostCtrl != null && hostCtrl.currentState.localUrl.trim().isNotEmpty) {
+        return (
+          origin: hostCtrl.currentState.localUrl.trim(),
+          token: hostCtrl.currentState.accessToken.trim(),
+        );
+      }
+      return null;
+    }
+    if (Uri.base.scheme != 'http' && Uri.base.scheme != 'https') {
+      return null;
+    }
+    final origin = Uri.base.origin;
+    final token = await RemoteProxyResolver.resolveAuthToken(
+      prefsStore: prefsStore,
+      workspace: null,
+      serverOrigin: origin,
+    );
+    return (origin: origin, token: token);
+  }
+
   Future<bool> _isRemoteRuntimeContext() async {
     if (kIsWeb) return true;
     final ws = await workspaceRepo.findById(workspaceId);
@@ -985,7 +1047,7 @@ class AnticPlatformToolBridge {
 
   Future<Map<String, dynamic>> _fetchRuntimeStatusMap() async {
     if (await _isRemoteRuntimeContext()) {
-      final host = await _resolveRemoteHost();
+      final host = await _resolveWorkspaceHost();
       if (host == null) {
         return const {'available': false, 'reason': 'No connected host server.'};
       }
@@ -1022,6 +1084,43 @@ class AnticPlatformToolBridge {
       await mgr.initialize();
     }
     return mgr.state.toLiveWireJson();
+  }
+
+  Future<Map<String, dynamic>> _fetchRuntimeSuiteMap() async {
+    if (await _isRemoteRuntimeContext()) {
+      final host = await _resolveWorkspaceHost();
+      if (host == null) {
+        return const {'available': false, 'reason': 'No connected host server.'};
+      }
+      try {
+        final dio = Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 6),
+            receiveTimeout: const Duration(seconds: 12),
+            validateStatus: (s) => s != null && s < 600,
+          ),
+        );
+        final res = await dio.get<dynamic>(
+          '${host.origin}/api/v1/runtimes/status?_ts=${DateTime.now().millisecondsSinceEpoch}',
+          options: Options(
+            headers: {
+              'Accept': 'application/json',
+              if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+            },
+          ),
+        );
+        if (res.statusCode == 200 && res.data is Map) {
+          return Map<String, dynamic>.from(res.data as Map);
+        }
+        return {'available': false, 'httpStatus': res.statusCode};
+      } catch (e) {
+        return {'available': false, 'error': '$e'};
+      }
+    }
+    final prov = runtimeProvisioner;
+    if (prov == null) return const {'available': false};
+    final snap = await prov.refreshAll();
+    return snap.toJson();
   }
 
   Future<String> _discoverPlatform(Map<String, dynamic> args) async {
@@ -1437,14 +1536,25 @@ class AnticPlatformToolBridge {
         });
 
       case 'create':
-        final name = (args['name']?.toString() ?? '').trim();
+        final nestedData = args['data'] is Map
+            ? Map<String, dynamic>.from(args['data'] as Map)
+            : const <String, dynamic>{};
+        final name = ((args['name'] ?? nestedData['name'])?.toString() ?? '')
+            .trim();
         if (name.isEmpty) {
           throw Exception('Field "name" is required to create an agent.');
         }
         String? parentId;
         final rawParent = ((args['parent_id'] ??
                     args['parentId'] ??
-                    args['parent'])
+                    args['parent'] ??
+                    args['parent_agent_id'] ??
+                    args['parentAgentId'] ??
+                    args['parent_name'] ??
+                    args['parentName'] ??
+                    nestedData['parent_id'] ??
+                    nestedData['parentId'] ??
+                    nestedData['parent'])
                 ?.toString() ??
             '')
             .trim();
@@ -1455,10 +1565,25 @@ class AnticPlatformToolBridge {
           }
           parentId = parent.id;
         }
+        final rawType = ((args['type'] ?? nestedData['type'])?.toString() ?? '')
+            .trim()
+            .toLowerCase();
+        final explicitRoot = args['as_root'] == true ||
+            nestedData['as_root'] == true ||
+            rawType == 'rootorchestrator' ||
+            rawType == 'root_orchestrator';
+        // When an active agent creates a new agent (especially specialized/child)
+        // without explicitly requesting a separate root, automatically attach it
+        // as a child under the calling agent so the hierarchy edge & delegation
+        // work immediately without an extra connect call!
+        if (parentId == null && !explicitRoot && activeAgentId != null) {
+          final caller = await agentRepo.findById(activeAgentId!);
+          if (caller != null) {
+            parentId = caller.id;
+          }
+        }
         final type = AgentType.values.firstWhere(
-          (e) =>
-              e.name.toLowerCase() ==
-              (args['type']?.toString() ?? '').trim().toLowerCase(),
+          (e) => e.name.toLowerCase() == rawType,
           orElse: () => parentId == null
               ? AgentType.rootOrchestrator
               : AgentType.specialized,
@@ -1648,11 +1773,32 @@ class AnticPlatformToolBridge {
         if (args.containsKey('voice_override')) {
           await _saveAgentVoiceOverride(agent.id, args['voice_override']);
         }
+        final studioForward = <String, dynamic>{};
+        for (final k in const [
+          'view_mode',
+          'viewMode',
+          'sidebar_dock',
+          'sidebarDock',
+          'sidebar_expanded',
+          'sidebarExpanded',
+          'active_section',
+          'activeSection',
+        ]) {
+          if (args.containsKey(k)) studioForward[k] = args[k];
+        }
+        if (studioForward.isNotEmpty) {
+          await _manageSettings({
+            'scope': 'studio',
+            'action': 'update',
+            'data': studioForward,
+          });
+        }
         onMutated?.call('agents', agentId: agent.id);
         return jsonEncode({
           'updated': true,
           'agentId': agent.id,
           'name': updated.name,
+          if (studioForward.isNotEmpty) 'studioUpdated': studioForward,
         });
 
       case 'duplicate':
@@ -1793,6 +1939,61 @@ class AnticPlatformToolBridge {
             ),
           );
         }
+        for (final m in srcRes.mcpServers) {
+          await agentRepo.saveMcpServer(
+            AgentMcpServer(
+              id: _uuid.v4(),
+              agentId: newId,
+              name: m.name,
+              endpoint: m.endpoint,
+              status: m.status,
+              toolsSummary: m.toolsSummary,
+              description: m.description,
+              transport: m.transport,
+              argsJson: m.argsJson,
+              envJson: m.envJson,
+              authHeader: m.authHeader,
+              enabled: m.enabled,
+              discoveredToolsJson: m.discoveredToolsJson,
+              discoveredResourcesJson: m.discoveredResourcesJson,
+              discoveredPromptsJson: m.discoveredPromptsJson,
+            ),
+          );
+        }
+        for (final mem in srcRes.memories) {
+          await agentRepo.saveMemory(
+            AgentMemoryItem(
+              id: _uuid.v4(),
+              agentId: newId,
+              title: mem.title,
+              content: mem.content,
+              category: mem.category,
+              tier: mem.tier,
+              kind: mem.kind,
+              source: mem.source,
+              createdAt: mem.createdAt,
+              updatedAt: mem.updatedAt,
+            ),
+          );
+        }
+        for (final k in srcRes.knowledgeFiles) {
+          await agentRepo.saveKnowledgeFile(
+            AgentKnowledgeFile(
+              id: _uuid.v4(),
+              agentId: newId,
+              name: k.name,
+              sourceType: k.sourceType,
+              sizeLabel: k.sizeLabel,
+              indexed: k.indexed,
+              filePath: k.filePath,
+              contentExcerpt: k.contentExcerpt,
+            ),
+          );
+        }
+        final voiceOv = await _readVoiceOverridesMap();
+        if (voiceOv.containsKey(src.id)) {
+          await _saveAgentVoiceOverride(newId, voiceOv[src.id]);
+        }
         onMutated?.call('agents', agentId: newId);
         return jsonEncode({
           'duplicated': true,
@@ -1849,6 +2050,16 @@ class AnticPlatformToolBridge {
             : const ['radial', 'tree', 'graph'];
         for (final m in modes) {
           await agentRepo.writeStudioPref(workspaceId, 'node_positions_$m', '{}');
+        }
+        if (modes.contains('graph')) {
+          final allAg = await agentRepo.listByWorkspace(workspaceId);
+          for (final a in allAg) {
+            if (a.posX != null || a.posY != null) {
+              await agentRepo.saveAgent(
+                a.copyWith(posX: () => null, posY: () => null),
+              );
+            }
+          }
         }
         onMutated?.call('agents');
         return jsonEncode({'reset': true, 'modes': modes});
@@ -1943,9 +2154,30 @@ class AnticPlatformToolBridge {
         });
 
       case 'disconnect':
-        final relId = (args['relationship_id']?.toString() ?? '').trim();
+        var relId = (args['relationship_id']?.toString() ?? '').trim();
         if (relId.isEmpty) {
-          throw Exception('Field "relationship_id" is required to disconnect.');
+          final src = await _resolveAgent(
+            (args['source_agent_id'] ?? args['source'])?.toString() ?? '',
+          );
+          final tgt = await _resolveAgent(
+            (args['target_agent_id'] ?? args['target'])?.toString() ?? '',
+          );
+          if (src != null && tgt != null) {
+            final rels = await agentRepo.listRelationships(workspaceId);
+            final found = rels
+                .where(
+                  (r) =>
+                      (r.sourceAgentId == src.id && r.targetAgentId == tgt.id) ||
+                      (r.sourceAgentId == tgt.id && r.targetAgentId == src.id),
+                )
+                .firstOrNull;
+            if (found != null) relId = found.id;
+          }
+        }
+        if (relId.isEmpty) {
+          throw Exception(
+            'Field "relationship_id" (or source_agent_id + target_agent_id) is required to disconnect.',
+          );
         }
         await agentRepo.deleteRelationship(relId);
         onMutated?.call('agents');
@@ -2034,38 +2266,98 @@ class AnticPlatformToolBridge {
   }
 
   Future<void> _applySoulPatch(AgentSoul base, Map<String, dynamic> m) async {
+    String? strVal(String camel, [String? snake]) {
+      final v = m[camel] ?? (snake != null ? m[snake] : null);
+      if (v == null) return null;
+      if (v is List) return v.map((e) => e.toString()).join('\n');
+      return v.toString();
+    }
+
     await agentRepo.saveSoul(
       base.copyWith(
-        purpose: m['purpose']?.toString(),
-        personality: m['personality']?.toString(),
-        systemInstructions: m['systemInstructions']?.toString(),
-        behavioralPrinciples: m['behavioralPrinciples']?.toString(),
-        constraints: m['constraints']?.toString(),
-        identityNotes: m['identityNotes']?.toString(),
+        purpose: strVal('purpose'),
+        personality: strVal('personality', 'communication_style'),
+        systemInstructions: strVal('systemInstructions', 'system_instructions'),
+        behavioralPrinciples:
+            strVal('behavioralPrinciples', 'behavioral_principles'),
+        constraints: strVal('constraints'),
+        identityNotes: strVal('identityNotes', 'identity_notes'),
       ),
     );
   }
 
   Future<void> _applyBrainPatch(AgentBrain base, Map<String, dynamic> m) async {
+    dynamic pick(String camel, [String? snake, String? alt]) {
+      if (m.containsKey(camel)) return m[camel];
+      if (snake != null && m.containsKey(snake)) return m[snake];
+      if (alt != null && m.containsKey(alt)) return m[alt];
+      return null;
+    }
+
+    bool hasAny(String camel, [String? snake, String? alt]) =>
+        m.containsKey(camel) ||
+        (snake != null && m.containsKey(snake)) ||
+        (alt != null && m.containsKey(alt));
+
+    Future<WorkspaceModel?> findWorkspaceModel(String query) async {
+      final q = query.trim();
+      if (q.isEmpty) return null;
+      final ql = q.toLowerCase();
+      final models = await modelRepo.listModels(workspaceId);
+      return models
+              .where(
+                (x) =>
+                    x.id == q ||
+                    x.name.toLowerCase() == ql ||
+                    x.modelIdentifier.toLowerCase() == ql,
+              )
+              .firstOrNull ??
+          models
+              .where(
+                (x) =>
+                    x.name.toLowerCase().contains(ql) ||
+                    x.modelIdentifier.toLowerCase().contains(ql) ||
+                    x.sourceRepo.toLowerCase().contains(ql),
+              )
+              .firstOrNull;
+    }
+
     String? primaryId = base.primaryModelId;
-    String nextModelName = m['modelName']?.toString() ?? base.modelName;
-    String nextProvider = m['provider']?.toString() ?? base.provider;
-    if (m.containsKey('primaryModelId')) {
-      final raw = m['primaryModelId']?.toString().trim() ?? '';
-      primaryId = raw.isEmpty ? null : raw;
-      if (primaryId != null) {
-        final models = await modelRepo.listModels(workspaceId);
-        final found = models
-            .where(
-              (x) =>
-                  x.id == primaryId ||
-                  x.name == primaryId ||
-                  x.modelIdentifier == primaryId,
-            )
-            .firstOrNull;
+    String nextModelName =
+        pick('modelName', 'model_name')?.toString().trim().isNotEmpty == true
+            ? pick('modelName', 'model_name').toString().trim()
+            : base.modelName;
+    String nextProvider =
+        pick('provider')?.toString().trim().isNotEmpty == true
+            ? pick('provider').toString().trim()
+            : base.provider;
+    bool? resolvedLocal = pick('isLocalModel', 'is_local_model') is bool
+        ? pick('isLocalModel', 'is_local_model') as bool
+        : null;
+
+    final hasPrimaryKey = hasAny(
+      'primaryModelId',
+      'primary_model_id',
+      'primary_model',
+    );
+    final hasModelNameKey = hasAny('modelName', 'model_name');
+    if (hasPrimaryKey || hasModelNameKey) {
+      final rawQuery = (hasPrimaryKey
+              ? pick('primaryModelId', 'primary_model_id', 'primary_model')
+              : pick('modelName', 'model_name'))
+          ?.toString()
+          .trim() ??
+          '';
+      if (hasPrimaryKey && rawQuery.isEmpty) {
+        primaryId = null;
+        if (!hasModelNameKey) nextModelName = '';
+      } else if (rawQuery.isNotEmpty) {
+        final found = await findWorkspaceModel(rawQuery);
         if (found != null) {
           primaryId = found.id;
           nextModelName = found.name;
+          resolvedLocal ??= found.category == ModelCategory.localArtifact ||
+              found.source == ModelAcquisitionSource.ollamaLibrary;
           if (found.providerConnectionId != null) {
             final providers = await modelRepo.listProviders(workspaceId);
             final prov = providers
@@ -2073,43 +2365,79 @@ class AnticPlatformToolBridge {
                 .firstOrNull;
             if (prov != null) nextProvider = prov.name;
           }
+        } else if (hasPrimaryKey) {
+          primaryId = rawQuery;
         }
       }
     }
+
     String? fallbackId = base.fallbackModelId;
-    if (m.containsKey('fallbackModelId')) {
-      final raw = m['fallbackModelId']?.toString().trim() ?? '';
-      fallbackId = raw.isEmpty ? null : raw;
+    String? nextFallbackModel =
+        pick('fallbackModel', 'fallback_model')?.toString();
+    final hasFallbackIdKey = hasAny('fallbackModelId', 'fallback_model_id');
+    final hasFallbackNameKey = hasAny('fallbackModel', 'fallback_model');
+    if (hasFallbackIdKey || hasFallbackNameKey) {
+      final rawFb = (hasFallbackIdKey
+              ? pick('fallbackModelId', 'fallback_model_id')
+              : pick('fallbackModel', 'fallback_model'))
+          ?.toString()
+          .trim() ??
+          '';
+      if (rawFb.isEmpty) {
+        if (hasFallbackIdKey) {
+          fallbackId = null;
+          if (!hasFallbackNameKey) nextFallbackModel = '';
+        }
+      } else {
+        final foundFb = await findWorkspaceModel(rawFb);
+        if (foundFb != null) {
+          fallbackId = foundFb.id;
+          nextFallbackModel = foundFb.name;
+        } else if (hasFallbackIdKey) {
+          fallbackId = rawFb;
+        }
+      }
     }
+
     await agentRepo.saveBrain(
       base.copyWith(
         provider: nextProvider,
         modelName: nextModelName,
-        fallbackModel: m['fallbackModel']?.toString(),
+        fallbackModel: nextFallbackModel,
         primaryModelId: () => primaryId,
         fallbackModelId: () => fallbackId,
-        reasoningMode: m['reasoningMode']?.toString(),
-        autonomyLevel: m['autonomyLevel']?.toString(),
-        delegationStrategy: m['delegationStrategy']?.toString(),
-        planningBehavior: m['planningBehavior']?.toString(),
-        taskDecomposition: m['taskDecomposition']?.toString(),
-        contextManagement: m['contextManagement']?.toString(),
-        decisionStrategy: m['decisionStrategy']?.toString(),
-        responseStyle: m['responseStyle']?.toString(),
-        errorHandling: m['errorHandling']?.toString(),
-        temperature: (m['temperature'] as num?)?.toDouble(),
-        topP: (m['topP'] as num?)?.toDouble(),
-        maxTokens: (m['maxTokens'] as num?)?.toInt(),
-        toolCallingEnabled: m['toolCallingEnabled'] is bool
-            ? m['toolCallingEnabled'] as bool
-            : null,
-        memoryRetrievalMode: m['memoryRetrievalMode']?.toString(),
-        memoryRetentionPolicy: m['memoryRetentionPolicy']?.toString(),
-        scheduleMode: m['scheduleMode']?.toString(),
-        scheduleExpression: m['scheduleExpression']?.toString(),
-        isLocalModel:
-            m['isLocalModel'] is bool ? m['isLocalModel'] as bool : null,
-        apiCredentialRef: m['apiCredentialRef']?.toString(),
+        reasoningMode: pick('reasoningMode', 'reasoning_mode')?.toString(),
+        autonomyLevel: pick('autonomyLevel', 'autonomy_level')?.toString(),
+        delegationStrategy:
+            pick('delegationStrategy', 'delegation_strategy')?.toString(),
+        planningBehavior:
+            pick('planningBehavior', 'planning_behavior')?.toString(),
+        taskDecomposition:
+            pick('taskDecomposition', 'task_decomposition')?.toString(),
+        contextManagement:
+            pick('contextManagement', 'context_management')?.toString(),
+        decisionStrategy:
+            pick('decisionStrategy', 'decision_strategy')?.toString(),
+        responseStyle: pick('responseStyle', 'response_style')?.toString(),
+        errorHandling: pick('errorHandling', 'error_handling')?.toString(),
+        temperature: (pick('temperature') as num?)?.toDouble(),
+        topP: (pick('topP', 'top_p') as num?)?.toDouble(),
+        maxTokens: (pick('maxTokens', 'max_tokens') as num?)?.toInt(),
+        toolCallingEnabled:
+            pick('toolCallingEnabled', 'tool_calling_enabled') is bool
+                ? pick('toolCallingEnabled', 'tool_calling_enabled') as bool
+                : null,
+        memoryRetrievalMode:
+            pick('memoryRetrievalMode', 'memory_retrieval_mode')?.toString(),
+        memoryRetentionPolicy:
+            pick('memoryRetentionPolicy', 'memory_retention_policy')
+                ?.toString(),
+        scheduleMode: pick('scheduleMode', 'schedule_mode')?.toString(),
+        scheduleExpression:
+            pick('scheduleExpression', 'schedule_expression')?.toString(),
+        isLocalModel: resolvedLocal,
+        apiCredentialRef:
+            pick('apiCredentialRef', 'api_credential_ref')?.toString(),
       ),
     );
   }
@@ -2198,6 +2526,20 @@ class AnticPlatformToolBridge {
     final data = args['data'] is Map
         ? Map<String, dynamic>.from(args['data'] as Map)
         : <String, dynamic>{};
+    // Accept flat arguments when an LLM omits the nested `data` wrapper.
+    const metaKeys = {'agent_id', 'target', 'action', 'item_id', 'data'};
+    for (final entry in args.entries) {
+      if (!metaKeys.contains(entry.key) && !data.containsKey(entry.key)) {
+        data[entry.key] = entry.value;
+      }
+    }
+    if (target == 'permissions' || target == 'soul' || target == 'brain') {
+      return _manageAgents({
+        'action': 'update',
+        'agent_id': agent.id,
+        target: data,
+      });
+    }
     final res = await agentRepo.loadResources(agent.id);
 
     switch (target) {
@@ -2363,7 +2705,7 @@ class AnticPlatformToolBridge {
           return jsonEncode({'deleted': true, 'target': 'mcp', 'id': delId});
         }
         if (action == 'connect') {
-          final srv =
+          var srv =
               _matchItem(res.mcpServers, itemId, (m) => m.id, (m) => m.name) ??
               _matchItem(
                 res.mcpServers,
@@ -2371,7 +2713,53 @@ class AnticPlatformToolBridge {
                 (m) => m.id,
                 (m) => m.name,
               );
-          if (srv == null) throw Exception('MCP server "$itemId" not found.');
+          if (srv == null) {
+            final newName =
+                (data['name']?.toString() ?? args['name']?.toString() ?? itemId)
+                    .trim();
+            final newEndpoint =
+                ((data['endpoint'] ??
+                            data['url'] ??
+                            data['server_url'] ??
+                            data['command'] ??
+                            args['endpoint'] ??
+                            args['url'])
+                        ?.toString() ??
+                    '')
+                    .trim();
+            if (newName.isNotEmpty && newEndpoint.isNotEmpty) {
+              var normTransport =
+                  (data['transport']?.toString() ?? '').trim().toLowerCase();
+              final isHttpEp = newEndpoint.startsWith('http://') ||
+                  newEndpoint.startsWith('https://');
+              if (normTransport.isEmpty ||
+                  (isHttpEp && normTransport == 'stdio')) {
+                normTransport = 'streamable_http';
+              }
+              srv = AgentMcpServer(
+                id: itemId.isNotEmpty && !itemId.contains(' ')
+                    ? itemId
+                    : _uuid.v4(),
+                agentId: agent.id,
+                name: newName,
+                endpoint: newEndpoint,
+                status: 'disconnected',
+                toolsSummary: '',
+                description: data['description']?.toString() ?? '',
+                transport: normTransport,
+                argsJson: data['argsJson']?.toString() ?? '[]',
+                envJson: data['envJson']?.toString() ?? '{}',
+                authHeader: data['authHeader']?.toString() ?? '',
+                enabled: data['enabled'] is bool
+                    ? data['enabled'] as bool
+                    : true,
+              );
+              await agentRepo.saveMcpServer(srv);
+              onMutated?.call('agent_resources', agentId: agent.id);
+            } else {
+              throw Exception('MCP server "$itemId" not found.');
+            }
+          }
           final client = mcpClient ?? McpClientService(Dio());
           final disc = await client.connectAndDiscover(srv);
           final updated = srv.copyWith(
@@ -2381,14 +2769,21 @@ class AnticPlatformToolBridge {
                 .where((s) => s.isNotEmpty)
                 .join(', '),
             discoveredToolsJson: jsonEncode(disc.tools),
+            discoveredResourcesJson: jsonEncode(disc.resources),
+            discoveredPromptsJson: jsonEncode(disc.prompts),
             lastError: () => disc.error,
             lastCheckedAt: () => DateTime.now(),
           );
           await agentRepo.saveMcpServer(updated);
           onMutated?.call('agent_resources', agentId: agent.id);
           return jsonEncode({
+            'saved': true,
+            'id': updated.id,
+            'name': updated.name,
             'connected': disc.connected,
             'toolsDiscovered': disc.tools.length,
+            'resourcesDiscovered': disc.resources.length,
+            'promptsDiscovered': disc.prompts.length,
             if (disc.error != null) 'error': disc.error,
           });
         }
@@ -2400,11 +2795,34 @@ class AnticPlatformToolBridge {
               (m) => m.id,
               (m) => m.name,
             );
-        final name = (data['name']?.toString() ?? existing?.name ?? '').trim();
+        final name =
+            (data['name']?.toString() ??
+                    args['name']?.toString() ??
+                    existing?.name ??
+                    '')
+                .trim();
         final endpoint =
-            (data['endpoint']?.toString() ?? existing?.endpoint ?? '').trim();
+            ((data['endpoint'] ??
+                        data['url'] ??
+                        data['server_url'] ??
+                        data['command'] ??
+                        args['endpoint'] ??
+                        args['url'])
+                    ?.toString() ??
+                existing?.endpoint ??
+                '')
+                .trim();
         if (name.isEmpty || endpoint.isEmpty) {
           throw Exception('MCP data.name and data.endpoint are required.');
+        }
+        var saveTransport =
+            (data['transport']?.toString() ?? existing?.transport ?? '')
+                .trim()
+                .toLowerCase();
+        if (saveTransport.isEmpty ||
+            ((endpoint.startsWith('http://') || endpoint.startsWith('https://')) &&
+                saveTransport == 'stdio')) {
+          saveTransport = 'streamable_http';
         }
         final srv = AgentMcpServer(
           id: existing?.id ?? (itemId.isNotEmpty ? itemId : _uuid.v4()),
@@ -2414,8 +2832,7 @@ class AnticPlatformToolBridge {
           status: existing?.status ?? 'disconnected',
           toolsSummary: existing?.toolsSummary ?? '',
           description: data['description']?.toString() ?? existing?.description ?? '',
-          transport:
-              data['transport']?.toString() ?? existing?.transport ?? 'streamable_http',
+          transport: saveTransport,
           argsJson: data['argsJson']?.toString() ?? existing?.argsJson ?? '[]',
           envJson: data['envJson']?.toString() ?? existing?.envJson ?? '{}',
           authHeader: data['authHeader']?.toString() ?? existing?.authHeader ?? '',
@@ -2481,16 +2898,26 @@ class AnticPlatformToolBridge {
         if (title.isEmpty || content.isEmpty) {
           throw Exception('Memory data.title and data.content are required.');
         }
+        final nowMem = DateTime.now();
         final mem = AgentMemoryItem(
           id: existingMem?.id ?? (itemId.isNotEmpty ? itemId : _uuid.v4()),
           agentId: agent.id,
           title: title,
           content: content,
-          category: data['category']?.toString() ?? 'General',
-          tier: MemoryTier.fromWire(data['tier']?.toString() ?? 'long_term'),
-          kind: MemoryKind.fromWire(data['kind']?.toString() ?? 'semantic'),
-          source: 'ANTIC Tool',
-          createdAt: DateTime.now(),
+          category: data['category']?.toString() ??
+              existingMem?.category ??
+              'General',
+          tier: data.containsKey('tier')
+              ? MemoryTier.fromWire(data['tier']?.toString() ?? '')
+              : (existingMem?.tier ?? MemoryTier.longTerm),
+          kind: data.containsKey('kind')
+              ? MemoryKind.fromWire(data['kind']?.toString() ?? '')
+              : (existingMem?.kind ?? MemoryKind.semantic),
+          source: data['source']?.toString().trim().isNotEmpty == true
+              ? data['source'].toString().trim()
+              : (existingMem?.source ?? 'Explicit'),
+          createdAt: existingMem?.createdAt ?? nowMem,
+          updatedAt: existingMem != null ? nowMem : null,
         );
         await agentRepo.saveMemory(mem);
         onMutated?.call('agent_resources', agentId: agent.id);
@@ -2538,12 +2965,35 @@ class AnticPlatformToolBridge {
                 'Triggered "${targetTrig.name}" (${targetTrig.category.wireName}) via platform API.',
           );
           await triggerStore.recordHistory(workspaceId, rec);
+          await triggerStore.saveTrigger(
+            targetTrig.copyWith(
+              activationCount: targetTrig.activationCount + 1,
+              lastActivatedAt: () => firedAt,
+            ),
+          );
+          await agentRepo.saveExecutionLog(
+            AgentExecutionLog(
+              id: _uuid.v4(),
+              agentId: agent.id,
+              workspaceId: workspaceId,
+              executionType: targetTrig.category == TriggerCategory.scheduled
+                  ? ExecutionType.scheduled
+                  : ExecutionType.event,
+              status: ExecutionStatus.completed,
+              summary: 'Fired trigger "${targetTrig.name}"',
+              startedAt: firedAt,
+              completedAt: firedAt,
+              durationMs: 0,
+              eventsJson: jsonEncode(['triggerId=${targetTrig.id}']),
+            ),
+          );
           onMutated?.call('agent_resources', agentId: agent.id);
           return jsonEncode({
             'fired': true,
             'triggerId': targetTrig.id,
             'triggerName': targetTrig.name,
             'activationId': rec.id,
+            'activationCount': targetTrig.activationCount + 1,
           });
         }
         if (action == 'delete') {
@@ -2581,7 +3031,9 @@ class AnticPlatformToolBridge {
               TriggerEventSource.forCategory(cat).first.wireName,
         );
         TriggerCondition? cond = existing?.condition;
-        if (data['condition'] is Map) {
+        if (data.containsKey('condition') && data['condition'] == null) {
+          cond = null;
+        } else if (data['condition'] is Map) {
           final cm = Map<String, dynamic>.from(data['condition'] as Map);
           final f = (cm['field']?.toString() ?? '').trim();
           final op = (cm['operator']?.toString() ?? '==').trim();
@@ -2590,6 +3042,23 @@ class AnticPlatformToolBridge {
             cond = TriggerCondition(field: f, operator: op, value: v);
           }
         }
+        final rawPolicyMap = data['executionPolicy'] is Map
+            ? Map<String, dynamic>.from(data['executionPolicy'] as Map)
+            : (data['execution_policy'] is Map
+                ? Map<String, dynamic>.from(data['execution_policy'] as Map)
+                : const <String, dynamic>{});
+        int? polInt(String camel, String snake) =>
+            ((rawPolicyMap[camel] ??
+                    rawPolicyMap[snake] ??
+                    data[camel] ??
+                    data[snake]) as num?)
+                ?.toInt();
+        final nextFilters = data['filters'] is Map
+            ? <String, String>{
+                for (final e in (data['filters'] as Map).entries)
+                  e.key.toString(): e.value.toString(),
+              }
+            : (existing?.filters ?? const <String, String>{});
         final trig = AgentTrigger(
           id: existing?.id ?? (itemId.isNotEmpty ? itemId : _uuid.v4()),
           agentId: agent.id,
@@ -2601,6 +3070,7 @@ class AnticPlatformToolBridge {
           enabled: data['enabled'] is bool
               ? data['enabled'] as bool
               : (existing?.enabled ?? true),
+          filters: nextFilters,
           scheduleExpression:
               (data['scheduleExpression'] ??
                       data['schedule_expression'] ??
@@ -2624,13 +3094,14 @@ class AnticPlatformToolBridge {
           executionPolicy:
               (existing?.executionPolicy ?? const TriggerExecutionPolicy())
                   .copyWith(
-                    cooldownSeconds:
-                        ((data['cooldownSeconds'] ?? data['cooldown_seconds'])
-                                as num?)
-                            ?.toInt(),
-                    maxRetries:
-                        ((data['maxRetries'] ?? data['max_retries']) as num?)
-                            ?.toInt(),
+                    cooldownSeconds: polInt('cooldownSeconds', 'cooldown_seconds'),
+                    maxRetries: polInt('maxRetries', 'max_retries'),
+                    maxConcurrent: polInt('maxConcurrent', 'max_concurrent'),
+                    retryDelayMs: polInt('retryDelayMs', 'retry_delay_ms'),
+                    dedupeWindowSeconds:
+                        polInt('dedupeWindowSeconds', 'dedupe_window_seconds'),
+                    maxActivationDepth:
+                        polInt('maxActivationDepth', 'max_activation_depth'),
                   ),
         );
         await triggerStore.saveTrigger(trig);
@@ -2653,8 +3124,36 @@ class AnticPlatformToolBridge {
                 'sizeLabel': k.sizeLabel,
                 'indexed': k.indexed,
                 'filePath': k.filePath,
+                if (k.indexError != null) 'indexError': k.indexError,
               },
           ]);
+        }
+        if (action == 'read') {
+          final targetQuery = itemId.isNotEmpty
+              ? itemId
+              : (data['id']?.toString() ??
+                        data['name']?.toString() ??
+                        data['title']?.toString() ??
+                        '')
+                    .trim();
+          final matched = _matchItem(
+            res.knowledgeFiles,
+            targetQuery,
+            (k) => k.id,
+            (k) => k.name,
+          );
+          if (matched == null) {
+            throw Exception('Knowledge item "$targetQuery" not found.');
+          }
+          return jsonEncode({
+            'id': matched.id,
+            'name': matched.name,
+            'sourceType': matched.sourceType,
+            'sizeLabel': matched.sizeLabel,
+            'indexed': matched.indexed,
+            'filePath': matched.filePath,
+            'contentExcerpt': matched.contentExcerpt,
+          });
         }
         if (action == 'delete') {
           final targetQuery = itemId.isNotEmpty
@@ -2700,10 +3199,14 @@ class AnticPlatformToolBridge {
           id: existingK?.id ?? (itemId.isNotEmpty ? itemId : _uuid.v4()),
           agentId: agent.id,
           name: name,
-          sourceType: data['sourceType']?.toString() ?? 'Note',
+          sourceType: data['sourceType']?.toString() ??
+              existingK?.sourceType ??
+              'Note',
           sizeLabel: '${content.length} chars',
-          indexed: data['indexed'] is bool ? data['indexed'] as bool : true,
-          filePath: data['filePath']?.toString() ?? '',
+          indexed: data['indexed'] is bool
+              ? data['indexed'] as bool
+              : (existingK?.indexed ?? true),
+          filePath: data['filePath']?.toString() ?? existingK?.filePath ?? '',
           contentExcerpt: content,
         );
         await agentRepo.saveKnowledgeFile(kItem);
@@ -2735,14 +3238,74 @@ class AnticPlatformToolBridge {
               'id': m.id,
               'name': m.name,
               'modelIdentifier': m.modelIdentifier,
+              'variant': m.variant,
               'category': m.category.wireName,
               'source': m.source.wireName,
               'format': m.format.name,
+              'quantization': m.quantization,
+              'architecture': m.architecture,
+              'parameterCount': m.parameterCount,
+              'license': m.license,
+              'sourceRepo': m.sourceRepo,
+              'revision': m.revision,
+              'localPath': m.localPath,
+              'sizeBytes': m.sizeBytes,
+              'checksumSha256': m.checksumSha256,
+              'validationStatus': m.validationStatus,
+              'capabilitiesJson': m.capabilitiesJson,
+              'metadataVerified': m.metadataVerified,
               'providerConnectionId': m.providerConnectionId,
               'inferenceStatus': m.inferenceStatus.name,
               'inferenceNotes': m.inferenceNotes,
+              'createdAt': m.createdAt.toIso8601String(),
             },
         ]);
+
+      case 'inspect_model':
+        final targetId = (args['model_id']?.toString() ??
+                args['id']?.toString() ??
+                args['name']?.toString() ??
+                data['id']?.toString() ??
+                data['name']?.toString() ??
+                '')
+            .trim();
+        final models = await modelRepo.listModels(workspaceId);
+        final model = _matchItem(models, targetId, (m) => m.id, (m) => m.name) ??
+            _matchItem(models, targetId, (m) => m.id, (m) => m.modelIdentifier);
+        if (model == null) throw Exception('Model "$targetId" not found.');
+        final providers = await modelRepo.listProviders(workspaceId);
+        final linked = model.providerConnectionId == null
+            ? null
+            : providers
+                .where((p) => p.id == model.providerConnectionId)
+                .firstOrNull;
+        final spec = ModelSpecificationResolver.resolve(
+          model,
+          connection: linked,
+        );
+        final compat = InferenceCompatibilityAnalyzer.analyze(model);
+        return jsonEncode({
+          ...model.toJson(),
+          'providerConnectionId': model.providerConnectionId,
+          'providerName': linked?.name,
+          'inferenceStatus': model.inferenceStatus.wireName,
+          'inferenceNotes': model.inferenceNotes,
+          'capabilitiesJson': model.capabilitiesJson,
+          'spec': {
+            'displayName': spec.modelName,
+            'primaryModality': spec.primaryModalityLabel,
+            'publisher': spec.publisher,
+            'description': spec.description,
+            'requiredEngine': spec.requiredEngine,
+            'hardwareRequirements': spec.hardwareRequirements,
+            'supportedTasks': [for (final t in spec.supportedTasks) t.name],
+            'knownLimitations': spec.knownLimitations,
+          },
+          'compatibility': {
+            'recommendedKind': compat.recommendedKind?.wireName,
+            'recommendationReason': compat.recommendationReason,
+          },
+        });
 
       case 'acquire_model':
       case 'create_model':
@@ -2758,20 +3321,39 @@ class AnticPlatformToolBridge {
           });
         }
         final sourceRepo =
-            ((data['sourceRepo'] ?? data['source_repo'] ?? data['repoId'] ?? data['repo_id'] ?? data['url'] ?? data['downloadUrl'])
+            ((data['sourceRepo'] ??
+                        data['source_repo'] ??
+                        data['repoId'] ??
+                        data['repo_id'] ??
+                        data['url'] ??
+                        data['downloadUrl'] ??
+                        args['sourceRepo'] ??
+                        args['repoId'] ??
+                        args['repo_id'] ??
+                        args['url'])
                     ?.toString() ??
                 '')
                 .trim();
         final localPath =
-            ((data['localPath'] ?? data['local_path'] ?? data['path'])
+            ((data['localPath'] ??
+                        data['local_path'] ??
+                        data['path'] ??
+                        args['localPath'] ??
+                        args['local_path'] ??
+                        args['path'])
                     ?.toString() ??
                 '')
                 .trim();
-        final rawName = (data['name']?.toString() ?? '').trim();
+        final rawName =
+            ((data['name'] ?? args['name'])?.toString() ?? '').trim();
         final rawIdent = ((data['modelIdentifier'] ??
                     data['model_identifier'] ??
                     data['identifier'] ??
-                    data['model'])
+                    data['model'] ??
+                    data['model_id'] ??
+                    args['modelIdentifier'] ??
+                    args['model_id'] ??
+                    args['model'])
                 ?.toString() ??
             '')
             .trim();
@@ -2804,11 +3386,11 @@ class AnticPlatformToolBridge {
                     : (localPath.isNotEmpty
                         ? ModelAcquisitionSource.localImport
                         : ModelAcquisitionSource.providerApi)));
-        final category = data['category'] != null
-            ? ModelCategory.fromWire(data['category']?.toString())
-            : (source == ModelAcquisitionSource.providerApi
-                ? ModelCategory.remoteApi
-                : ModelCategory.localArtifact);
+        final category = source == ModelAcquisitionSource.providerApi
+            ? (data['category'] != null
+                  ? ModelCategory.fromWire(data['category']?.toString())
+                  : ModelCategory.remoteApi)
+            : ModelCategory.localArtifact;
         final format = ModelFormat.values.firstWhere(
           (f) =>
               f.name.toLowerCase() ==
@@ -2833,20 +3415,47 @@ class AnticPlatformToolBridge {
         } else if (rawCaps is List && rawCaps.isNotEmpty) {
           capsJson = jsonEncode(rawCaps.map((e) => e.toString()).toList());
         }
+        String? resolvedProvId =
+            (data['providerConnectionId'] ?? data['provider_connection_id'])
+                ?.toString()
+                .trim();
+        if (resolvedProvId != null && resolvedProvId.isNotEmpty) {
+          final allProvs = await modelRepo.listProviders(workspaceId);
+          final matchedProv = _matchItem(
+            allProvs,
+            resolvedProvId,
+            (p) => p.id,
+            (p) => p.name,
+          );
+          if (matchedProv != null) resolvedProvId = matchedProv.id;
+        } else {
+          resolvedProvId = null;
+        }
         final created = WorkspaceModel(
           id: _uuid.v4(),
           workspaceId: workspaceId,
           name: name,
           modelIdentifier: identifier,
+          variant: (data['variant']?.toString() ?? '').trim(),
           category: category,
           source: source,
           format: format,
           quantization: (data['quantization']?.toString() ?? '').trim(),
           architecture: (data['architecture']?.toString() ?? '').trim(),
+          parameterCount:
+              ((data['parameterCount'] ?? data['parameter_count'])?.toString() ??
+                      '')
+                  .trim(),
+          license: (data['license']?.toString() ?? '').trim(),
+          revision: (data['revision']?.toString() ?? '').trim(),
+          checksumSha256:
+              ((data['checksumSha256'] ?? data['checksum_sha256'])?.toString() ??
+                      '')
+                  .trim(),
           sourceRepo: sourceRepo,
           localPath: localPath,
           capabilitiesJson: capsJson,
-          providerConnectionId: data['providerConnectionId']?.toString(),
+          providerConnectionId: resolvedProvId,
           inferenceStatus: InferenceConfigStatus.values.firstWhere(
             (s) =>
                 s.name.toLowerCase() ==
@@ -2881,31 +3490,83 @@ class AnticPlatformToolBridge {
         });
 
       case 'update_model':
-        final targetId = (args['model_id']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
+        final targetId = (args['model_id']?.toString() ?? args['id']?.toString() ?? args['name']?.toString() ?? args['model']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
         final models = await modelRepo.listModels(workspaceId);
         final model = _matchItem(models, targetId, (m) => m.id, (m) => m.name) ??
             _matchItem(models, targetId, (m) => m.id, (m) => m.modelIdentifier);
         if (model == null) {
           throw Exception('Model "$targetId" not found in this workspace.');
         }
+        final rawUpdProv =
+            data.containsKey('providerConnectionId') ||
+                    data.containsKey('provider_connection_id')
+                ? (data['providerConnectionId'] ??
+                        data['provider_connection_id'])
+                    ?.toString()
+                    .trim()
+                : null;
+        String? resolvedUpdProvId = rawUpdProv;
+        if (rawUpdProv != null && rawUpdProv.isNotEmpty) {
+          final allProvs = await modelRepo.listProviders(workspaceId);
+          final matchedProv = _matchItem(
+            allProvs,
+            rawUpdProv,
+            (p) => p.id,
+            (p) => p.name,
+          );
+          if (matchedProv != null) resolvedUpdProvId = matchedProv.id;
+        } else if (rawUpdProv != null && rawUpdProv.isEmpty) {
+          resolvedUpdProvId = null;
+        }
+        final rawFmt = data['format']?.toString().trim();
+        final parsedUpdFmt = (rawFmt != null && rawFmt.isNotEmpty)
+            ? ModelFormat.fromWire(rawFmt)
+            : null;
+        final rawIdentUpd =
+            (data['modelIdentifier'] ?? data['model_identifier'])
+                ?.toString()
+                .trim();
         final updated = model.copyWith(
           name: (data['name']?.toString().trim().isNotEmpty == true)
               ? data['name'].toString().trim()
               : null,
           modelIdentifier:
-              (data['modelIdentifier']?.toString().trim().isNotEmpty == true)
-                  ? data['modelIdentifier'].toString().trim()
+              (rawIdentUpd != null && rawIdentUpd.isNotEmpty)
+                  ? rawIdentUpd
                   : null,
-          localPath: data.containsKey('localPath')
-              ? data['localPath']?.toString()
+          format: parsedUpdFmt,
+          architecture: data.containsKey('architecture')
+              ? data['architecture']?.toString()
+              : null,
+          parameterCount:
+              data.containsKey('parameterCount') ||
+                      data.containsKey('parameter_count')
+                  ? (data['parameterCount'] ?? data['parameter_count'])
+                      ?.toString()
+                  : null,
+          variant: data.containsKey('variant')
+              ? data['variant']?.toString()
+              : null,
+          revision: data.containsKey('revision')
+              ? data['revision']?.toString()
+              : null,
+          license: data.containsKey('license')
+              ? data['license']?.toString()
+              : null,
+          localPath: data.containsKey('localPath') ||
+                  data.containsKey('local_path')
+              ? (data['localPath'] ?? data['local_path'])?.toString()
               : null,
           quantization: data.containsKey('quantization')
               ? data['quantization']?.toString()
               : null,
-          providerConnectionId: data.containsKey('providerConnectionId')
-              ? () => data['providerConnectionId']?.toString()
-              : null,
-          inferenceNotes: data['inferenceNotes']?.toString(),
+          providerConnectionId:
+              data.containsKey('providerConnectionId') ||
+                      data.containsKey('provider_connection_id')
+                  ? () => resolvedUpdProvId
+                  : null,
+          inferenceNotes: (data['inferenceNotes'] ?? data['inference_notes'])
+              ?.toString(),
         );
         await modelRepo.saveModel(updated);
         onMutated?.call('models');
@@ -2916,7 +3577,7 @@ class AnticPlatformToolBridge {
         });
 
       case 'delete_model':
-        final targetId = (args['model_id']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
+        final targetId = (args['model_id']?.toString() ?? args['id']?.toString() ?? args['name']?.toString() ?? args['model']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
         final models = await modelRepo.listModels(workspaceId);
         final model = _matchItem(models, targetId, (m) => m.id, (m) => m.name) ??
             _matchItem(models, targetId, (m) => m.id, (m) => m.modelIdentifier);
@@ -2926,7 +3587,7 @@ class AnticPlatformToolBridge {
         return jsonEncode({'deleted': true, 'modelId': model.id, 'name': model.name});
 
       case 'test_model':
-        final targetId = (args['model_id']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
+        final targetId = (args['model_id']?.toString() ?? args['id']?.toString() ?? args['name']?.toString() ?? args['model']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
         final models = await modelRepo.listModels(workspaceId);
         final model = _matchItem(models, targetId, (m) => m.id, (m) => m.name) ??
             _matchItem(models, targetId, (m) => m.id, (m) => m.modelIdentifier);
@@ -3000,27 +3661,57 @@ class AnticPlatformToolBridge {
         if (tag.isEmpty) {
           throw Exception('data.model (e.g. "llama3.2:3b") is required to pull from Ollama.');
         }
+        final customEndpoint =
+            (data['endpointUrl'] ?? data['endpoint_url'] ?? data['endpoint'])
+                ?.toString()
+                .trim() ??
+            '';
         final providers = await modelRepo.listProviders(workspaceId);
-        var ollama = providers
-            .where((p) => p.kind == ProviderKind.ollama)
-            .firstOrNull;
+        var ollama = customEndpoint.isNotEmpty
+            ? providers
+                .where(
+                  (p) =>
+                      p.kind == ProviderKind.ollama &&
+                      p.endpointUrl.trim().toLowerCase() ==
+                          customEndpoint.toLowerCase(),
+                )
+                .firstOrNull
+            : providers.where((p) => p.kind == ProviderKind.ollama).firstOrNull;
         if (ollama == null) {
           ollama = ProviderConnection(
             id: _uuid.v4(),
             workspaceId: workspaceId,
             kind: ProviderKind.ollama,
-            name: 'Local Ollama',
-            endpointUrl: 'http://127.0.0.1:11434',
+            name: customEndpoint.isNotEmpty ? 'Ollama ($customEndpoint)' : 'Local Ollama',
+            endpointUrl: customEndpoint.isNotEmpty
+                ? customEndpoint
+                : 'http://127.0.0.1:11434',
           );
           await modelRepo.saveProvider(ollama);
         }
         final ws = await workspaceRepo.findById(workspaceId);
-        final host = await _resolveRemoteHost();
+        final host = await _resolveWorkspaceHost();
+        final isRemoteWs = ws != null && ws.isRemote;
+        final preferLocal = await RemoteProxyResolver.preferLocalDeviceRuntime(
+          prefsStore: prefsStore,
+          workspaceId: workspaceId,
+          isRemoteWorkspace: isRemoteWs,
+        );
+        final customRemote = (!isRemoteWs && !preferLocal)
+            ? await RemoteProxyResolver.readCustomRemoteHost(
+                prefsStore: prefsStore,
+                workspaceId: workspaceId,
+              )
+            : (origin: '', token: '');
         final resolved = RemoteProxyResolver.resolveUrl(
           ollama.endpointUrl,
           kind: ProviderKind.ollama,
           workspace: ws,
-          authToken: host?.token ?? '',
+          authToken: customRemote.token.isNotEmpty
+              ? customRemote.token
+              : (host?.token ?? ''),
+          preferLocalDevice: preferLocal,
+          customRemoteOrigin: customRemote.origin,
         );
         final base = resolved.endpointUrl.replaceAll(RegExp(r'/$'), '');
         final dio = Dio(
@@ -3059,6 +3750,7 @@ class AnticPlatformToolBridge {
               source: ModelAcquisitionSource.ollamaLibrary,
               format: ModelFormat.ollamaBlob,
               providerConnectionId: ollama.id,
+              localPath: 'ollama://${ollama.endpointUrl}/$tag',
               inferenceStatus: InferenceConfigStatus.ready,
               inferenceNotes: 'Pulled via Ollama',
               createdAt: DateTime.now(),
@@ -3102,35 +3794,128 @@ class AnticPlatformToolBridge {
         if (acq == null) {
           throw Exception('Model acquisition service is unavailable here.');
         }
+        final limit = ((data['limit'] as num?)?.toInt() ?? 15).clamp(1, 50);
         if (source == 'ollama') {
-          final page = await acq.searchOllamaCatalog(query);
+          final pageNum = ((data['page'] as num?)?.toInt() ?? 1).clamp(1, 50);
+          final page = await acq.searchOllamaCatalog(query, page: pageNum);
           return jsonEncode({
             'source': 'ollama',
             'query': query,
+            'page': pageNum,
+            'hasMore': page.hasMore,
             'results': [
-              for (final r in page.items.take(15))
+              for (final r in page.items.take(limit))
                 {
                   'name': r.name,
                   'slug': r.slug,
                   'description': r.description,
                   'pulls': r.pullCountLabel,
+                  'tagCount': r.tagCount,
+                  'capabilities': r.capabilities,
                   'sizes': r.parameterSizes,
                 },
             ],
           });
         }
-        final hfResults = await acq.searchHuggingFace(query);
+        final hfResults = await acq.searchHuggingFace(
+          query,
+          token: (data['token'] ?? data['authToken'])?.toString().trim(),
+          filter: HfSearchFilter(
+            query: query,
+            author: data['author']?.toString().trim() ?? '',
+            library: data['library']?.toString().trim() ?? '',
+            sort: (data['sort']?.toString().trim().isNotEmpty == true)
+                ? data['sort'].toString().trim()
+                : 'downloads',
+            limit: limit,
+          ),
+        );
         return jsonEncode({
           'source': 'huggingface',
           'query': query,
           'results': [
-            for (final r in hfResults.take(15))
+            for (final r in hfResults.take(limit))
               {
                 'repoId': r.repoId,
                 'author': r.author,
                 'downloads': r.downloads,
                 'likes': r.likes,
                 'pipelineTag': r.pipelineTag,
+                'libraryName': r.libraryName,
+                'parameterCount': r.parameterCount,
+                'license': r.license,
+                'gated': r.gated,
+              },
+          ],
+        });
+
+      case 'list_ollama_variants':
+        final slug = (data['slug'] ?? data['model'] ?? data['query'] ?? '')
+            .toString()
+            .trim();
+        if (slug.isEmpty) {
+          throw Exception('data.slug (e.g. "qwen3.5") is required.');
+        }
+        final acq = modelAcquisition;
+        if (acq == null) {
+          throw Exception('Model acquisition service is unavailable here.');
+        }
+        final endpoint =
+            (data['endpointUrl'] ?? data['endpoint_url'] ?? 'http://127.0.0.1:11434')
+                .toString()
+                .trim();
+        final res = await acq.listOllamaCatalogVariants(
+          slug,
+          endpointUrl: endpoint,
+        );
+        return jsonEncode({
+          'slug': slug,
+          'endpointReachable': res.endpointReachable,
+          'variants': [
+            for (final v in res.variants.take(40))
+              {
+                'fullTag': v.fullTag,
+                'tag': v.tag,
+                'sizeLabel': v.sizeLabel,
+                'sizeBytes': v.sizeBytes,
+                'contextWindow': v.contextWindow,
+                'alreadyInstalled': v.alreadyInstalled,
+              },
+          ],
+        });
+
+      case 'inspect_hf_repo':
+        final repoId = (data['repoId'] ?? data['repo_id'] ?? data['query'] ?? '')
+            .toString()
+            .trim();
+        if (repoId.isEmpty) {
+          throw Exception('data.repoId (e.g. "Qwen/Qwen2.5-0.5B-Instruct") is required.');
+        }
+        final acq = modelAcquisition;
+        if (acq == null) {
+          throw Exception('Model acquisition service is unavailable here.');
+        }
+        final revision = (data['revision']?.toString().trim().isNotEmpty == true)
+            ? data['revision'].toString().trim()
+            : 'main';
+        final tok = (data['token'] ?? data['authToken'])?.toString().trim();
+        final files = await acq.listHuggingFaceFiles(
+          repoId,
+          revision: revision,
+          token: tok,
+        );
+        return jsonEncode({
+          'repoId': repoId,
+          'revision': revision,
+          'filesCount': files.length,
+          'files': [
+            for (final f in files.take(50))
+              {
+                'path': f.path,
+                'format': f.format.wireName,
+                'quantization': f.quantization,
+                'sizeBytes': f.sizeBytes,
+                'isCompanion': f.isCompanion,
               },
           ],
         });
@@ -3142,13 +3927,17 @@ class AnticPlatformToolBridge {
         }
         final reqTaskStr =
             (data['task']?.toString() ?? 'text_to_image').trim().toLowerCase();
-        final task = reqTaskStr.contains('video')
-            ? MediaGenerationTask.textToVideo
-            : MediaGenerationTask.textToImage;
+        final task = MediaGenerationTask.fromWire(reqTaskStr);
+        final rawBackend = data['backend']?.toString().trim();
+        final backend = (rawBackend != null && rawBackend.isNotEmpty)
+            ? MediaGenerationBackendKind.fromWire(rawBackend)
+            : null;
         final allModels = await modelRepo.listModels(workspaceId);
+        final isVideoTask = task == MediaGenerationTask.textToVideo ||
+            task == MediaGenerationTask.imageToVideo;
         final mediaModels = allModels.where((m) {
           final caps = ModelCapabilitiesResolver.resolve(m);
-          return task == MediaGenerationTask.textToVideo
+          return isVideoTask
               ? caps.supports(ModelModalityCapability.textToVideo)
               : caps.supports(ModelModalityCapability.imageGeneration);
         }).toList(growable: false);
@@ -3197,17 +3986,50 @@ class AnticPlatformToolBridge {
           width: (data['width'] as num?)?.toInt(),
           height: (data['height'] as num?)?.toInt(),
           task: task,
+          steps: (data['steps'] as num?)?.toInt(),
+          cfgScale: ((data['cfgScale'] ?? data['cfg_scale']) as num?)?.toDouble(),
+          seed: (data['seed'] as num?)?.toInt(),
+          batchSize: ((data['batchSize'] ?? data['batch_size']) as num?)?.toInt(),
+          denoiseStrength:
+              ((data['denoiseStrength'] ?? data['denoise_strength']) as num?)
+                  ?.toDouble(),
+          durationSeconds:
+              ((data['durationSeconds'] ?? data['duration_seconds']) as num?)
+                  ?.toInt(),
+          fps: (data['fps'] as num?)?.toInt(),
+          inputImagePath:
+              (data['inputImagePath'] ?? data['input_image_path'])?.toString(),
+          backend: backend,
+          endpointUrl:
+              (data['endpointUrl'] ?? data['endpoint_url'])?.toString(),
+          checkpointName:
+              (data['checkpointName'] ?? data['checkpoint_name'])?.toString(),
         );
         if (item == null) {
           throw Exception('Media generation did not return an output artifact.');
         }
         onMutated?.call('models');
+        String? inlineB64;
+        var mimeType = 'image/png';
+        if (!kIsWeb &&
+            item.filePath.trim().isNotEmpty &&
+            !item.task.name.toLowerCase().contains('video')) {
+          inlineB64 = await readLocalFileBase64Safe(item.filePath);
+          final lowerPath = item.filePath.toLowerCase();
+          if (lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg')) {
+            mimeType = 'image/jpeg';
+          } else if (lowerPath.endsWith('.webp')) {
+            mimeType = 'image/webp';
+          }
+        }
         return jsonEncode({
           'generated': true,
           'id': item.id,
           'model': chosen.name,
           'task': item.task.wireName,
           'filePath': item.filePath,
+          'mimeType': mimeType,
+          'base64Data': ?inlineB64,
           'width': item.width,
           'height': item.height,
         });
@@ -3229,10 +4051,15 @@ class AnticPlatformToolBridge {
             {
               'id': p.id,
               'name': p.name,
-              'kind': p.kind.name,
+              'kind': p.kind.wireName,
               'endpointUrl': p.endpointUrl,
+              'requestTemplate': p.requestTemplate?.wireName,
+              'templateConfigJson': p.templateConfigJson,
               'isConnected': p.isConnected,
               'hasApiKey': p.apiKey.trim().isNotEmpty,
+              if (p.lastVerifiedAt != null)
+                'lastVerifiedAt': p.lastVerifiedAt!.toIso8601String(),
+              if (p.lastError != null) 'lastError': p.lastError,
             },
         ]);
 
@@ -3242,21 +4069,32 @@ class AnticPlatformToolBridge {
         final existing = provId.isEmpty
             ? null
             : existingList.where((p) => p.id == provId || p.name == provId).firstOrNull;
-        final name = (data['name']?.toString() ?? existing?.name ?? '').trim();
+        final name = (data['name']?.toString().trim().isNotEmpty == true)
+            ? data['name'].toString().trim()
+            : (existing?.name ?? (provId.isNotEmpty ? provId : ''));
         final endpoint =
-            (data['endpointUrl']?.toString() ?? existing?.endpointUrl ?? '').trim();
+            ((data['endpointUrl'] ?? data['endpoint_url'] ?? data['url'])
+                        ?.toString() ??
+                    existing?.endpointUrl ??
+                    '')
+                .trim();
         if (name.isEmpty || endpoint.isEmpty) {
           throw Exception('Provider data.name and data.endpointUrl are required.');
         }
+        final rawKind = (data['kind']?.toString() ?? existing?.kind.wireName ?? '')
+            .trim()
+            .toLowerCase();
         final kind = ProviderKind.values.firstWhere(
           (k) =>
-              k.name.toLowerCase() ==
-              (data['kind']?.toString() ?? existing?.kind.name ?? '')
-                  .trim()
-                  .toLowerCase(),
+              k.name.toLowerCase() == rawKind ||
+              k.wireName.toLowerCase() == rawKind,
           orElse: () => existing?.kind ?? ProviderKind.openaiCompatible,
         );
-        final rawReqTpl = data['requestTemplate']?.toString().trim() ?? '';
+        final rawReqTpl =
+            (data['requestTemplate'] ?? data['request_template'])
+                ?.toString()
+                .trim() ??
+            '';
         final parsedTpl = rawReqTpl.isEmpty
             ? existing?.requestTemplate
             : ProviderRequestTemplateKind.values
@@ -3266,32 +4104,65 @@ class AnticPlatformToolBridge {
                       t.wireName.toLowerCase() == rawReqTpl.toLowerCase(),
                 )
                 .firstOrNull;
+        final rawTplCfg = data['templateConfigJson'] ?? data['template_config_json'];
+        final encodedTplCfg =
+            data.containsKey('templateConfigJson') ||
+                    data.containsKey('template_config_json')
+                ? (rawTplCfg is Map || rawTplCfg is List
+                    ? jsonEncode(rawTplCfg)
+                    : (rawTplCfg?.toString() ?? ''))
+                : (existing?.templateConfigJson ?? '');
         final saved = ProviderConnection(
           id: existing?.id ?? (provId.isNotEmpty ? provId : _uuid.v4()),
           workspaceId: workspaceId,
           kind: kind,
           name: name,
           endpointUrl: endpoint,
-          apiKey: data.containsKey('apiKey')
-              ? (data['apiKey']?.toString() ?? '')
+          apiKey: data.containsKey('apiKey') || data.containsKey('api_key')
+              ? ((data['apiKey'] ?? data['api_key'])?.toString() ?? '')
               : (existing?.apiKey ?? ''),
           requestTemplate: parsedTpl,
-          templateConfigJson: data.containsKey('templateConfigJson')
-              ? (data['templateConfigJson']?.toString() ?? '')
-              : (existing?.templateConfigJson ?? ''),
+          templateConfigJson: encodedTplCfg,
           isConnected: existing?.isConnected ?? false,
         );
         await modelRepo.saveProvider(saved);
+        // Optional atomic model registration when data.modelId/modelIdentifier is provided
+        final atomicModelIdent =
+            (data['modelId'] ?? data['model_id'] ?? data['modelIdentifier'])
+                ?.toString()
+                .trim() ??
+            '';
+        String? registeredModelId;
+        if (atomicModelIdent.isNotEmpty) {
+          final regModel = WorkspaceModel(
+            id: _uuid.v4(),
+            workspaceId: workspaceId,
+            name: (data['modelName']?.toString().trim().isNotEmpty == true)
+                ? data['modelName'].toString().trim()
+                : atomicModelIdent,
+            modelIdentifier: atomicModelIdent,
+            category: ModelCategory.remoteApi,
+            source: ModelAcquisitionSource.providerApi,
+            format: ModelFormat.remoteApi,
+            providerConnectionId: saved.id,
+            inferenceStatus: InferenceConfigStatus.ready,
+            createdAt: DateTime.now(),
+          );
+          await modelRepo.saveModel(regModel);
+          registeredModelId = regModel.id;
+        }
         onMutated?.call('models');
         return jsonEncode({
           'saved': true,
           'providerId': saved.id,
           'name': saved.name,
+          'kind': saved.kind.wireName,
           'endpointUrl': saved.endpointUrl,
+          'registeredModelId': ?registeredModelId,
         });
 
       case 'delete_provider':
-        final provId = (args['provider_id']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
+        final provId = (args['provider_id']?.toString() ?? args['id']?.toString() ?? args['name']?.toString() ?? args['provider']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
         final existingList = await modelRepo.listProviders(workspaceId);
         final existing = _matchItem(existingList, provId, (p) => p.id, (p) => p.name);
         if (existing == null) throw Exception('Provider "$provId" not found.');
@@ -3300,7 +4171,7 @@ class AnticPlatformToolBridge {
         return jsonEncode({'deleted': true, 'providerId': existing.id, 'name': existing.name});
 
       case 'verify_provider':
-        final provId = (args['provider_id']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
+        final provId = (args['provider_id']?.toString() ?? args['id']?.toString() ?? args['name']?.toString() ?? args['provider']?.toString() ?? data['id']?.toString() ?? data['name']?.toString() ?? '').trim();
         final existingList = await modelRepo.listProviders(workspaceId);
         final existing = _matchItem(existingList, provId, (p) => p.id, (p) => p.name);
         if (existing == null) throw Exception('Provider "$provId" not found.');
@@ -3328,6 +4199,7 @@ class AnticPlatformToolBridge {
               'title': c.title,
               'modelId': c.modelId,
               'mode': c.mode.wireName,
+              'systemPrompt': c.systemPrompt,
               'temperature': c.temperature,
               'topP': c.topP,
               'maxTokens': c.maxTokens,
@@ -3336,12 +4208,53 @@ class AnticPlatformToolBridge {
             },
         ]);
 
+      case 'read_conversation':
+        final cid = (args['conversation_id']?.toString() ??
+                data['conversation_id']?.toString() ??
+                data['id']?.toString() ??
+                '')
+            .trim();
+        final convs = await modelRepo.listPlaygroundConversations(workspaceId);
+        final target = cid.isNotEmpty
+            ? _matchItem(convs, cid, (c) => c.id, (c) => c.title)
+            : convs.firstOrNull;
+        if (target == null) {
+          throw Exception('Playground conversation "$cid" not found.');
+        }
+        final msgs = await modelRepo.listPlaygroundMessages(target.id);
+        return jsonEncode({
+          'id': target.id,
+          'title': target.title,
+          'mode': target.mode.wireName,
+          'messages': [
+            for (final m in msgs.take(80))
+              {
+                'id': m.id,
+                'role': m.role,
+                'content': m.content,
+                'modelRef': m.modelRef,
+                'createdAt': m.createdAt.toIso8601String(),
+              },
+          ],
+        });
+
       case 'create_conversation':
         final models = await modelRepo.listModels(workspaceId);
-        final modelId =
-            (data['modelId']?.toString().trim().isNotEmpty == true)
-                ? data['modelId'].toString().trim()
-                : (models.isNotEmpty ? models.first.id : '');
+        final rawCreateModel = (data['modelId'] ??
+                data['model_id'] ??
+                data['modelName'] ??
+                data['model_name'] ??
+                args['model_id'])
+            ?.toString()
+            .trim();
+        String modelId = '';
+        if (rawCreateModel != null && rawCreateModel.isNotEmpty) {
+          final matched = _matchItem(models, rawCreateModel, (m) => m.id, (m) => m.name) ??
+              _matchItem(models, rawCreateModel, (m) => m.id, (m) => m.modelIdentifier);
+          modelId = matched?.id ?? rawCreateModel;
+        } else if (models.isNotEmpty) {
+          modelId = models.first.id;
+        }
         if (modelId.isEmpty) {
           throw Exception('No registered model available to create a conversation.');
         }
@@ -3352,11 +4265,17 @@ class AnticPlatformToolBridge {
           title: (data['title']?.toString().trim().isNotEmpty == true)
               ? data['title'].toString().trim()
               : 'New Model Chat',
-          systemPrompt: data['systemPrompt']?.toString() ?? '',
+          systemPrompt:
+              (data['systemPrompt'] ?? data['system_prompt'])?.toString() ?? '',
           temperature: (data['temperature'] as num?)?.toDouble() ?? 0.7,
-          topP: (data['topP'] as num?)?.toDouble() ?? 0.95,
-          maxTokens: (data['maxTokens'] as num?)?.toInt() ?? 2048,
-          reasoningEffort: data['reasoningEffort']?.toString() ?? '',
+          topP: ((data['topP'] ?? data['top_p']) as num?)?.toDouble() ?? 0.95,
+          maxTokens:
+              ((data['maxTokens'] ?? data['max_tokens']) as num?)?.toInt() ??
+              2048,
+          reasoningEffort:
+              (data['reasoningEffort'] ?? data['reasoning_effort'])
+                  ?.toString() ??
+              '',
           mode: PlaygroundMode.fromWire(data['mode']?.toString()),
           updatedAt: DateTime.now(),
         );
@@ -3365,22 +4284,58 @@ class AnticPlatformToolBridge {
         return jsonEncode({'created': true, 'conversationId': conv.id, 'title': conv.title});
 
       case 'update_conversation':
-        final cid = (args['conversation_id']?.toString() ?? '').trim();
+        final cid = (args['conversation_id']?.toString() ??
+                data['conversation_id']?.toString() ??
+                data['id']?.toString() ??
+                '')
+            .trim();
         final convs = await modelRepo.listPlaygroundConversations(workspaceId);
-        final existing = convs.where((c) => c.id == cid).firstOrNull;
-        if (existing == null) throw Exception('Conversation "$cid" not found.');
+        final existing = cid.isNotEmpty
+            ? convs.where((c) => c.id == cid).firstOrNull
+            : (convs.isNotEmpty ? convs.first : null);
+        if (existing == null) {
+          throw Exception('Conversation "${cid.isEmpty ? 'active' : cid}" not found.');
+        }
+        final rawModelQuery = (data['modelId'] ??
+                data['model_id'] ??
+                data['modelName'] ??
+                data['model_name'] ??
+                args['model_id'])
+            ?.toString()
+            .trim();
+        String? resolvedModelId;
+        if (rawModelQuery != null && rawModelQuery.isNotEmpty) {
+          final ql = rawModelQuery.toLowerCase();
+          final allModels = await modelRepo.listModels(workspaceId);
+          final matched = allModels
+                  .where(
+                    (m) =>
+                        m.id == rawModelQuery ||
+                        m.name.toLowerCase() == ql ||
+                        m.modelIdentifier.toLowerCase() == ql,
+                  )
+                  .firstOrNull ??
+              allModels
+                  .where(
+                    (m) =>
+                        m.name.toLowerCase().contains(ql) ||
+                        m.modelIdentifier.toLowerCase().contains(ql),
+                  )
+                  .firstOrNull;
+          resolvedModelId = matched?.id ?? rawModelQuery;
+        }
         final updated = existing.copyWith(
           title: (data['title']?.toString().trim().isNotEmpty == true)
               ? data['title'].toString().trim()
               : null,
-          modelId: (data['modelId']?.toString().trim().isNotEmpty == true)
-              ? data['modelId'].toString().trim()
-              : null,
-          systemPrompt: data['systemPrompt']?.toString(),
+          modelId: resolvedModelId,
+          systemPrompt:
+              (data['systemPrompt'] ?? data['system_prompt'])?.toString(),
           temperature: (data['temperature'] as num?)?.toDouble(),
-          topP: (data['topP'] as num?)?.toDouble(),
-          maxTokens: (data['maxTokens'] as num?)?.toInt(),
-          reasoningEffort: data['reasoningEffort']?.toString(),
+          topP: ((data['topP'] ?? data['top_p']) as num?)?.toDouble(),
+          maxTokens: ((data['maxTokens'] ?? data['max_tokens']) as num?)?.toInt(),
+          reasoningEffort:
+              (data['reasoningEffort'] ?? data['reasoning_effort'])?.toString(),
           mode: data['mode'] != null
               ? PlaygroundMode.fromWire(data['mode'].toString())
               : null,
@@ -3388,7 +4343,11 @@ class AnticPlatformToolBridge {
         );
         await modelRepo.savePlaygroundConversation(updated);
         onMutated?.call('models');
-        return jsonEncode({'updated': true, 'conversationId': updated.id});
+        return jsonEncode({
+          'updated': true,
+          'conversationId': updated.id,
+          'modelId': updated.modelId,
+        });
 
       case 'delete_conversation':
         final cid = (args['conversation_id']?.toString() ?? '').trim();
@@ -3398,15 +4357,186 @@ class AnticPlatformToolBridge {
         return jsonEncode({'deleted': true, 'conversationId': cid});
 
       case 'runtime_status':
-        return jsonEncode(await _fetchRuntimeStatusMap());
+        final baseRt = await _fetchRuntimeStatusMap();
+        final suiteRt = await _fetchRuntimeSuiteMap();
+        return jsonEncode({...baseRt, 'runtimeSuite': suiteRt});
+
+      case 'runtime_suite_status':
+      case 'list_runtimes':
+        return jsonEncode(await _fetchRuntimeSuiteMap());
+
+      case 'runtime_suite_action':
+        final compName = (args['component'] ??
+                data['component'] ??
+                data['runtime'] ??
+                '')
+            .toString()
+            .trim();
+        final suiteCmd = (args['runtime_command'] ??
+                data['runtime_command'] ??
+                data['command'] ??
+                data['suite_action'] ??
+                'refresh')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (await _isRemoteRuntimeContext()) {
+          final host = await _resolveWorkspaceHost();
+          if (host == null) {
+            throw Exception('No connected ANTIC host server.');
+          }
+          final dio = Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(minutes: 20),
+              validateStatus: (s) => s != null && s < 600,
+            ),
+          );
+          final res = await dio.post<dynamic>(
+            '${host.origin}/api/v1/runtimes/action',
+            data: {
+              'component': compName,
+              'action': suiteCmd,
+              if (data['includeSystem'] == true) 'includeSystem': true,
+              if (data['autoStart'] == false) 'autoStart': false,
+            },
+            options: Options(
+              headers: {
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+                if (host.token.isNotEmpty)
+                  'Authorization': 'Bearer ${host.token}',
+              },
+            ),
+          );
+          if (res.statusCode == 200 && res.data is Map) {
+            return jsonEncode(res.data);
+          }
+          final err = res.data is Map
+              ? (res.data as Map)['error']?.toString()
+              : null;
+          throw Exception(
+            err ?? 'Runtime suite action failed (HTTP ${res.statusCode}).',
+          );
+        }
+        final prov = runtimeProvisioner;
+        if (prov == null) {
+          throw Exception('Host runtime provisioner is unavailable.');
+        }
+        if (suiteCmd == 'refresh_all' ||
+            (suiteCmd == 'refresh' && compName.isEmpty)) {
+          return jsonEncode((await prov.refreshAll()).toJson());
+        }
+        final kind = HostRuntimeKind.tryFromWire(compName);
+        if (kind == null) {
+          throw Exception(
+            'Unknown runtime component "$compName". Use: ollama, diffusers, comfyui, speech_stt, speech_tts, ffmpeg, cloudflared.',
+          );
+        }
+        switch (suiteCmd) {
+          case 'install':
+          case 'repair':
+            await prov.install(kind, autoStart: data['autoStart'] != false);
+          case 'start':
+            await prov.start(kind);
+          case 'stop':
+            await prov.stop(kind);
+          case 'uninstall':
+            await prov.uninstall(
+              kind,
+              includeSystem: data['includeSystem'] == true,
+            );
+          case 'refresh':
+          case 'status':
+            await prov.refresh(kind);
+          default:
+            throw Exception('Unsupported runtime suite action "$suiteCmd".');
+        }
+        return jsonEncode(prov.snapshot.toJson());
 
       case 'runtime_action':
-        final cmd = (args['runtime_command']?.toString() ?? '').trim().toLowerCase();
-        if (cmd.isEmpty) throw Exception('runtime_command is required.');
+      case 'start':
+      case 'start_runtime':
+      case 'stop':
+      case 'stop_runtime':
+      case 'refresh':
+      case 'refresh_runtime':
+      case 'check_updates':
+      case 'install':
+      case 'install_runtime':
+      case 'update':
+      case 'update_runtime':
+      case 'upgrade_packages':
+      case 'repair':
+      case 'repair_runtime':
+      case 'uninstall':
+      case 'uninstall_runtime':
+      case 'set_version_prefs':
+      case 'set_hardware_scale':
+      case 'connect_remote':
+      case 'disconnect_remote':
+        final directCmd = action == 'runtime_action'
+            ? ''
+            : action.replaceAll('_runtime', '');
+        final explicitCmd = (args['runtime_command']?.toString() ??
+                data['runtime_command']?.toString() ??
+                data['command']?.toString() ??
+                directCmd)
+            .trim()
+            .toLowerCase();
+        final requestedComp = (args['component'] ??
+                data['component'] ??
+                data['runtime'] ??
+                '')
+            .toString()
+            .trim();
+        final resolvedComp = HostRuntimeKind.tryFromWire(requestedComp);
+        if (resolvedComp != null && resolvedComp != HostRuntimeKind.diffusers) {
+          return _manageModelsAndRuntime({
+            'action': 'runtime_suite_action',
+            'component': resolvedComp.wireName,
+            'runtime_command': explicitCmd.isNotEmpty ? explicitCmd : 'refresh',
+            'data': data,
+          });
+        }
+        const knownRuntimeCmds = <String>{
+          'start',
+          'stop',
+          'refresh',
+          'check_updates',
+          'install',
+          'update',
+          'upgrade_packages',
+          'repair',
+          'uninstall',
+          'set_version_prefs',
+          'set_hardware_scale',
+          'connect_remote',
+          'disconnect_remote',
+        };
+        final batchOps = <({String cmd, Map<String, dynamic> payload})>[];
+        if (explicitCmd.isNotEmpty) {
+          batchOps.add((cmd: explicitCmd, payload: data));
+        } else {
+          for (final entry in data.entries) {
+            final k = entry.key.trim().toLowerCase();
+            if (knownRuntimeCmds.contains(k)) {
+              final sub = entry.value is Map
+                  ? Map<String, dynamic>.from(entry.value as Map)
+                  : <String, dynamic>{};
+              batchOps.add((cmd: k, payload: sub));
+            }
+          }
+        }
+        if (batchOps.isEmpty) {
+          throw Exception('runtime_command is required.');
+        }
         if (await _isRemoteRuntimeContext()) {
-          final host = await _resolveRemoteHost();
+          final host = await _resolveWorkspaceHost();
           if (host == null) {
-            throw Exception('No connected ANTIC host server to execute runtime_action.');
+            throw Exception(
+              'No connected ANTIC host server to execute runtime_action.',
+            );
           }
           final dio = Dio(
             BaseOptions(
@@ -3415,65 +4545,100 @@ class AnticPlatformToolBridge {
               validateStatus: (s) => s != null && s < 600,
             ),
           );
-          final res = await dio.post<dynamic>(
-            '${host.origin}/api/v1/runtime/action',
-            data: {'action': cmd, ...data},
-            options: Options(
-              headers: {
-                'Accept': 'application/json',
-                'Content-Type': 'application/json',
-                if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
-              },
-            ),
-          );
-          if (res.statusCode == 200 && res.data is Map) {
-            return jsonEncode(res.data);
+          Map<String, dynamic> lastResult = const {};
+          for (final op in batchOps) {
+            final bodyPayload = <String, dynamic>{'action': op.cmd, ...op.payload};
+            if ((op.cmd == 'set_version_prefs' || op.cmd == 'upgrade_packages') &&
+                !bodyPayload.containsKey('preferences')) {
+              bodyPayload['preferences'] = op.payload;
+            } else if (op.cmd == 'set_hardware_scale' &&
+                !bodyPayload.containsKey('hardwareScale')) {
+              bodyPayload['hardwareScale'] = op.payload;
+            }
+            final res = await dio.post<dynamic>(
+              '${host.origin}/api/v1/runtime/action',
+              data: bodyPayload,
+              options: Options(
+                headers: {
+                  'Accept': 'application/json',
+                  'Content-Type': 'application/json',
+                  if (host.token.isNotEmpty)
+                    'Authorization': 'Bearer ${host.token}',
+                },
+              ),
+            );
+            if (res.statusCode == 200 && res.data is Map) {
+              lastResult = Map<String, dynamic>.from(res.data as Map);
+            } else {
+              final err = res.data is Map
+                  ? (res.data as Map)['error']?.toString()
+                  : null;
+              throw Exception(
+                err ?? 'Runtime action "${op.cmd}" failed (HTTP ${res.statusCode}).',
+              );
+            }
           }
-          final err = res.data is Map ? (res.data as Map)['error']?.toString() : null;
-          throw Exception(err ?? 'Runtime action "$cmd" failed (HTTP ${res.statusCode}).');
+          return jsonEncode(lastResult);
         }
         final mgr = runtimeManager;
         if (mgr == null) {
-          throw Exception('Managed runtime manager is unavailable in this context.');
+          throw Exception(
+            'Managed runtime manager is unavailable in this context.',
+          );
         }
-        switch (cmd) {
-          case 'start':
-            await mgr.start();
-          case 'stop':
-            await mgr.stop();
-          case 'refresh':
-            await mgr.initialize();
-          case 'check_updates':
-            await mgr.checkForUpdates(applyIfAutoUpdate: false);
-          case 'install':
-            await mgr.installOrReuse();
-          case 'update':
-            await mgr.update();
-          case 'upgrade_packages':
-            await mgr.upgradePackages();
-          case 'repair':
-            await mgr.repair();
-          case 'uninstall':
-            await mgr.uninstall();
-          case 'set_version_prefs':
-            final rawPrefs = data['preferences'] is Map ? data['preferences'] as Map : data;
-            await mgr.setVersionPreferences(
-              RuntimeVersionPreferences.fromJson(Map<String, dynamic>.from(rawPrefs)),
-            );
-          case 'set_hardware_scale':
-            final rawScale = data['hardwareScale'] is Map ? data['hardwareScale'] as Map : data;
-            await mgr.setHardwareScale(
-              HardwareScaleConfig.fromJson(Map<String, dynamic>.from(rawScale)),
-            );
-          case 'connect_remote':
-            await mgr.connectRemoteGpuWorker(
-              url: (data['url']?.toString() ?? '').trim(),
-              apiKey: (data['apiKey']?.toString() ?? '').trim(),
-            );
-          case 'disconnect_remote':
-            await mgr.disconnectRemoteGpuWorker();
-          default:
-            throw Exception('Unsupported runtime_command: "$cmd".');
+        for (final op in batchOps) {
+          final opData = op.payload;
+          switch (op.cmd) {
+            case 'start':
+              await mgr.start();
+            case 'stop':
+              await mgr.stop();
+            case 'refresh':
+              await mgr.initialize();
+            case 'check_updates':
+              await mgr.checkForUpdates(applyIfAutoUpdate: false);
+            case 'install':
+              await mgr.installOrReuse();
+            case 'update':
+              await mgr.update();
+            case 'upgrade_packages':
+              final rawUpPrefs = opData['preferences'] is Map
+                  ? Map<String, dynamic>.from(opData['preferences'] as Map)
+                  : opData;
+              final mergedUpPrefs = rawUpPrefs.isEmpty
+                  ? null
+                  : mgr.state.versionPreferences.mergeJson(rawUpPrefs);
+              await mgr.upgradePackages(preferences: mergedUpPrefs);
+            case 'repair':
+              await mgr.repair();
+            case 'uninstall':
+              await mgr.uninstall();
+            case 'set_version_prefs':
+              final rawPrefs = opData['preferences'] is Map
+                  ? Map<String, dynamic>.from(opData['preferences'] as Map)
+                  : opData;
+              await mgr.setVersionPreferences(
+                mgr.state.versionPreferences.mergeJson(rawPrefs),
+              );
+            case 'set_hardware_scale':
+              final rawScale = opData['hardwareScale'] is Map
+                  ? Map<String, dynamic>.from(opData['hardwareScale'] as Map)
+                  : opData;
+              await mgr.setHardwareScale(
+                mgr.state.hardwareScale.mergeJson(rawScale),
+              );
+            case 'connect_remote':
+              await mgr.connectRemoteGpuWorker(
+                url: (opData['url']?.toString() ?? '').trim(),
+                apiKey:
+                    ((opData['apiKey'] ?? opData['api_key'])?.toString() ?? '')
+                        .trim(),
+              );
+            case 'disconnect_remote':
+              await mgr.disconnectRemoteGpuWorker();
+            default:
+              throw Exception('Unsupported runtime_command: "${op.cmd}".');
+          }
         }
         return jsonEncode(mgr.state.toLiveWireJson());
 
@@ -3485,31 +4650,198 @@ class AnticPlatformToolBridge {
   Future<String> _manageSettings(Map<String, dynamic> args) async {
     final scope = (args['scope']?.toString() ?? '').trim().toLowerCase();
     final action = (args['action']?.toString() ?? 'get').trim().toLowerCase();
-    final targetId = (args['target_id']?.toString() ?? '').trim();
+    final targetId = (args['target_id']?.toString() ??
+            args['token_id']?.toString() ??
+            args['id']?.toString() ??
+            args['name']?.toString() ??
+            '')
+        .trim();
     final data = args['data'] is Map
         ? Map<String, dynamic>.from(args['data'] as Map)
         : <String, dynamic>{};
 
     switch (scope) {
+      case 'runtime':
+      case 'runtime_action':
+        if (action == 'get' || action == 'status') {
+          return _manageModelsAndRuntime({'action': 'runtime_status'});
+        }
+        final unwrapped = <String, dynamic>{...data};
+        if (data['set_hardware_scale'] is Map) {
+          unwrapped.addAll(Map<String, dynamic>.from(data['set_hardware_scale'] as Map));
+        }
+        if (data['set_version_prefs'] is Map) {
+          unwrapped.addAll(Map<String, dynamic>.from(data['set_version_prefs'] as Map));
+        }
+        if (data['hardwareScale'] is Map) {
+          unwrapped.addAll(Map<String, dynamic>.from(data['hardwareScale'] as Map));
+        }
+        if (data['versionPreferences'] is Map) {
+          unwrapped.addAll(Map<String, dynamic>.from(data['versionPreferences'] as Map));
+        }
+        if (action == 'update' || action == 'set' || action == 'configure') {
+          final hasV = unwrapped.containsKey('autoUpdate') ||
+              unwrapped.containsKey('auto_update') ||
+              unwrapped.containsKey('diffusersVersion') ||
+              unwrapped.containsKey('transformersVersion') ||
+              unwrapped.containsKey('torchVersion') ||
+              data.containsKey('set_version_prefs') ||
+              data.containsKey('versionPreferences');
+          final hasH = unwrapped.containsKey('extraMemoryGb') ||
+              unwrapped.containsKey('extra_memory_gb') ||
+              unwrapped.containsKey('vramOverrideGb') ||
+              unwrapped.containsKey('vram_override_gb') ||
+              unwrapped.containsKey('ramBudgetPercent') ||
+              unwrapped.containsKey('ram_budget_percent') ||
+              unwrapped.containsKey('cpuThreads') ||
+              unwrapped.containsKey('maxVramGb') ||
+              unwrapped.containsKey('maxRamGb') ||
+              data.containsKey('set_hardware_scale') ||
+              data.containsKey('hardwareScale');
+          String last = '{}';
+          if (hasV) {
+            last = await _manageModelsAndRuntime({
+              'action': 'runtime_action',
+              'runtime_command': 'set_version_prefs',
+              'data': unwrapped,
+            });
+          }
+          if (hasH) {
+            last = await _manageModelsAndRuntime({
+              'action': 'runtime_action',
+              'runtime_command': 'set_hardware_scale',
+              'data': unwrapped,
+            });
+          }
+          if (!hasV && !hasH) {
+            return _manageModelsAndRuntime({'action': 'runtime_status'});
+          }
+          return last;
+        }
+        return _manageModelsAndRuntime({
+          'action': 'runtime_action',
+          'runtime_command': action,
+          'data': unwrapped,
+        });
+
       case 'workspace':
         if (action == 'list') {
-          final page = await workspaceRepo.fetchPage(limit: 100);
+          final lim = ((data['limit'] as num?)?.toInt() ?? 100).clamp(1, 500);
+          final page = await workspaceRepo.fetchPage(limit: lim);
+          final qSearch = (data['search'] ?? data['query'] ?? '').toString().trim().toLowerCase();
+          final qFilter = (data['filter'] ?? data['deployment'] ?? '').toString().trim().toLowerCase();
+          final items = page.items.where((w) {
+            if (qFilter.isNotEmpty && qFilter != 'all') {
+              if (qFilter == 'connected') {
+                if (w.deployment != DeploymentType.custom) return false;
+              } else if (w.deployment.name.toLowerCase() != qFilter) {
+                return false;
+              }
+            }
+            if (qSearch.isNotEmpty) {
+              final hay = '${w.name} ${w.description ?? ''} ${w.location}'.toLowerCase();
+              if (!hay.contains(qSearch)) return false;
+            }
+            return true;
+          });
           return jsonEncode([
-            for (final w in page.items)
+            for (final w in items)
               {
                 'id': w.id,
                 'name': w.name,
                 'description': w.description ?? '',
                 'deployment': w.deployment.name,
                 'location': w.location,
+                'status': w.status.name,
+                'isDemo': w.isDemo,
+                'createdAt': w.createdAt.toIso8601String(),
+                'lastUsedAt': w.lastUsedAt.toIso8601String(),
                 'isActive': w.id == workspaceId,
               },
           ]);
         }
+        if (action == 'discover_remote') {
+          final rawAddr = (data['serverAddress'] ?? data['server_address'] ?? data['url'] ?? '').toString().trim();
+          if (rawAddr.isEmpty) {
+            throw Exception('data.serverAddress is required for discover_remote.');
+          }
+          final origin = parseServerAddress(rawAddr).origin;
+          final apiKey = (data['apiKey'] ?? data['api_key'] ?? data['token'] ?? '').toString().trim();
+          final res = await Dio(
+            BaseOptions(validateStatus: (s) => s != null && s < 600),
+          ).get<dynamic>(
+            '$origin/api/v1/workspaces',
+            options: Options(
+              headers: {
+                'Accept': 'application/json',
+                if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+              },
+            ),
+          );
+          if (res.statusCode != 200) {
+            throw Exception('Remote workspace discovery failed (HTTP ${res.statusCode}).');
+          }
+          return jsonEncode(res.data);
+        }
+        if (action == 'connect_remote') {
+          final rawAddr = (data['serverAddress'] ?? data['server_address'] ?? data['url'] ?? '').toString().trim();
+          if (rawAddr.isEmpty) {
+            throw Exception('data.serverAddress is required for connect_remote.');
+          }
+          final origin = parseServerAddress(rawAddr).origin;
+          final apiKey = (data['apiKey'] ?? data['api_key'] ?? data['token'] ?? '').toString().trim();
+          final remoteWsId = (data['remoteWorkspaceId'] ?? data['remote_workspace_id'] ?? targetId).toString().trim();
+          final wsName = (data['name']?.toString().trim().isNotEmpty == true)
+              ? data['name'].toString().trim()
+              : (remoteWsId.isNotEmpty ? remoteWsId : 'Remote Workspace');
+          final now = DateTime.now().toUtc();
+          final connected = Workspace(
+            id: remoteWsId.isNotEmpty ? remoteWsId : _uuid.v4(),
+            name: wsName,
+            description: data['description']?.toString().trim(),
+            deployment: DeploymentType.custom,
+            location: origin,
+            status: ConnectionStatus.ready,
+            createdAt: now,
+            lastUsedAt: now,
+          );
+          await workspaceRepo.save(connected);
+          if (apiKey.isNotEmpty) {
+            await prefsStore.write('remote_token_ws_${connected.id}', apiKey);
+            await prefsStore.write('remote_token_$origin', apiKey);
+          }
+          onMutated?.call('workspace');
+          return jsonEncode({
+            'connected': true,
+            'id': connected.id,
+            'name': connected.name,
+            'location': connected.location,
+          });
+        }
         if (action == 'create') {
-          final name = (data['name']?.toString() ?? '').trim();
+          final name = (data['name']?.toString().trim().isNotEmpty == true)
+              ? data['name'].toString().trim()
+              : targetId;
           final desc = data['description']?.toString().trim();
+          final customLoc = (data['localLocation'] ?? data['local_location'] ?? data['path'])?.toString().trim();
+          final rawDep = (data['deployment']?.toString() ?? 'local').trim().toLowerCase();
+          final serverAddr = (data['serverAddress'] ?? data['server_address'] ?? data['url'])?.toString().trim();
+          final apiKey = (data['apiKey'] ?? data['api_key'] ?? data['token'])?.toString().trim();
           if (name.isEmpty) throw Exception('data.name is required to create a workspace.');
+          if ((rawDep == 'custom' || rawDep == 'remote' || rawDep == 'connected') &&
+              serverAddr != null &&
+              serverAddr.isNotEmpty) {
+            return _manageSettings({
+              'scope': 'workspace',
+              'action': 'connect_remote',
+              'data': {
+                'name': name,
+                'description': desc,
+                'serverAddress': serverAddr,
+                'apiKey': apiKey,
+              },
+            });
+          }
           final hostSync = hostPanelSync;
           if (kIsWeb && hostSync != null && hostSync.isActive) {
             final ws = await hostSync.createHostWorkspace(
@@ -3526,10 +4858,11 @@ class AnticPlatformToolBridge {
                 name: name,
                 deployment: DeploymentType.local,
                 description: desc,
+                localLocation: customLoc != null && customLoc.isNotEmpty ? customLoc : null,
               ),
             );
             onMutated?.call('workspace');
-            return jsonEncode({'created': true, 'id': ws.id, 'name': ws.name});
+            return jsonEncode({'created': true, 'id': ws.id, 'name': ws.name, 'location': ws.location});
           }
           final now = DateTime.now().toUtc();
           final ws = Workspace(
@@ -3537,14 +4870,14 @@ class AnticPlatformToolBridge {
             name: name,
             description: desc,
             deployment: DeploymentType.local,
-            location: '/workspaces/$name',
+            location: (customLoc != null && customLoc.isNotEmpty) ? customLoc : '/workspaces/$name',
             status: ConnectionStatus.ready,
             createdAt: now,
             lastUsedAt: now,
           );
           await workspaceRepo.save(ws);
           onMutated?.call('workspace');
-          return jsonEncode({'created': true, 'id': ws.id, 'name': ws.name});
+          return jsonEncode({'created': true, 'id': ws.id, 'name': ws.name, 'location': ws.location});
         }
         if (action == 'open_folder') {
           final folderPath = (data['path']?.toString() ??
@@ -3557,7 +4890,7 @@ class AnticPlatformToolBridge {
           final name = data['name']?.toString().trim();
           final desc = data['description']?.toString().trim();
           if (kIsWeb) {
-            final host = await _resolveRemoteHost();
+            final host = await _resolveAppHost();
             if (host == null) {
               throw Exception('No connected ANTIC host server to open folder.');
             }
@@ -3602,17 +4935,27 @@ class AnticPlatformToolBridge {
           });
         }
         if (action == 'export_bundle') {
-          final targetWsId = targetId.isNotEmpty ? targetId : workspaceId;
-          final targetWs = await workspaceRepo.findById(targetWsId);
+          final expQuery = targetId.isNotEmpty
+              ? targetId
+              : (data['id']?.toString().trim().isNotEmpty == true
+                  ? data['id'].toString().trim()
+                  : workspaceId);
+          final allExpWs = (await workspaceRepo.fetchPage(limit: 200)).items;
+          final targetWs = (expQuery == workspaceId
+                  ? await workspaceRepo.findById(workspaceId)
+                  : null) ??
+              _matchItem<Workspace>(allExpWs, expQuery, (w) => w.id, (w) => w.name);
           if (targetWs == null) {
-            throw Exception('Workspace "$targetWsId" not found.');
+            throw Exception('Workspace "$expQuery" not found.');
           }
+          final targetWsId = targetWs.id;
           final syncSvc = WorkspaceSyncService(
             agentRepo: agentRepo,
             modelRepo: modelRepo,
             prefsStore: prefsStore,
             speechRepo: speechRepo,
             workspaceRepo: workspaceRepo,
+            usageRepo: usageRepo,
           );
           final snap = await syncSvc.exportSnapshot(targetWsId);
           final bundle = WorkspaceBundleHelper.buildBundle(
@@ -3633,56 +4976,67 @@ class AnticPlatformToolBridge {
           });
         }
         if (action == 'import_bundle') {
-          final rawJson = data['bundle_json']?.toString() ??
+          final rawJson =
+              (data['bundleJson'] ?? data['bundle_json'])?.toString() ??
               (data['bundle'] is Map ? jsonEncode(data['bundle']) : '');
           if (rawJson.trim().isEmpty) {
-            throw Exception('data.bundle_json (or data.bundle object) is required.');
+            throw Exception('data.bundleJson (or data.bundle_json / data.bundle) is required.');
           }
           final parsed = WorkspaceBundleHelper.parseBundle(rawJson);
           final overrideName = (data['name']?.toString().trim().isNotEmpty == true)
               ? data['name'].toString().trim()
               : parsed.name;
-          if (kIsWeb) {
-            final host = await _resolveRemoteHost();
-            if (host == null) {
-              throw Exception('No connected ANTIC host server to import bundle.');
-            }
-            final res = await Dio(
-              BaseOptions(validateStatus: (s) => s != null && s < 600),
-            ).post<dynamic>(
-              '${host.origin}/api/v1/workspaces/import',
-              data: {
-                'name': overrideName,
-                if (parsed.description != null) 'description': parsed.description,
-                'snapshot': parsed.snapshot,
-                if (parsed.filesBase64.isNotEmpty) 'files': parsed.filesBase64,
-              },
-              options: Options(
-                headers: {
-                  'Content-Type': 'application/json',
-                  if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+          if (kIsWeb && hostPanelSync != null && hostPanelSync!.isActive) {
+            final host = await _resolveAppHost();
+            if (host != null) {
+              final res = await Dio(
+                BaseOptions(validateStatus: (s) => s != null && s < 600),
+              ).post<dynamic>(
+                '${host.origin}/api/v1/workspaces/import',
+                data: {
+                  'name': overrideName,
+                  if (parsed.description != null) 'description': parsed.description,
+                  'snapshot': parsed.snapshot,
+                  if (parsed.filesBase64.isNotEmpty) 'files': parsed.filesBase64,
                 },
+                options: Options(
+                  headers: {
+                    'Content-Type': 'application/json',
+                    if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+                  },
+                ),
+              );
+              if (res.statusCode != 200 && res.statusCode != 201) {
+                final err = res.data is Map ? (res.data as Map)['error'] : res.data;
+                throw Exception('import_bundle failed (HTTP ${res.statusCode}): $err');
+              }
+              onMutated?.call('workspace');
+              return jsonEncode(res.data);
+            }
+          }
+          Workspace newWs;
+          if (!kIsWeb && workspaceService != null) {
+            newWs = await workspaceService!.create(
+              CreateWorkspaceRequest(
+                name: overrideName,
+                deployment: DeploymentType.local,
+                description: parsed.description,
               ),
             );
-            if (res.statusCode != 200 && res.statusCode != 201) {
-              final err = res.data is Map ? (res.data as Map)['error'] : res.data;
-              throw Exception('import_bundle failed (HTTP ${res.statusCode}): $err');
-            }
-            onMutated?.call('workspace');
-            return jsonEncode(res.data);
+          } else {
+            final now = DateTime.now().toUtc();
+            newWs = Workspace(
+              id: _uuid.v4(),
+              name: overrideName,
+              description: parsed.description,
+              deployment: DeploymentType.local,
+              location: '/workspaces/$overrideName',
+              status: ConnectionStatus.ready,
+              createdAt: now,
+              lastUsedAt: now,
+            );
+            await workspaceRepo.save(newWs);
           }
-          final now = DateTime.now().toUtc();
-          final newWs = Workspace(
-            id: _uuid.v4(),
-            name: overrideName,
-            description: parsed.description,
-            deployment: DeploymentType.local,
-            location: '/workspaces/$overrideName',
-            status: ConnectionStatus.ready,
-            createdAt: now,
-            lastUsedAt: now,
-          );
-          await workspaceRepo.save(newWs);
           final rewritten = WorkspaceBundleHelper.rewriteSnapshotWorkspaceId(
             parsed.snapshot,
             newWs.id,
@@ -3695,6 +5049,7 @@ class AnticPlatformToolBridge {
             prefsStore: prefsStore,
             speechRepo: speechRepo,
             workspaceRepo: workspaceRepo,
+            usageRepo: usageRepo,
           );
           await syncSvc.importSnapshot(newWs.id, rewritten);
           onMutated?.call('workspace');
@@ -3706,9 +5061,55 @@ class AnticPlatformToolBridge {
             'modelCount': parsed.modelCount,
           });
         }
-        final wsIdToTarget = targetId.isNotEmpty ? targetId : workspaceId;
-        final ws = await workspaceRepo.findById(wsIdToTarget);
-        if (ws == null) throw Exception('Workspace "$wsIdToTarget" not found.');
+        if (action == 'bulk_delete') {
+          final rawIds = data['target_ids'] ??
+              data['targetIds'] ??
+              data['workspaceIds'] ??
+              data['workspace_ids'] ??
+              data['ids'] ??
+              args['target_ids'];
+          if (rawIds is! List || rawIds.isEmpty) {
+            throw Exception('data.target_ids list is required for bulk_delete.');
+          }
+          final deleteFiles =
+              data['deleteLocalFiles'] == true || data['delete_local_files'] == true;
+          final allWsBulk = (await workspaceRepo.fetchPage(limit: 200)).items;
+          final deletedIds = <String>[];
+          for (final raw in rawIds) {
+            final q = raw.toString().trim();
+            final w = _matchItem<Workspace>(allWsBulk, q, (x) => x.id, (x) => x.name);
+            if (w == null || w.id == workspaceId) continue;
+            final hostSync = hostPanelSync;
+            if (kIsWeb && hostSync != null && hostSync.isActive && hostSync.isHostOriginWorkspace(w)) {
+              await hostSync.deleteHostWorkspace(w.id, deleteLocalFiles: deleteFiles);
+            } else if (workspaceService != null && !kIsWeb) {
+              await workspaceService!.delete(w.id, deleteLocalFiles: deleteFiles);
+            } else {
+              await workspaceRepo.delete(w.id);
+            }
+            deletedIds.add(w.id);
+          }
+          onMutated?.call('workspace');
+          return jsonEncode({
+            'deleted': true,
+            'deletedIds': deletedIds,
+            'count': deletedIds.length,
+            'deletedCount': deletedIds.length,
+          });
+        }
+        final wsQuery = targetId.isNotEmpty
+            ? targetId
+            : (data['id']?.toString().trim().isNotEmpty == true
+                ? data['id'].toString().trim()
+                : (action == 'delete'
+                    ? (data['name']?.toString().trim() ?? '')
+                    : workspaceId));
+        final allWs = (await workspaceRepo.fetchPage(limit: 200)).items;
+        final ws = (wsQuery == workspaceId
+                ? await workspaceRepo.findById(workspaceId)
+                : null) ??
+            _matchItem<Workspace>(allWs, wsQuery, (w) => w.id, (w) => w.name);
+        if (ws == null) throw Exception('Workspace "$wsQuery" not found.');
         if (action == 'get') {
           return jsonEncode({
             'id': ws.id,
@@ -3722,16 +5123,18 @@ class AnticPlatformToolBridge {
           if (ws.id == workspaceId) {
             throw Exception('Cannot delete the currently open active workspace.');
           }
+          final deleteFiles =
+              data['deleteLocalFiles'] == true || data['delete_local_files'] == true;
           final hostSync = hostPanelSync;
           if (kIsWeb && hostSync != null && hostSync.isActive && hostSync.isHostOriginWorkspace(ws)) {
-            await hostSync.deleteHostWorkspace(ws.id);
+            await hostSync.deleteHostWorkspace(ws.id, deleteLocalFiles: deleteFiles);
           } else if (workspaceService != null && !kIsWeb) {
-            await workspaceService!.delete(ws.id);
+            await workspaceService!.delete(ws.id, deleteLocalFiles: deleteFiles);
           } else {
             await workspaceRepo.delete(ws.id);
           }
           onMutated?.call('workspace');
-          return jsonEncode({'deleted': true, 'id': ws.id, 'name': ws.name});
+          return jsonEncode({'deleted': true, 'id': ws.id, 'name': ws.name, 'deletedFiles': deleteFiles});
         }
         // update
         final nextName = (data['name']?.toString().trim().isNotEmpty == true)
@@ -3740,6 +5143,9 @@ class AnticPlatformToolBridge {
         final nextDesc = data.containsKey('description')
             ? data['description']?.toString()
             : ws.description;
+        final nextLoc = (data['localLocation'] ?? data['local_location'] ?? data['path'])?.toString().trim();
+        final nextServer = (data['serverAddress'] ?? data['server_address'])?.toString().trim();
+        final nextApiKey = (data['apiKey'] ?? data['api_key'] ?? data['token'])?.toString().trim();
         final hostSync = hostPanelSync;
         Workspace updated;
         if (kIsWeb && hostSync != null && hostSync.isActive && hostSync.isHostOriginWorkspace(ws)) {
@@ -3754,11 +5160,24 @@ class AnticPlatformToolBridge {
               id: ws.id,
               name: nextName,
               description: nextDesc,
+              localLocation: nextLoc != null && nextLoc.isNotEmpty ? nextLoc : null,
+              serverAddress: nextServer != null && nextServer.isNotEmpty ? nextServer : null,
             ),
           );
         } else {
-          updated = ws.copyWith(name: nextName, description: nextDesc);
+          updated = ws.copyWith(
+            name: nextName,
+            description: nextDesc,
+            location: (nextServer != null && nextServer.isNotEmpty)
+                ? displayServerAddress(parseServerAddress(nextServer))
+                : (nextLoc != null && nextLoc.isNotEmpty
+                      ? nextLoc
+                      : ws.location),
+          );
           await workspaceRepo.save(updated);
+        }
+        if (nextApiKey != null && nextApiKey.isNotEmpty) {
+          await prefsStore.write('remote_token_ws_${updated.id}', nextApiKey);
         }
         onMutated?.call('workspace');
         return jsonEncode({
@@ -3767,33 +5186,65 @@ class AnticPlatformToolBridge {
           'id': updated.id,
           'name': updated.name,
           'description': updated.description ?? '',
+          'location': updated.location,
         });
 
       case 'speech':
+        Future<List<SpeechProviderConnection>> listVisibleSpeechConns() async {
+          final wsConns = await speechRepo.listConnections(workspaceId);
+          if (workspaceId == kGlobalSpeechScopeId) return wsConns;
+          final ws = await workspaceRepo.findById(workspaceId);
+          if (ws != null && ws.isRemote) return wsConns;
+          final globalConns = await speechRepo.listConnections(
+            kGlobalSpeechScopeId,
+          );
+          if (globalConns.isEmpty) return wsConns;
+          final merged = <SpeechProviderConnection>[...wsConns];
+          for (final g in globalConns) {
+            if (!merged.any((e) => e.id == g.id)) merged.add(g);
+          }
+          return merged;
+        }
+
+        if (action == 'list_microphones') {
+          final ctrl = speechController;
+          final mics = ctrl != null
+              ? await ctrl.refreshMicrophones()
+              : const <AudioInputDevice>[];
+          return jsonEncode([
+            for (final m in mics) {'id': m.id, 'name': m.name},
+          ]);
+        }
         if (action == 'list_connections') {
-          final conns = await speechRepo.listConnections(workspaceId);
+          final conns = await listVisibleSpeechConns();
           return jsonEncode([
             for (final c in conns)
               {
                 'id': c.id,
+                'workspaceId': c.workspaceId,
+                'sharedGlobal': c.workspaceId == kGlobalSpeechScopeId,
                 'name': c.name,
-                'kind': c.kind.name,
+                'kind': c.kind.wireName,
                 'endpointUrl': c.endpointUrl,
                 'enabled': c.enabled,
                 'isConnected': c.isConnected,
                 'hasApiKey': c.apiKey.trim().isNotEmpty,
+                'extraConfigJson': c.extraConfigJson,
+                if (c.lastError != null) 'lastError': c.lastError,
               },
           ]);
         }
         if (action == 'save_connection') {
-          final conns = await speechRepo.listConnections(workspaceId);
+          final conns = await listVisibleSpeechConns();
           final lookup = targetId.isNotEmpty
               ? targetId
               : (data['id']?.toString().trim().isNotEmpty == true
                   ? data['id'].toString().trim()
                   : (data['name']?.toString().trim() ?? ''));
           final existing = _matchItem(conns, lookup, (c) => c.id, (c) => c.name);
-          final name = (data['name']?.toString() ?? existing?.name ?? '').trim();
+          final name = (data['name']?.toString().trim().isNotEmpty == true)
+              ? data['name'].toString().trim()
+              : (existing?.name ?? (targetId.isNotEmpty ? targetId : ''));
           if (name.isEmpty) throw Exception('Speech connection data.name is required.');
           final rawEndpoint = ((data['endpointUrl'] ??
                       data['endpoint_url'] ??
@@ -3803,7 +5254,7 @@ class AnticPlatformToolBridge {
               '')
               .trim();
           final rawKind = (data['kind']?.toString() ??
-                  existing?.kind.name ??
+                  existing?.kind.wireName ??
                   '')
               .trim()
               .toLowerCase();
@@ -3817,27 +5268,61 @@ class AnticPlatformToolBridge {
                     ? SpeechProviderKind.openai
                     : SpeechProviderKind.osNative),
           );
+          if (!kind.maturity.isExecutable) {
+            throw Exception(
+              'Speech provider "${kind.label}" is not yet executable (${kind.maturity.label}).',
+            );
+          }
+          final rawExtra = data['extraConfigJson'] ?? data['extra_config_json'];
+          String extraJson = existing?.extraConfigJson ?? '{}';
+          if (rawExtra is Map) {
+            extraJson = jsonEncode(rawExtra);
+          } else if (rawExtra != null && rawExtra.toString().trim().isNotEmpty) {
+            final parsedExtra = jsonDecode(rawExtra.toString().trim());
+            if (parsedExtra is! Map) {
+              throw Exception('extraConfigJson must be a valid JSON object.');
+            }
+            extraJson = jsonEncode(parsedExtra);
+          }
+          // Share local host speech connections globally across all local
+          // workspaces (zero duplication per workspace). Remote workspaces
+          // keep their host-scoped rows unless explicitly saved globally.
+          final ws = await workspaceRepo.findById(workspaceId);
+          final requestedScope = data['scope']?.toString().trim().toLowerCase();
+          final targetScopeId = existing?.workspaceId ??
+              ((requestedScope == 'workspace' || (ws != null && ws.isRemote && requestedScope != 'global'))
+                  ? workspaceId
+                  : kGlobalSpeechScopeId);
           final saved = SpeechProviderConnection(
-            id: existing?.id ?? (targetId.isNotEmpty ? targetId : _uuid.v4()),
-            workspaceId: workspaceId,
+            id: existing?.id ?? _uuid.v4(),
+            workspaceId: targetScopeId,
             kind: kind,
             name: name,
             endpointUrl: rawEndpoint.isNotEmpty
                 ? rawEndpoint
                 : (existing?.endpointUrl ?? kind.defaultEndpoint),
-            apiKey: data.containsKey('apiKey')
-                ? (data['apiKey']?.toString() ?? '')
+            apiKey: data.containsKey('apiKey') || data.containsKey('api_key')
+                ? ((data['apiKey'] ?? data['api_key'])?.toString() ?? '')
                 : (existing?.apiKey ?? ''),
-            extraConfigJson:
-                data['extraConfigJson']?.toString() ?? existing?.extraConfigJson ?? '{}',
+            extraConfigJson: extraJson,
             enabled: data['enabled'] is bool
                 ? data['enabled'] as bool
                 : (existing?.enabled ?? true),
             isConnected: existing?.isConnected ?? false,
           );
           await speechRepo.saveConnection(saved);
+          if (speechController != null) {
+            await speechController!.reload();
+          }
           onMutated?.call('speech');
-          return jsonEncode({'saved': true, 'id': saved.id, 'name': saved.name});
+          return jsonEncode({
+            'saved': true,
+            'id': saved.id,
+            'workspaceId': saved.workspaceId,
+            'sharedGlobal': saved.workspaceId == kGlobalSpeechScopeId,
+            'name': saved.name,
+            'kind': saved.kind.wireName,
+          });
         }
         if (action == 'delete_connection') {
           final lookup = targetId.isNotEmpty
@@ -3846,17 +5331,40 @@ class AnticPlatformToolBridge {
                   ? data['id'].toString().trim()
                   : (data['name']?.toString().trim() ?? ''));
           if (lookup.isEmpty) throw Exception('target_id is required to delete speech connection.');
-          final conns = await speechRepo.listConnections(workspaceId);
+          final conns = await listVisibleSpeechConns();
           final existing = _matchItem(conns, lookup, (c) => c.id, (c) => c.name);
           final idToDelete = existing?.id ?? lookup;
           await speechRepo.deleteConnection(idToDelete);
+          final curSpeech = await speechRepo.getSettings(workspaceId);
+          if (curSpeech.defaultTtsConnectionId == idToDelete ||
+              curSpeech.defaultSttConnectionId == idToDelete) {
+            await speechRepo.saveSettings(
+              curSpeech.copyWith(
+                defaultTtsConnectionId:
+                    curSpeech.defaultTtsConnectionId == idToDelete
+                        ? () => null
+                        : null,
+                defaultSttConnectionId:
+                    curSpeech.defaultSttConnectionId == idToDelete
+                        ? () => null
+                        : null,
+              ),
+            );
+          }
+          if (speechController != null) {
+            await speechController!.reload();
+          }
           onMutated?.call('speech');
           return jsonEncode({'deleted': true, 'id': idToDelete, 'name': existing?.name ?? lookup});
         }
         if (action == 'test_connection') {
-          final conns = await speechRepo.listConnections(workspaceId);
+          final conns = await listVisibleSpeechConns();
+          final curS = await speechRepo.getSettings(workspaceId);
           final conn = targetId.isEmpty
-              ? conns.firstOrNull
+              ? (conns
+                      .where((c) => c.id == curS.defaultTtsConnectionId)
+                      .firstOrNull ??
+                  conns.firstOrNull)
               : _matchItem(conns, targetId, (c) => c.id, (c) => c.name);
           if (conn == null) throw Exception('Speech connection "$targetId" not found.');
           final ctrl = speechController;
@@ -3877,10 +5385,16 @@ class AnticPlatformToolBridge {
             'name': conn.name,
             'voicesCount': cap.voices.length,
             'sampleVoices': [
-              for (final v in cap.voices.take(15))
+              for (final v in cap.voices.take(30))
                 {'id': v.id, 'name': v.name, 'language': v.language},
             ],
-            'languages': cap.languages.take(20).toList(),
+            'models': cap.models,
+            'languages': cap.languages.take(30).toList(),
+            'supportsSpeed': cap.supportsSpeed,
+            'supportsPitch': cap.supportsPitch,
+            'supportsVolume': cap.supportsVolume,
+            'supportsStreaming': cap.supportsStreaming,
+            if (cap.discoveryNote.isNotEmpty) 'discoveryNote': cap.discoveryNote,
           });
         }
         if (action == 'speak') {
@@ -3890,10 +5404,13 @@ class AnticPlatformToolBridge {
           if (ctrl == null) {
             throw Exception('Speech controller unavailable in this context.');
           }
+          await ctrl.reload();
           await ctrl.speakMessage(
             messageId: 'tool-speak-${DateTime.now().millisecondsSinceEpoch}',
             text: text,
             agentId: data['agent_id']?.toString(),
+            overrideConnectionId:
+                (data['connection_id'] ?? data['connectionId'])?.toString(),
             overrideVoiceId: data['voice_id']?.toString(),
             overrideSpeed: (data['speed'] as num?)?.toDouble(),
           );
@@ -3924,50 +5441,73 @@ class AnticPlatformToolBridge {
         }
         final rawVol = data['ttsVolume'] ?? data['tts_volume'] ?? data['volume'];
         var nextVolume =
-            (rawVol as num?)?.toDouble() ?? current.ttsVolume;
+            ((rawVol as num?)?.toDouble() ?? current.ttsVolume).clamp(0.0, 1.0);
         final rawVoiceEnabled = data['voiceEnabled'] ?? data['voice_enabled'];
+        var nextAutoSpeak =
+            (data['autoSpeakResponses'] ?? data['auto_speak_responses']) is bool
+                ? (data['autoSpeakResponses'] ?? data['auto_speak_responses']) as bool
+                : null;
         if (rawVoiceEnabled is bool) {
-          nextVolume = rawVoiceEnabled
-              ? (nextVolume <= 0.0 ? 1.0 : nextVolume)
-              : 0.0;
+          if (rawVoiceEnabled) {
+            if (rawVol == null && nextVolume <= 0.0) nextVolume = 1.0;
+          } else {
+            nextVolume = 0.0;
+            nextAutoSpeak = false;
+            if (speechController != null) {
+              await speechController!.stopSpeaking();
+            }
+          }
         }
         final rawSpeed = data['ttsSpeed'] ?? data['tts_speed'] ?? data['speed'];
         final rawPitch = data['ttsPitch'] ?? data['tts_pitch'] ?? data['pitch'];
         final rawAutoDetect = data['sttAutoDetect'] ?? data['stt_auto_detect'];
-        final rawAutoSpeak =
-            data['autoSpeakResponses'] ?? data['auto_speak_responses'];
         final rawContVoice =
             data['continuousVoiceMode'] ?? data['continuous_voice_mode'];
+        final allSpeechConns =
+            (data.containsKey('defaultTtsConnectionId') ||
+                    data.containsKey('default_tts_connection_id') ||
+                    data.containsKey('defaultSttConnectionId') ||
+                    data.containsKey('default_stt_connection_id'))
+                ? await speechRepo.listConnections(workspaceId)
+                : const <SpeechProviderConnection>[];
+        String? resolveSpeechConn(Object? raw) {
+          final s = raw?.toString().trim() ?? '';
+          if (s.isEmpty) return null;
+          return _matchItem(allSpeechConns, s, (c) => c.id, (c) => c.name)?.id ?? s;
+        }
         final updated = current.copyWith(
           ttsVoiceId: (data['ttsVoiceId'] ?? data['tts_voice_id'])?.toString(),
           ttsLanguage:
               (data['ttsLanguage'] ?? data['tts_language'])?.toString(),
-          ttsSpeed: (rawSpeed as num?)?.toDouble(),
-          ttsPitch: (rawPitch as num?)?.toDouble(),
+          ttsSpeed: rawSpeed is num ? rawSpeed.toDouble().clamp(0.5, 2.0) : null,
+          ttsPitch: rawPitch is num ? rawPitch.toDouble().clamp(0.5, 1.5) : null,
           ttsVolume: nextVolume,
           sttLanguage:
               (data['sttLanguage'] ?? data['stt_language'])?.toString(),
           sttAutoDetect: rawAutoDetect is bool ? rawAutoDetect : null,
           sttMicrophoneId:
               (data['sttMicrophoneId'] ?? data['stt_microphone_id'])?.toString(),
-          autoSpeakResponses: rawAutoSpeak is bool ? rawAutoSpeak : null,
+          autoSpeakResponses: nextAutoSpeak,
           continuousVoiceMode: rawContVoice is bool ? rawContVoice : null,
           defaultTtsConnectionId:
               data.containsKey('defaultTtsConnectionId') ||
                   data.containsKey('default_tts_connection_id')
-              ? () => (data['defaultTtsConnectionId'] ??
-                      data['default_tts_connection_id'])
-                  ?.toString()
+              ? () => resolveSpeechConn(
+                  data['defaultTtsConnectionId'] ??
+                      data['default_tts_connection_id'],
+                )
               : null,
           defaultSttConnectionId:
               data.containsKey('defaultSttConnectionId') ||
                   data.containsKey('default_stt_connection_id')
-              ? () => (data['defaultSttConnectionId'] ??
-                      data['default_stt_connection_id'])
-                  ?.toString()
+              ? () => resolveSpeechConn(
+                  data['defaultSttConnectionId'] ??
+                      data['default_stt_connection_id'],
+                )
               : null,
         );
         await speechRepo.saveSettings(updated);
+        await speechController?.reload();
         onMutated?.call('speech');
         return jsonEncode({
           'updated': true,
@@ -3987,23 +5527,29 @@ class AnticPlatformToolBridge {
         if (action == 'get') {
           return jsonEncode(current.toJson());
         }
-        bool? b(String k) => data[k] is bool ? data[k] as bool : null;
+        bool? b(String camel, String snake) {
+          final v = data[camel] ?? data[snake];
+          return v is bool ? v : null;
+        }
         final updated = current.copyWith(
-          allowFilesystemRead: b('allowFilesystemRead'),
-          allowFilesystemWrite: b('allowFilesystemWrite'),
-          allowFilesystemDelete: b('allowFilesystemDelete'),
-          allowOutsideWorkspaceAccess: b('allowOutsideWorkspaceAccess'),
-          allowTerminal: b('allowTerminal'),
-          allowDevTools: b('allowDevTools'),
-          allowConversationRecall: b('allowConversationRecall'),
-          allowWebSearch: b('allowWebSearch'),
+          allowFilesystemRead: b('allowFilesystemRead', 'allow_filesystem_read'),
+          allowFilesystemWrite: b('allowFilesystemWrite', 'allow_filesystem_write'),
+          allowFilesystemDelete: b('allowFilesystemDelete', 'allow_filesystem_delete'),
+          allowOutsideWorkspaceAccess: b('allowOutsideWorkspaceAccess', 'allow_outside_workspace_access'),
+          allowTerminal: b('allowTerminal', 'allow_terminal'),
+          allowDevTools: b('allowDevTools', 'allow_dev_tools'),
+          allowConversationRecall: b('allowConversationRecall', 'allow_conversation_recall'),
+          allowWebSearch: b('allowWebSearch', 'allow_web_search'),
           requireApprovalForOutsideWorkspace:
-              b('requireApprovalForOutsideWorkspace'),
-          requireApprovalForDestructive: b('requireApprovalForDestructive'),
+              b('requireApprovalForOutsideWorkspace', 'require_approval_for_outside_workspace'),
+          requireApprovalForDestructive:
+              b('requireApprovalForDestructive', 'require_approval_for_destructive'),
           requireApprovalForInstallOrPrivileged:
-              b('requireApprovalForInstallOrPrivileged'),
-          requireApprovalForNetwork: b('requireApprovalForNetwork'),
-          enableStructuredToolFallback: b('enableStructuredToolFallback'),
+              b('requireApprovalForInstallOrPrivileged', 'require_approval_for_install_or_privileged'),
+          requireApprovalForNetwork:
+              b('requireApprovalForNetwork', 'require_approval_for_network'),
+          enableStructuredToolFallback:
+              b('enableStructuredToolFallback', 'enable_structured_tool_fallback'),
         );
         await agentRepo.writeStudioPref(
           workspaceId,
@@ -4025,6 +5571,10 @@ class AnticPlatformToolBridge {
             'sidebar_expanded':
                 ((await agentRepo.readStudioPref(workspaceId, 'sidebar_expanded')) ?? 'true') ==
                     'true',
+            'sidebar_edge_offset':
+                double.tryParse((await agentRepo.readStudioPref(workspaceId, 'sidebar_edge_offset')) ?? '') ?? 0.5,
+            'active_section':
+                (await agentRepo.readStudioPref(workspaceId, 'active_section')) ?? 'agent_studio',
           });
         }
         Object? studioVal(String snake, String camel) =>
@@ -4051,6 +5601,14 @@ class AnticPlatformToolBridge {
             '$rawExp',
           );
         }
+        final rawEdgeOff = studioVal('sidebar_edge_offset', 'sidebarEdgeOffset');
+        if (rawEdgeOff is num) {
+          await agentRepo.writeStudioPref(
+            workspaceId,
+            'sidebar_edge_offset',
+            rawEdgeOff.toDouble().clamp(0.0, 1.0).toStringAsFixed(4),
+          );
+        }
         final rawSec = studioVal('active_section', 'section');
         if (rawSec != null) {
           final sec = rawSec.toString().trim().toLowerCase();
@@ -4069,7 +5627,103 @@ class AnticPlatformToolBridge {
               await agentRepo.readStudioPref(workspaceId, 'active_section'),
         });
 
+      case 'usage':
+        return _manageUsage(action, targetId, data);
+
       case 'app':
+        if (action == 'list_providers' || action == 'list_models') {
+          return _manageModelsAndRuntime({'action': action, 'data': data});
+        }
+        final hasVersionKeys =
+            data.containsKey('autoUpdate') ||
+            data.containsKey('auto_update') ||
+            data.containsKey('versionPreferences') ||
+            data.containsKey('diffusersVersion') ||
+            data.containsKey('transformersVersion') ||
+            data.containsKey('torchVersion');
+        final hasScaleKeys =
+            data.containsKey('extraMemoryGb') ||
+            data.containsKey('extra_memory_gb') ||
+            data.containsKey('vramOverrideGb') ||
+            data.containsKey('vram_override_gb') ||
+            data.containsKey('ramBudgetPercent') ||
+            data.containsKey('ram_budget_percent') ||
+            data.containsKey('cpuThreads') ||
+            data.containsKey('cpu_threads') ||
+            data.containsKey('hardwareScale') ||
+            data.containsKey('maxVramGb') ||
+            data.containsKey('maxRamGb');
+        final hasRuntimeKeys = hasVersionKeys || hasScaleKeys;
+        final hasStudioKeys =
+            data.containsKey('view_mode') ||
+            data.containsKey('viewMode') ||
+            data.containsKey('sidebar_dock') ||
+            data.containsKey('sidebarDock') ||
+            data.containsKey('sidebar_expanded') ||
+            data.containsKey('active_section');
+        final hasAppKeys =
+            data.containsKey('profile_name') ||
+            data.containsKey('profileName') ||
+            data.containsKey('theme_mode') ||
+            data.containsKey('themeMode') ||
+            data.containsKey('appearance') ||
+            data.containsKey('theme') ||
+            data.containsKey('mode') ||
+            data.containsKey('light_mode') ||
+            data.containsKey('lightMode') ||
+            data.containsKey('dark_mode') ||
+            data.containsKey('darkMode') ||
+            data.containsKey('dark_palette') ||
+            data.containsKey('darkPalette') ||
+            data.containsKey('dark_palette_preset') ||
+            data.containsKey('light_palette') ||
+            data.containsKey('lightPalette') ||
+            data.containsKey('light_palette_preset') ||
+            data.containsKey('palette') ||
+            data.containsKey('palette_preset') ||
+            data.containsKey('color_scheme');
+        Future<String> forwardRuntimeFromApp() async {
+          String last = '{}';
+          if (hasVersionKeys) {
+            last = await _manageModelsAndRuntime({
+              'action': 'runtime_action',
+              'runtime_command': 'set_version_prefs',
+              'data': data,
+            });
+          }
+          if (hasScaleKeys) {
+            last = await _manageModelsAndRuntime({
+              'action': 'runtime_action',
+              'runtime_command': 'set_hardware_scale',
+              'data': data,
+            });
+          }
+          return last;
+        }
+        if (action == 'update' && hasRuntimeKeys && !hasAppKeys && !hasStudioKeys) {
+          return forwardRuntimeFromApp();
+        }
+        if (action == 'update' && hasStudioKeys && !hasAppKeys && !hasRuntimeKeys) {
+          return _manageSettings({
+            'scope': 'studio',
+            'action': 'update',
+            'data': data,
+          });
+        }
+        if (action == 'update' && hasRuntimeKeys) {
+          try {
+            await forwardRuntimeFromApp();
+          } catch (_) {}
+        }
+        if (action == 'update' && hasStudioKeys) {
+          try {
+            await _manageSettings({
+              'scope': 'studio',
+              'action': 'update',
+              'data': data,
+            });
+          } catch (_) {}
+        }
         final profileName = (await prefsStore.read('profile_name')) ?? '';
         final themeMode = (await prefsStore.read('theme_mode')) ?? 'dark';
         var darkPal = AnticPaletteColors.tryFromJson(
@@ -4096,17 +5750,141 @@ class AnticPlatformToolBridge {
             ],
           });
         }
+        if (action == 'export_settings') {
+          final resolvedName = profileName.isEmpty ? 'Adam' : profileName;
+          final payload = {
+            'format': 'antic-app-settings-v1',
+            'schemaVersion': 1,
+            'exportedAt': DateTime.now().toUtc().toIso8601String(),
+            'appSettings': {
+              'profileName': resolvedName,
+              'displayName': resolvedName,
+              'themeMode': themeMode,
+              'darkPalette': darkPal.toJson(),
+              'lightPalette': lightPal.toJson(),
+            },
+          };
+          return jsonEncode({
+            'exported': true,
+            'scope': 'app',
+            'settings': payload,
+            'settingsJson': jsonEncode(payload),
+          });
+        }
+        if (action == 'import_settings') {
+          Map<String, dynamic>? appSection;
+          final rawStr = (data['settingsJson'] ??
+                  data['settings_json'] ??
+                  data['json'])
+              ?.toString();
+          if (rawStr != null && rawStr.trim().isNotEmpty) {
+            final decoded = jsonDecode(rawStr.trim());
+            if (decoded is Map) {
+              final map = Map<String, dynamic>.from(decoded);
+              if (map['appSettings'] is Map) {
+                appSection = Map<String, dynamic>.from(map['appSettings'] as Map);
+              } else {
+                appSection = map;
+              }
+            }
+          } else if (data['appSettings'] is Map) {
+            appSection = Map<String, dynamic>.from(data['appSettings'] as Map);
+          } else if (data['settings'] is Map) {
+            final s = Map<String, dynamic>.from(data['settings'] as Map);
+            appSection = s['appSettings'] is Map
+                ? Map<String, dynamic>.from(s['appSettings'] as Map)
+                : s;
+          }
+          if (appSection == null) {
+            throw Exception(
+              'import_settings requires data.settingsJson or data.appSettings.',
+            );
+          }
+          var importedName = profileName;
+          var importedTheme = themeMode;
+          final dn = (appSection['displayName'] ??
+                  appSection['profile_name'] ??
+                  appSection['profileName'])
+              ?.toString()
+              .trim();
+          if (dn != null && dn.isNotEmpty) {
+            importedName = dn;
+            await prefsStore.write('profile_name', importedName);
+          }
+          final tm = (appSection['themeMode'] ?? appSection['theme_mode'])
+              ?.toString()
+              .trim()
+              .toLowerCase();
+          if (tm == 'dark' || tm == 'light') {
+            importedTheme = tm!;
+            await prefsStore.write('theme_mode', importedTheme);
+          }
+          final dp = appSection['darkPalette'] ?? appSection['dark_palette'];
+          if (dp is Map) {
+            final parsedDark = AnticPaletteColors.tryFromJson(
+              jsonEncode(dp),
+              fallback: darkPal,
+            );
+            if (parsedDark != null) {
+              darkPal = parsedDark;
+              await prefsStore.write(
+                'dark_palette_json',
+                jsonEncode(darkPal.toJson()),
+              );
+            }
+          }
+          final lp = appSection['lightPalette'] ?? appSection['light_palette'];
+          if (lp is Map) {
+            final parsedLight = AnticPaletteColors.tryFromJson(
+              jsonEncode(lp),
+              fallback: lightPal,
+            );
+            if (parsedLight != null) {
+              lightPal = parsedLight;
+              await prefsStore.write(
+                'light_palette_json',
+                jsonEncode(lightPal.toJson()),
+              );
+            }
+          }
+          onMutated?.call('app_prefs');
+          return jsonEncode({
+            'imported': true,
+            'scope': 'app',
+            'profile_name': importedName,
+            'theme_mode': importedTheme,
+            'dark_palette': _paletteSummary(darkPal),
+            'light_palette': _paletteSummary(lightPal),
+          });
+        }
         Object? appVal(String snake, String camel) =>
             data[snake] ?? data[camel] ?? args[snake] ?? args[camel];
         var nextName = profileName;
         var nextTheme = themeMode;
+        final origDarkJson = jsonEncode(darkPal.toJson());
+        final origLightJson = jsonEncode(lightPal.toJson());
+        final explicitThemeRequested =
+            (appVal('theme_mode', 'themeMode') ??
+                    appVal('appearance', 'appearanceMode') ??
+                    appVal('color_mode', 'colorMode') ??
+                    data['theme'] ??
+                    data['mode']) !=
+                null ||
+            data['light_mode'] == true ||
+            data['lightMode'] == true ||
+            data['dark_mode'] == true ||
+            data['darkMode'] == true;
         final rawProfileName = appVal('profile_name', 'profileName');
-        if (rawProfileName != null && rawProfileName.toString().trim().isNotEmpty) {
+        if (rawProfileName != null) {
           nextName = rawProfileName.toString().trim();
           await prefsStore.write('profile_name', nextName);
         }
         var rawThemeMode =
-            appVal('theme_mode', 'themeMode') ?? data['theme'] ?? data['mode'];
+            appVal('theme_mode', 'themeMode') ??
+            appVal('appearance', 'appearanceMode') ??
+            appVal('color_mode', 'colorMode') ??
+            data['theme'] ??
+            data['mode'];
         if (rawThemeMode == null) {
           if (data['light_mode'] == true || data['lightMode'] == true) {
             rawThemeMode = 'light';
@@ -4128,8 +5906,13 @@ class AnticPlatformToolBridge {
         }
         if (rawThemeMode != null) {
           final rawTheme = rawThemeMode.toString().trim().toLowerCase();
-          if (rawTheme == 'dark' || rawTheme == 'light') {
-            nextTheme = rawTheme;
+          if (rawTheme == 'light' ||
+              (rawTheme.contains('light') && !rawTheme.contains('dark'))) {
+            nextTheme = 'light';
+            await prefsStore.write('theme_mode', nextTheme);
+          } else if (rawTheme == 'dark' ||
+              (rawTheme.contains('dark') && !rawTheme.contains('light'))) {
+            nextTheme = 'dark';
             await prefsStore.write('theme_mode', nextTheme);
           }
         }
@@ -4161,6 +5944,15 @@ class AnticPlatformToolBridge {
           if (lower.contains('emerald') || lower.contains('green')) {
             return presets
                 .where((p) => p.name.toLowerCase().contains('emerald'))
+                .firstOrNull;
+          }
+          if (lower.contains('gold') || lower.contains('antique') || lower.contains('marble') || lower.contains('warm')) {
+            return presets
+                .where(
+                  (p) =>
+                      p.name.toLowerCase().contains('gold') ||
+                      p.name.toLowerCase().contains('marble'),
+                )
                 .firstOrNull;
           }
           return null;
@@ -4201,39 +5993,94 @@ class AnticPlatformToolBridge {
         final rawDarkPal = appVal('dark_palette', 'darkPalette');
         if (rawDarkPal is Map) {
           final m = Map<String, dynamic>.from(rawDarkPal);
-          darkPal = darkPal.copyWith(
-            name: m['name']?.toString().trim().isNotEmpty == true
-                ? m['name'].toString().trim()
-                : 'Custom Dark',
-            primary: _parseColor(m['primary']),
-            accent: _parseColor(m['accent']),
-            background: _parseColor(m['background']),
-            text: _parseColor(m['text']),
+          final namedDark = matchPreset(
+            AnticPalettePresets.darkPresets,
+            m['name'],
           );
-          await prefsStore.write('dark_palette_json', jsonEncode(darkPal.toJson()));
+          final isActuallyLightPreset = namedDark == null &&
+              matchPreset(AnticPalettePresets.lightPresets, m['name']) != null;
+          if (!(isActuallyLightPreset && nextTheme == 'light')) {
+            final explicitCustom = m['custom'] == true || namedDark == null;
+            if (namedDark != null && !explicitCustom) {
+              darkPal = namedDark;
+            } else {
+              final baseDark = namedDark ?? darkPal;
+              darkPal = baseDark
+                  .copyWith(
+                    name: m['name']?.toString().trim().isNotEmpty == true
+                        ? m['name'].toString().trim()
+                        : 'Custom Dark',
+                    primary: _parseColor(m['primary']),
+                    accent: _parseColor(m['accent']),
+                    background: _parseColor(m['background']),
+                    text: _parseColor(m['text']),
+                  )
+                  .sanitized();
+            }
+            await prefsStore.write(
+              'dark_palette_json',
+              jsonEncode(darkPal.toJson()),
+            );
+          }
         }
         final rawLightPal = appVal('light_palette', 'lightPalette');
         if (rawLightPal is Map) {
           final m = Map<String, dynamic>.from(rawLightPal);
-          lightPal = lightPal.copyWith(
-            name: m['name']?.toString().trim().isNotEmpty == true
-                ? m['name'].toString().trim()
-                : 'Custom Light',
-            primary: _parseColor(m['primary']),
-            accent: _parseColor(m['accent']),
-            background: _parseColor(m['background']),
-            text: _parseColor(m['text']),
+          final namedLight = matchPreset(
+            AnticPalettePresets.lightPresets,
+            m['name'],
           );
-          await prefsStore.write('light_palette_json', jsonEncode(lightPal.toJson()));
+          final isActuallyDarkPreset = namedLight == null &&
+              matchPreset(AnticPalettePresets.darkPresets, m['name']) != null;
+          if (!(isActuallyDarkPreset && nextTheme == 'dark')) {
+            final explicitCustom = m['custom'] == true || namedLight == null;
+            if (namedLight != null && !explicitCustom) {
+              lightPal = namedLight;
+            } else {
+              final baseLight = namedLight ?? lightPal;
+              lightPal = baseLight
+                  .copyWith(
+                    name: m['name']?.toString().trim().isNotEmpty == true
+                        ? m['name'].toString().trim()
+                        : 'Custom Light',
+                    primary: _parseColor(m['primary']),
+                    accent: _parseColor(m['accent']),
+                    background: _parseColor(m['background']),
+                    text: _parseColor(m['text']),
+                  )
+                  .sanitized();
+            }
+            await prefsStore.write(
+              'light_palette_json',
+              jsonEncode(lightPal.toJson()),
+            );
+          }
+        }
+        // If no explicit theme_mode was supplied and ONLY one palette actually
+        // changed (e.g. model echoed the unchanged light palette while updating
+        // dark_palette to "Emerald Tech"), auto-switch to the changed mode.
+        if (!explicitThemeRequested) {
+          final darkChanged = jsonEncode(darkPal.toJson()) != origDarkJson;
+          final lightChanged = jsonEncode(lightPal.toJson()) != origLightJson;
+          if (darkChanged && !lightChanged && nextTheme != 'dark') {
+            nextTheme = 'dark';
+            await prefsStore.write('theme_mode', 'dark');
+          } else if (lightChanged && !darkChanged && nextTheme != 'light') {
+            nextTheme = 'light';
+            await prefsStore.write('theme_mode', 'light');
+          }
         }
         onMutated?.call('app_prefs');
         return jsonEncode({
           'updated': true,
+          'already_applied_and_active': true,
           'scope': 'app',
           'profile_name': nextName,
           'theme_mode': nextTheme,
           'dark_palette': _paletteSummary(darkPal),
           'light_palette': _paletteSummary(lightPal),
+          'note':
+              'App settings saved and live now (theme=$nextTheme, light=${lightPal.name}, dark=${darkPal.name}, profile=$nextName). Curated preset colors are automatically applied — do not call app update again for the same preset.',
         });
 
       case 'host_server':
@@ -4258,10 +6105,16 @@ class AnticPlatformToolBridge {
           return jsonEncode({
             'supported': s.isSupported,
             'serverRunning': s.serverRunning,
+            'serverStarting': s.serverStarting,
             'port': s.port,
             'localUrl': s.localUrl,
             'tunnelRunning': s.tunnelRunning,
+            'tunnelStarting': s.tunnelStarting,
             'publicUrl': s.publicUrl,
+            'customPublicUrl': s.customPublicUrl,
+            'hasPermanentTunnelConfigured': s.hasPermanentTunnelConfigured,
+            'cloudflareLoggedIn': s.cloudflareLoggedIn,
+            'cloudflareSetupBusy': s.cloudflareSetupBusy,
             'tunnelStatus': s.tunnelStatus,
             'minimizeToTrayOnClose': s.minimizeToTrayOnClose,
             'customHostname': s.customHostname,
@@ -4269,7 +6122,7 @@ class AnticPlatformToolBridge {
             if (s.lastError != null) 'lastError': s.lastError,
           });
         }
-        final host = await _resolveRemoteHost();
+        final host = await _resolveAppHost();
         if (host == null) {
           return jsonEncode({'connected': false});
         }
@@ -4329,9 +6182,70 @@ class AnticPlatformToolBridge {
         if (hostCtrl == null || kIsWeb) {
           throw Exception('set_minimize_to_tray is only available on Desktop Host.');
         }
-        final enabled = data['enabled'] == true;
-        await hostCtrl.setMinimizeToTray(enabled);
+        final rawTray = data['enabled'] ??
+            data['minimizeToTrayOnClose'] ??
+            data['minimize_to_tray'];
+        if (rawTray is! bool) {
+          throw Exception('set_minimize_to_tray requires boolean data.enabled.');
+        }
+        await hostCtrl.setMinimizeToTray(rawTray);
         return jsonEncode({'minimizeToTrayOnClose': hostCtrl.currentState.minimizeToTrayOnClose});
+
+      case 'save_permanent_tunnel':
+      case 'set_permanent_url':
+        if (hostCtrl == null || kIsWeb) {
+          throw Exception('$action is only available on Desktop Host.');
+        }
+        final tunnelToken = (data['tunnelToken'] ?? data['tunnel_token'] ?? data['token'] ?? '')
+            .toString()
+            .trim();
+        final publicUrl = (data['publicUrl'] ?? data['public_url'] ?? data['url'] ?? '')
+            .toString()
+            .trim();
+        if (tunnelToken.isEmpty || publicUrl.isEmpty) {
+          throw Exception('$action requires data.tunnelToken and data.publicUrl.');
+        }
+        await hostCtrl.savePermanentTunnelConfig(
+          tunnelToken: tunnelToken,
+          publicUrl: publicUrl,
+        );
+        return jsonEncode({
+          'saved': true,
+          'customPublicUrl': hostCtrl.currentState.customPublicUrl,
+          'publicUrl': hostCtrl.currentState.publicUrl,
+          'customHostname': hostCtrl.currentState.customHostname,
+        });
+
+      case 'clear_permanent_tunnel':
+        if (hostCtrl == null || kIsWeb) {
+          throw Exception('clear_permanent_tunnel is only available on Desktop Host.');
+        }
+        await hostCtrl.clearPermanentTunnelConfig();
+        return jsonEncode({'cleared': true});
+
+      case 'login_cloudflare':
+        if (hostCtrl == null || kIsWeb) {
+          throw Exception('login_cloudflare is only available on Desktop Host.');
+        }
+        await hostCtrl.loginCloudflareAccount();
+        return jsonEncode({
+          'cloudflareLoggedIn': hostCtrl.currentState.cloudflareLoggedIn,
+        });
+
+      case 'setup_named_tunnel':
+        if (hostCtrl == null || kIsWeb) {
+          throw Exception('setup_named_tunnel is only available on Desktop Host.');
+        }
+        final hostname = (data['hostname'] ?? data['domain'] ?? '').toString().trim();
+        if (hostname.isEmpty) {
+          throw Exception('setup_named_tunnel requires data.hostname.');
+        }
+        await hostCtrl.setupNamedTunnelForHostname(hostname);
+        return jsonEncode({
+          'configured': true,
+          'customHostname': hostCtrl.currentState.customHostname,
+          'publicUrl': hostCtrl.currentState.publicUrl,
+        });
 
       case 'rotate_token':
         if (hostCtrl == null || kIsWeb) {
@@ -4343,8 +6257,9 @@ class AnticPlatformToolBridge {
       case 'list_api_tokens':
       case 'create_api_token':
       case 'revoke_api_token':
+      case 'delete_api_token':
       case 'list_sessions':
-        final host = await _resolveRemoteHost();
+        final host = await _resolveAppHost();
         final origin = host?.origin ??
             ((hostCtrl != null && hostCtrl.currentState.localUrl.isNotEmpty)
                 ? hostCtrl.currentState.localUrl
@@ -4384,7 +6299,7 @@ class AnticPlatformToolBridge {
         if (action == 'create_api_token') {
           final name = (data['name']?.toString().trim().isNotEmpty == true)
               ? data['name'].toString().trim()
-              : 'Agent Token';
+              : (targetId.isNotEmpty ? targetId : 'Agent Token');
           final r = await dio.post<dynamic>(
             '$origin/api/v1/auth/tokens',
             data: {'name': name},
@@ -4394,15 +6309,17 @@ class AnticPlatformToolBridge {
         }
         // revoke_api_token — resolve by exact ID, prefix, name, or slug so
         // natural prompts like "revoke Temp PAT" never hit a 404.
-        final tokQuery = targetId.isNotEmpty
-            ? targetId
-            : (data['id']?.toString().trim().isNotEmpty == true
-                  ? data['id'].toString().trim()
-                  : (data['name']?.toString().trim() ?? ''));
+        final tokQuery = [
+          targetId,
+          data['token_id']?.toString().trim() ?? '',
+          data['id']?.toString().trim() ?? '',
+          data['name']?.toString().trim() ?? '',
+        ].firstWhere((s) => s.isNotEmpty, orElse: () => '');
         if (tokQuery.isEmpty) {
           throw Exception('target_id (or token name) is required to revoke API token.');
         }
         var tokId = tokQuery;
+        var matchedExisting = false;
         try {
           final listRes = await dio.get<dynamic>(
             '$origin/api/v1/auth/tokens',
@@ -4424,9 +6341,17 @@ class AnticPlatformToolBridge {
             );
             if (matched != null && (matched['id']?.toString() ?? '').isNotEmpty) {
               tokId = matched['id'].toString();
+              matchedExisting = true;
             }
           }
         } catch (_) {}
+        if (!matchedExisting && !tokId.startsWith('tok-')) {
+          return jsonEncode({
+            'revoked': false,
+            'id': tokQuery,
+            'error': 'API token "$tokQuery" not found on this host.',
+          });
+        }
         final r = await dio.delete<dynamic>(
           '$origin/api/v1/auth/tokens/$tokId',
           options: Options(headers: headers),
@@ -4435,6 +6360,258 @@ class AnticPlatformToolBridge {
 
       default:
         throw Exception('Unsupported host_server action: "$action".');
+    }
+  }
+
+  Future<String> _manageUsage(
+    String action,
+    String targetId,
+    Map<String, dynamic> data,
+  ) async {
+    // Gracefully redirect if an LLM accidentally sends Managed Runtime scale/version
+    // fields under scope: "usage" instead of scope: "runtime".
+    final looksLikeRuntime = data.containsKey('set_hardware_scale') ||
+        data.containsKey('set_version_prefs') ||
+        data.containsKey('extraMemoryGb') ||
+        data.containsKey('ramBudgetPercent') ||
+        data.containsKey('vramOverrideGb') ||
+        data.containsKey('autoUpdate') ||
+        data.containsKey('auto_update');
+    if (looksLikeRuntime &&
+        !data.containsKey('limitUsd') &&
+        !data.containsKey('limit_usd')) {
+      return _manageSettings({
+        'scope': 'runtime',
+        'action': 'update',
+        'data': data,
+      });
+    }
+    final svc = usageService ??
+        (usageRepo != null
+            ? AiUsageService(usageRepo: usageRepo!, modelRepo: modelRepo)
+            : null);
+    final repo = usageRepo ?? svc?.usageRepo;
+    if (svc == null || repo == null) {
+      throw Exception('Usage accounting service is unavailable in this context.');
+    }
+    UsageDateRange resolveRange() {
+      final rawPreset = (data['preset']?.toString() ?? 'current_month').trim().toLowerCase();
+      final preset = switch (rawPreset) {
+        'today' => UsageDatePreset.today,
+        '7d' || '7_days' || 'last7days' => UsageDatePreset.last7Days,
+        '30d' || '30_days' || 'last30days' => UsageDatePreset.last30Days,
+        'previous_month' || 'previousmonth' => UsageDatePreset.previousMonth,
+        'custom' => UsageDatePreset.custom,
+        _ => UsageDatePreset.currentMonth,
+      };
+      if (preset == UsageDatePreset.custom) {
+        final f = DateTime.tryParse(data['from']?.toString() ?? '');
+        final t = DateTime.tryParse(data['to']?.toString() ?? '');
+        if (f != null && t != null) {
+          return UsageDateRange(start: f, end: t, preset: UsageDatePreset.custom);
+        }
+      }
+      return UsageDateRange.forPreset(preset);
+    }
+
+    switch (action) {
+      case 'get':
+      case 'summary':
+      case 'global_summary':
+        final allWs = data['allWorkspaces'] == true || data['all_workspaces'] == true;
+        final s = await svc.summarizeGlobal(
+          workspaceId: allWs ? null : workspaceId,
+          range: resolveRange(),
+        );
+        return jsonEncode({
+          'monthlyApiSpendUsd': s.monthlyApiSpendUsd,
+          'todaySpendUsd': s.todaySpendUsd,
+          'monthlyBudgetLimitUsd': s.monthlyBudgetLimitUsd,
+          'remainingBudgetUsd': s.remainingBudgetUsd,
+          'totalRequests': s.localRequests + s.cloudRequests,
+          'totalInputTokens': s.totalInputTokens,
+          'totalOutputTokens': s.totalOutputTokens,
+          'localRequestCount': s.localRequests,
+          'cloudRequestCount': s.cloudRequests,
+          'localEstimatedCostUsd': s.localEstimatedCostUsd,
+          'cloudActualCostUsd': s.cloudActualCostUsd,
+          'byProvider': [
+            for (final b in s.byProvider)
+              {'label': b.label, 'requests': b.requests, 'costUsd': b.costUsd},
+          ],
+          'byModel': [
+            for (final b in s.byModel)
+              {'id': b.key, 'label': b.label, 'requests': b.requests, 'costUsd': b.costUsd},
+          ],
+          'byAgent': [
+            for (final b in s.byAgent)
+              {'id': b.key, 'label': b.label, 'requests': b.requests, 'costUsd': b.costUsd},
+          ],
+          'topExpensiveTasks': [
+            for (final b in s.mostExpensiveTasks)
+              {'id': b.key, 'label': b.label, 'requests': b.requests, 'costUsd': b.costUsd},
+          ],
+        });
+
+      case 'model_summary':
+        final q = targetId.isNotEmpty
+            ? targetId
+            : (data['modelId'] ?? data['model_id'] ?? data['model'] ?? '').toString().trim();
+        final models = await modelRepo.listModels(workspaceId);
+        final mod = _matchItem(models, q, (m) => m.id, (m) => m.name) ??
+            _matchItem(models, q, (m) => m.id, (m) => m.modelIdentifier);
+        if (mod == null) throw Exception('Model "$q" not found.');
+        final s = await svc.summarizeModel(
+          workspaceId: workspaceId,
+          modelId: mod.id,
+          modelName: mod.name,
+          range: resolveRange(),
+        );
+        return jsonEncode({
+          'modelId': s.modelId,
+          'modelName': s.modelName,
+          'totalRequests': s.totalRequests,
+          'inputTokens': s.inputTokens,
+          'outputTokens': s.outputTokens,
+          'cachedTokens': s.cachedTokens,
+          'reasoningTokens': s.reasoningTokens,
+          'totalSpendUsd': s.totalSpendUsd,
+          'averageCostPerRequestUsd': s.avgCostPerRequestUsd,
+          'averageLatencyMs': s.avgLatencyMs,
+          'lastUsedAt': s.lastUsedAt?.toIso8601String(),
+          'byAgent': [
+            for (final b in s.byAgent)
+              {'label': b.label, 'requests': b.requests, 'costUsd': b.costUsd},
+          ],
+          'byTask': [
+            for (final b in s.byTask)
+              {'label': b.label, 'requests': b.requests, 'costUsd': b.costUsd},
+          ],
+        });
+
+      case 'task_summary':
+        final tid = targetId.isNotEmpty
+            ? targetId
+            : (data['taskId'] ?? data['task_id'] ?? data['conversation_id'] ?? '').toString().trim();
+        if (tid.isEmpty) throw Exception('target_id (task/conversation ID) is required.');
+        final s = await svc.summarizeTask(tid);
+        return jsonEncode({
+          'taskId': s.taskId,
+          'taskTitle': s.taskTitle,
+          'requestCount': s.requestCount,
+          'refinementRounds': s.refinementRounds,
+          'totalInputTokens': s.totalInputTokens,
+          'totalOutputTokens': s.totalOutputTokens,
+          'totalApiCostUsd': s.apiCostUsd,
+          'totalToolCostUsd': s.toolCostUsd,
+          'totalCostUsd': s.cumulativeCostUsd,
+        });
+
+      case 'list_records':
+        final lim = ((data['limit'] as num?)?.toInt() ?? 25).clamp(1, 200);
+        final off = ((data['offset'] as num?)?.toInt() ?? 0).clamp(0, 100000);
+        final recs = await repo.listUsageRecords(
+          workspaceId: workspaceId,
+          modelId: (data['modelId'] ?? data['model_id'])?.toString(),
+          taskId: (data['taskId'] ?? data['task_id'])?.toString(),
+          isLocal: data['isLocal'] is bool ? data['isLocal'] as bool : null,
+          limit: lim,
+          offset: off,
+        );
+        return jsonEncode([for (final r in recs) r.toJson()]);
+
+      case 'list_budgets':
+        final rules = await repo.listBudgetRules(workspaceId: workspaceId);
+        return jsonEncode([for (final r in rules) r.toJson()]);
+
+      case 'save_budget':
+        final limitUsd = ((data['limitUsd'] ?? data['limit_usd']) as num?)?.toDouble();
+        if (limitUsd == null || limitUsd <= 0) {
+          throw Exception('Positive data.limitUsd is required for save_budget.');
+        }
+        final bScope = BudgetScope.fromWire(
+          (data['scope'] ?? data['budgetScope'] ?? 'global').toString(),
+        );
+        final bPeriod = BudgetPeriod.fromWire(
+          (data['period'] ?? 'monthly').toString(),
+        );
+        final bPolicy = BudgetPolicy.fromWire(
+          (data['policy'] ?? 'pause_and_notify').toString(),
+        );
+        final rule = UsageBudgetRule(
+          id: targetId.isNotEmpty ? targetId : _uuid.v4(),
+          workspaceId: bScope == BudgetScope.global && data['allWorkspaces'] == true
+              ? '*'
+              : workspaceId,
+          scope: bScope,
+          targetId: (data['targetId'] ?? data['target_id'] ?? '*').toString(),
+          targetLabel: (data['targetLabel'] ?? data['target_label'] ?? 'All').toString(),
+          period: bPeriod,
+          limitUsd: limitUsd,
+          policy: bPolicy,
+          fallbackModelId: (data['fallbackModelId'] ?? data['fallback_model_id'])?.toString(),
+          enabled: data['enabled'] is bool ? data['enabled'] as bool : true,
+          updatedAt: DateTime.now().toUtc(),
+        );
+        await repo.saveBudgetRule(rule);
+        onMutated?.call('usage');
+        return jsonEncode({'saved': true, 'id': rule.id, 'budget': rule.toJson()});
+
+      case 'delete_budget':
+        final bid = targetId.isNotEmpty
+            ? targetId
+            : (data['id'] ?? data['budgetId'] ?? '').toString().trim();
+        if (bid.isEmpty) throw Exception('target_id is required for delete_budget.');
+        await repo.deleteBudgetRule(bid);
+        onMutated?.call('usage');
+        return jsonEncode({'deleted': true, 'id': bid});
+
+      case 'list_pricing':
+        final rates = await svc.ensureAndListPricingRates();
+        return jsonEncode([for (final r in rates) r.toJson()]);
+
+      case 'save_pricing':
+        final pKind = (data['providerKind'] ?? data['provider_kind'] ?? 'openai').toString().trim();
+        final pattern = (data['modelPattern'] ?? data['model_pattern'] ?? '').toString().trim();
+        if (pattern.isEmpty) {
+          throw Exception('data.modelPattern is required for save_pricing.');
+        }
+        final now = DateTime.now().toUtc();
+        final rate = ModelPricingRate(
+          id: targetId.isNotEmpty ? targetId : _uuid.v4(),
+          providerKind: pKind,
+          modelPattern: pattern,
+          inputPer1MTokensUsd:
+              ((data['inputPer1MTokensUsd'] ?? data['input_per_1m'] ?? 0) as num).toDouble(),
+          outputPer1MTokensUsd:
+              ((data['outputPer1MTokensUsd'] ?? data['output_per_1m'] ?? 0) as num).toDouble(),
+          cachedInputPer1MTokensUsd:
+              ((data['cachedInputPer1MTokensUsd'] ?? data['cached_per_1m'] ?? 0) as num).toDouble(),
+          reasoningPer1MTokensUsd:
+              ((data['reasoningPer1MTokensUsd'] ?? data['reasoning_per_1m'] ?? 0) as num).toDouble(),
+          imageCostUsd: ((data['imageCostUsd'] ?? 0) as num).toDouble(),
+          audioPerMinuteUsd: ((data['audioPerMinuteUsd'] ?? 0) as num).toDouble(),
+          videoPerSecondUsd: ((data['videoPerSecondUsd'] ?? 0) as num).toDouble(),
+          toolCallCostUsd: ((data['toolCallCostUsd'] ?? 0) as num).toDouble(),
+          localComputePer1MTokensUsd:
+              ((data['localComputePer1MTokensUsd'] ?? 0) as num).toDouble(),
+          effectiveFrom: now,
+          notes: data['notes']?.toString() ?? '',
+          updatedAt: now,
+        );
+        await repo.savePricingRate(rate);
+        onMutated?.call('usage');
+        return jsonEncode({'saved': true, 'id': rate.id, 'rate': rate.toJson()});
+
+      case 'delete_pricing':
+        final pid = targetId.isNotEmpty ? targetId : (data['id'] ?? '').toString().trim();
+        if (pid.isEmpty) throw Exception('target_id is required for delete_pricing.');
+        await repo.deletePricingRate(pid);
+        onMutated?.call('usage');
+        return jsonEncode({'deleted': true, 'id': pid});
+
+      default:
+        throw Exception('Unsupported usage action: "$action".');
     }
   }
 }

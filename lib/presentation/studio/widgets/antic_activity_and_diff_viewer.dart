@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -19,11 +20,16 @@ typedef AnticOpenDiffCallback = void Function(
 });
 
 /// Single DRY widget shared identically by **Model Playground Agentic Mode**
-/// and **Agent Studio Chat** rendering true Antigravity-style chronological
-/// interleaved phases:
-///   `Thought for Xs v` -> `[step 1 actions/edits]` -> `Thought for Ys v` -> `[step 2 actions/edits]`
-/// with optional inline Plan Checklist (`showPlanCard`) and Modified Changes
-/// summary card (`showChangesCard`).
+/// and **Agent Studio Chat** matching Antigravity IDE's exact 3-tier layout:
+///   1. **Top level**: Inline **Plan Checklist Card** (attached cleanly right
+///      above the work phase, same level as final prose & bottom diff bar)
+///   2. **Work-Phase Accordion**: Expanded automatically while live
+///      (`<Active step>  Xs v`) with a bounded inner scrollable timeline
+///      beneath it, collapsing cleanly to a 1-line summary (`Explored, edited
+///      files >`) once completed
+///   3. **Embedded inside the scrollable work phase**: Chronological
+///      `Thought for Xs >` accordions interleaved with `Analyzed / Edited / Ran`
+///      rows.
 class AnticTurnActivityBlock extends StatelessWidget {
   const AnticTurnActivityBlock({
     super.key,
@@ -32,6 +38,7 @@ class AnticTurnActivityBlock extends StatelessWidget {
     this.onOpenDiff,
     this.showPlanCard = true,
     this.showChangesCard = true,
+    this.liveTailWidget,
   });
 
   final List<PlaygroundToolExecutionRecord> records;
@@ -39,6 +46,7 @@ class AnticTurnActivityBlock extends StatelessWidget {
   final AnticOpenDiffCallback? onOpenDiff;
   final bool showPlanCard;
   final bool showChangesCard;
+  final Widget? liveTailWidget;
 
   @override
   Widget build(BuildContext context) {
@@ -48,82 +56,210 @@ class AnticTurnActivityBlock extends StatelessWidget {
     final planSteps = AnticChangeDiffEngine.extractLatestPlan(records);
     final diffs = AnticChangeDiffEngine.extractDiffs(records);
 
-    // Build chronological segments: interleaved `_thinking_phase` accordions
-    // and compact tool-activity feeds in exact execution order.
-    final segments = <Widget>[];
-    final currentBatch = <PlaygroundToolExecutionRecord>[];
-    void flushBatch() {
-      if (currentBatch.isEmpty) return;
-      final batch = List<PlaygroundToolExecutionRecord>.unmodifiable(
-        currentBatch,
-      );
-      currentBatch.clear();
-      segments.add(
-        _AnticCompactActivityFeed(
-          records: batch,
-          allDiffs: diffs,
-          isLive: isLive,
-          onOpenDiff: onOpenDiff,
-        ),
-      );
-    }
+    // Collect every chronological timeline entry (embedded `_thinking_phase`
+    // accordions interleaved with tool/file/setting execution rows), skipping
+    // raw `update_plan` calls because they render as the top-level Plan Card.
+    final timelineItems = <PlaygroundToolExecutionRecord>[
+      for (final rec in records)
+        if (rec.toolName != 'update_plan' &&
+            (rec.toolName != '_thinking_phase' || rec.output.trim().isNotEmpty))
+          rec,
+    ];
 
-    for (final rec in records) {
-      if (rec.toolName == 'update_plan') continue;
-      if (rec.toolName == '_thinking_phase') {
-        flushBatch();
-        final thought = rec.output.trim();
-        if (thought.isNotEmpty) {
-          final secs = (rec.arguments['elapsedSeconds'] as num?)?.toInt() ??
-              (rec.durationMs > 0 ? (rec.durationMs / 1000).round().clamp(1, 86400) : null);
-          segments.add(
-            AnticThinkingAccordion(
-              key: ValueKey('phase-${rec.id}'),
-              thinkingText: thought,
-              isStreaming: false,
-              elapsedSeconds: secs,
-            ),
-          );
-        }
-      } else {
-        currentBatch.add(rec);
-      }
-    }
-    flushBatch();
-
-    if (segments.isEmpty &&
+    if (timelineItems.isEmpty &&
+        liveTailWidget == null &&
         (!showPlanCard || planSteps.isEmpty) &&
         (!showChangesCard || diffs.isEmpty)) {
       return const SizedBox.shrink();
     }
 
+    // Active plan step title powers the live Work-Phase header while running.
+    final activePlanStep = planSteps.where((s) {
+      final st = s.status.toLowerCase();
+      return st == 'in_progress' || st == 'running';
+    }).firstOrNull;
+    final hasWorkPhase = timelineItems.isNotEmpty || liveTailWidget != null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (var i = 0; i < segments.length; i++) ...[
-          if (i > 0) const SizedBox(height: 6),
-          segments[i],
+        if (showPlanCard && planSteps.isNotEmpty) ...[
+          AnticPlanChecklistCard(steps: planSteps),
+          if (hasWorkPhase) const SizedBox(height: 8),
         ],
+        if (hasWorkPhase)
+          _AnticWorkPhaseAccordion(
+            key: ValueKey(
+              'work-phase-${timelineItems.isNotEmpty ? timelineItems.first.id : 'live'}',
+            ),
+            records: timelineItems,
+            allDiffs: diffs,
+            isLive: isLive,
+            focusTitle: isLive ? activePlanStep?.title : null,
+            liveTailWidget: isLive ? liveTailWidget : null,
+            onOpenDiff: onOpenDiff,
+          ),
         if (showChangesCard && diffs.isNotEmpty) ...[
-          if (segments.isNotEmpty) const SizedBox(height: 8),
+          if ((showPlanCard && planSteps.isNotEmpty) || hasWorkPhase)
+            const SizedBox(height: 8),
           AnticModifiedChangesCard(
             diffs: diffs,
             onOpenDiff: onOpenDiff,
           ),
-        ],
-        if (showPlanCard && planSteps.isNotEmpty) ...[
-          if (segments.isNotEmpty || (showChangesCard && diffs.isNotEmpty))
-            const SizedBox(height: 8),
-          AnticPlanChecklistCard(steps: planSteps),
         ],
       ],
     );
   }
 }
 
-/// Antigravity-style collapsible live plan checklist card (pinned cleanly above
-/// the composer while active, or compact inside finished turns).
+/// Antigravity-style 2×2 pulsing 4-dot matrix indicator for the active step
+/// inside [AnticPlanChecklistCard].
+class _AntigravityFourDotSpinner extends StatefulWidget {
+  const _AntigravityFourDotSpinner({required this.color});
+
+  final Color color;
+
+  @override
+  State<_AntigravityFourDotSpinner> createState() =>
+      _AntigravityFourDotSpinnerState();
+}
+
+class _AntigravityFourDotSpinnerState extends State<_AntigravityFourDotSpinner>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 12,
+      height: 12,
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (_, _) {
+          double opacityFor(int idx) {
+            final phase = (_ctrl.value - idx * 0.22) % 1.0;
+            final dist = (phase < 0 ? phase + 1.0 : phase);
+            return dist < 0.35
+                ? (1.0 - dist * 1.4).clamp(0.32, 1.0)
+                : 0.32;
+          }
+
+          Widget dot(int idx) => Container(
+            width: 3.6,
+            height: 3.6,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: widget.color.withValues(alpha: opacityFor(idx)),
+            ),
+          );
+
+          return Column(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [dot(0), dot(1)],
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [dot(3), dot(2)],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Antigravity-style scroll boundary lock: while scrolling inside a nested
+/// accordion (`AnticPlanChecklistCard`, `_AnticWorkPhaseAccordion`, or
+/// `AnticThinkingAccordion`), blocks wheel scroll chaining to the parent chat
+/// even after reaching the top (`0.0`) or bottom (`maxScrollExtent`), until the
+/// user nudges the mouse slightly (`>= 6px`). Keeps the user's focus anchored!
+class AnticScrollLockTrap extends StatefulWidget {
+  const AnticScrollLockTrap({
+    super.key,
+    required this.controller,
+    required this.child,
+  });
+
+  final ScrollController controller;
+  final Widget child;
+
+  @override
+  State<AnticScrollLockTrap> createState() => _AnticScrollLockTrapState();
+}
+
+class _AnticScrollLockTrapState extends State<AnticScrollLockTrap> {
+  Offset? _lockedAt;
+
+  void _releaseIfPointerMoved(Offset pos) {
+    final anchor = _lockedAt;
+    if (anchor != null && (pos - anchor).distance >= 6.0) {
+      _lockedAt = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerHover: (e) => _releaseIfPointerMoved(e.position),
+      onPointerMove: (e) => _releaseIfPointerMoved(e.position),
+      onPointerSignal: (event) {
+        if (event is! PointerScrollEvent) return;
+        final ctrl = widget.controller;
+        if (!ctrl.hasClients) return;
+        final pos = ctrl.position;
+        if (pos.maxScrollExtent <= 0.5) return;
+
+        final dy = event.scrollDelta.dy;
+        if (dy == 0) return;
+
+        final atTop = pos.pixels <= 0.5;
+        final atBottom = pos.pixels >= pos.maxScrollExtent - 0.5;
+        final canScrollInner = (dy < 0 && !atTop) || (dy > 0 && !atBottom);
+        final isLocked = _lockedAt != null;
+
+        if (!canScrollInner && !isLocked) {
+          // User already nudged the mouse while sitting at the top/bottom edge:
+          // allow this wheel gesture to scroll the parent chat naturally.
+          return;
+        }
+
+        // Lock focus inside this accordion until the mouse slightly moves.
+        _lockedAt = event.position;
+        GestureBinding.instance.pointerSignalResolver.register(event, (ev) {
+          if (ev is! PointerScrollEvent || !ctrl.hasClients) return;
+          final cur = ctrl.position;
+          final target = (cur.pixels + ev.scrollDelta.dy).clamp(
+            0.0,
+            cur.maxScrollExtent,
+          );
+          if ((target - cur.pixels).abs() > 0.01) {
+            ctrl.jumpTo(target);
+          }
+        });
+      },
+      child: widget.child,
+    );
+  }
+}
+
+/// Clean Antigravity-style inline Plan Checklist card (no bulky extra title
+/// chrome: accent-colored checkmarks on done steps, animated 2×2 4-dot spinner
+/// + crisp high-contrast text on active steps, hollow circles on pending steps).
 class AnticPlanChecklistCard extends StatefulWidget {
   const AnticPlanChecklistCard({
     super.key,
@@ -139,104 +275,45 @@ class AnticPlanChecklistCard extends StatefulWidget {
 }
 
 class _AnticPlanChecklistCardState extends State<AnticPlanChecklistCard> {
-  late bool _expanded = widget.initiallyExpanded;
+  final ScrollController _planScrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _planScrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
-    final doneCount = widget.steps.where((s) {
-      final st = s.status.toLowerCase();
-      return st == 'done' || st == 'completed';
-    }).length;
-    final activeStep = widget.steps.where((s) {
-      final st = s.status.toLowerCase();
-      return st == 'in_progress' || st == 'running';
-    }).firstOrNull;
+    if (widget.steps.isEmpty) return const SizedBox.shrink();
 
     return Container(
       key: const ValueKey('antic-plan-checklist'),
       decoration: BoxDecoration(
-        color: AnticColors.surfaceRaised.withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(12),
+        color: AnticColors.surfaceRaised.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AnticColors.hairline),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SelectionContainer.disabled(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                child: Row(
-                  children: [
-                    if (activeStep != null)
-                      SizedBox(
-                        width: 13,
-                        height: 13,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
-                          color: AnticColors.emerald,
-                        ),
-                      )
-                    else
-                      Icon(
-                        doneCount == widget.steps.length
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.checklist_rounded,
-                        size: 14,
-                        color: AnticColors.emerald,
-                      ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        activeStep != null && !_expanded
-                            ? activeStep.title
-                            : 'Plan · $doneCount/${widget.steps.length}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AnticColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      _expanded
-                          ? Icons.keyboard_arrow_down_rounded
-                          : Icons.keyboard_arrow_up_rounded,
-                      size: 16,
-                      color: AnticColors.textMuted,
-                    ),
-                  ],
-                ),
-              ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 280),
+        child: AnticScrollLockTrap(
+          controller: _planScrollCtrl,
+          child: SingleChildScrollView(
+            controller: _planScrollCtrl,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < widget.steps.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 8),
+                  _buildStepRow(widget.steps[i]),
+                ],
+              ],
             ),
           ),
-          if (_expanded)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 190),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (var i = 0; i < widget.steps.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 6),
-                      _buildStepRow(widget.steps[i]),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -251,29 +328,22 @@ class _AnticPlanChecklistCardState extends State<AnticPlanChecklistCard> {
     if (isDone) {
       icon = Icon(
         Icons.check_circle_outline_rounded,
-        size: 15,
-        color: AnticColors.emerald.withValues(alpha: 0.85),
+        size: 14.5,
+        color: AnticColors.emerald,
       );
     } else if (isInProgress) {
-      icon = SizedBox(
-        width: 14,
-        height: 14,
-        child: CircularProgressIndicator(
-          strokeWidth: 2,
-          color: AnticColors.emerald,
-        ),
-      );
+      icon = _AntigravityFourDotSpinner(color: AnticColors.emerald);
     } else if (isFailed) {
       icon = Icon(
         Icons.error_outline_rounded,
-        size: 15,
+        size: 14.5,
         color: AnticColors.danger,
       );
     } else {
       icon = Icon(
         Icons.radio_button_unchecked_rounded,
-        size: 15,
-        color: AnticColors.textMuted.withValues(alpha: 0.7),
+        size: 14.5,
+        color: AnticColors.textMuted.withValues(alpha: 0.75),
       );
     }
 
@@ -281,13 +351,13 @@ class _AnticPlanChecklistCardState extends State<AnticPlanChecklistCard> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         SizedBox(width: 18, child: Center(child: icon)),
-        const SizedBox(width: 8),
+        const SizedBox(width: 9),
         Expanded(
           child: Text(
             step.title,
             style: TextStyle(
-              fontSize: 12,
-              fontWeight: isInProgress ? FontWeight.w600 : FontWeight.w400,
+              fontSize: 12.2,
+              fontWeight: isInProgress ? FontWeight.w500 : FontWeight.w400,
               color: isDone
                   ? AnticColors.textMuted
                   : (isFailed
@@ -303,97 +373,269 @@ class _AnticPlanChecklistCardState extends State<AnticPlanChecklistCard> {
   }
 }
 
-class _AnticCompactActivityFeed extends StatefulWidget {
-  const _AnticCompactActivityFeed({
+class _AnticWorkPhaseAccordion extends StatefulWidget {
+  const _AnticWorkPhaseAccordion({
+    super.key,
     required this.records,
     required this.allDiffs,
     required this.isLive,
+    this.focusTitle,
+    this.liveTailWidget,
     this.onOpenDiff,
   });
 
   final List<PlaygroundToolExecutionRecord> records;
   final List<AnticChangeDiff> allDiffs;
   final bool isLive;
+  final String? focusTitle;
+  final Widget? liveTailWidget;
   final AnticOpenDiffCallback? onOpenDiff;
 
   @override
-  State<_AnticCompactActivityFeed> createState() =>
-      _AnticCompactActivityFeedState();
+  State<_AnticWorkPhaseAccordion> createState() =>
+      _AnticWorkPhaseAccordionState();
 }
 
-class _AnticCompactActivityFeedState extends State<_AnticCompactActivityFeed> {
+class _AnticWorkPhaseAccordionState extends State<_AnticWorkPhaseAccordion> {
   final Set<String> _expandedIds = {};
-  bool _collapsedAll = false;
+  final ScrollController _timelineScrollCtrl = ScrollController();
+  bool? _userExpandedOverride;
+
+  bool get _isExpanded => _userExpandedOverride ?? widget.isLive;
+
+  @override
+  void dispose() {
+    _timelineScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnticWorkPhaseAccordion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // While live and expanded, auto-scroll the separate inner timeline to the
+    // newest thinking/tool step as items append.
+    if (widget.isLive &&
+        _isExpanded &&
+        widget.records.length > oldWidget.records.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_timelineScrollCtrl.hasClients) return;
+        final pos = _timelineScrollCtrl.position;
+        if ((pos.maxScrollExtent - pos.pixels) <= 120) {
+          _timelineScrollCtrl.animateTo(
+            pos.maxScrollExtent,
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    }
+  }
+
+  /// Builds a concise Antigravity-style natural summary phrase for this work
+  /// phase, e.g. `"Explored files, edited files"`, `"Updated configs"`,
+  /// `"Explored, ran command"`, or the active plan step while running.
+  String _buildSummaryLabel() {
+    if (widget.isLive &&
+        widget.focusTitle != null &&
+        widget.focusTitle!.trim().isNotEmpty) {
+      return widget.focusTitle!.trim();
+    }
+    var explored = 0;
+    var editedFiles = 0;
+    var updatedConfigs = 0;
+    var ranCommands = 0;
+    var delegated = 0;
+    var other = 0;
+    var thoughtPhases = 0;
+    for (final r in widget.records) {
+      final n = r.toolName;
+      if (n == '_thinking_phase') {
+        thoughtPhases++;
+        continue;
+      }
+      if (r.diff != null) {
+        if (r.diff!.kind == 'file') {
+          editedFiles++;
+        } else {
+          updatedConfigs++;
+        }
+      } else if (n == 'read_file' ||
+          n == 'search_files' ||
+          n == 'list_workspace_files' ||
+          n == 'antic_discover_platform' ||
+          n == 'inspect_self_config' ||
+          n == 'search_conversations' ||
+          n == 'search_messages' ||
+          n == 'analyze_conversation_history') {
+        explored++;
+      } else if (n == 'run_command' || n == 'run_tests' || n == 'run_build') {
+        ranCommands++;
+      } else if (n == 'delegate_to_agent') {
+        delegated++;
+      } else if (n.startsWith('antic_manage_')) {
+        updatedConfigs++;
+      } else {
+        other++;
+      }
+    }
+    final parts = <String>[];
+    if (explored > 0) {
+      parts.add(explored == 1 ? 'explored' : 'explored $explored items');
+    }
+    if (editedFiles > 0) {
+      parts.add(editedFiles == 1 ? 'edited file' : 'edited files');
+    }
+    if (updatedConfigs > 0) {
+      parts.add(updatedConfigs == 1 ? 'updated config' : 'updated configs');
+    }
+    if (ranCommands > 0) {
+      parts.add(ranCommands == 1 ? 'ran command' : 'ran commands');
+    }
+    if (delegated > 0) {
+      parts.add(delegated == 1 ? 'delegated task' : 'delegated tasks');
+    }
+    if (parts.isEmpty && other > 0) {
+      parts.add(other == 1 ? 'ran 1 action' : 'ran $other actions');
+    }
+    if (parts.isEmpty && thoughtPhases > 0) {
+      return thoughtPhases == 1 ? 'Thought process' : '$thoughtPhases thought phases';
+    }
+    if (parts.isEmpty) return 'Completed step';
+    final joined = parts.join(', ');
+    return joined[0].toUpperCase() + joined.substring(1);
+  }
+
+  String _formatPhaseDuration() {
+    var totalSecs = 0;
+    var ms = 0;
+    for (final r in widget.records) {
+      if (r.toolName == '_thinking_phase') {
+        final s = (r.arguments['elapsedSeconds'] as num?)?.toInt();
+        if (s != null && s > 0) {
+          totalSecs += s;
+        } else {
+          ms += r.durationMs;
+        }
+      } else {
+        ms += r.durationMs;
+      }
+    }
+    final secs = totalSecs + (ms / 1000).round();
+    if (secs <= 0) return '';
+    if (secs < 60) return '${secs}s';
+    final mins = secs ~/ 60;
+    final rem = secs % 60;
+    return rem == 0 ? '${mins}m' : '${mins}m ${rem}s';
+  }
 
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
-    final totalDiffs = widget.allDiffs.length;
-    final totalAdded = widget.allDiffs.fold<int>(0, (s, d) => s + d.addedLines);
-    final totalRemoved =
-        widget.allDiffs.fold<int>(0, (s, d) => s + d.removedLines);
+    final expanded = _isExpanded;
+    final summary = _buildSummaryLabel();
+    final durationStr = _formatPhaseDuration();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: () => setState(() => _collapsedAll = !_collapsedAll),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
-            child: Row(
-              children: [
-                if (widget.isLive &&
-                    widget.records.any(
-                      (r) => r.status == ToolExecutionStatus.running,
-                    )) ...[
-                  SizedBox(
-                    width: 11,
-                    height: 11,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: AnticColors.emerald,
+        SelectionContainer.disabled(
+          child: InkWell(
+            key: const ValueKey('antic-work-phase-toggle'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => setState(() => _userExpandedOverride = !expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w400,
+                        color: AnticColors.textMuted,
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 7),
-                ] else ...[
+                  if (durationStr.isNotEmpty && widget.isLive) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      durationStr,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AnticColors.textMuted.withValues(alpha: 0.8),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 4),
                   Icon(
-                    Icons.terminal_rounded,
-                    size: 13,
+                    expanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.chevron_right_rounded,
+                    size: 15,
                     color: AnticColors.textMuted,
                   ),
-                  const SizedBox(width: 6),
                 ],
-                Text(
-                  '${widget.records.length} action${widget.records.length == 1 ? '' : 's'}',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                    color: AnticColors.textSecondary,
-                  ),
-                ),
-                if (totalDiffs > 0) ...[
-                  const SizedBox(width: 8),
-                  _DiffCountBadge(added: totalAdded, removed: totalRemoved),
-                ],
-                const SizedBox(width: 4),
-                Icon(
-                  _collapsedAll
-                      ? Icons.chevron_right_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: 15,
-                  color: AnticColors.textMuted,
-                ),
-              ],
+              ),
             ),
           ),
         ),
-        if (!_collapsedAll) ...[
-          const SizedBox(height: 2),
-          for (final rec in widget.records) _buildRow(rec),
+        if (expanded) ...[
+          const SizedBox(height: 4),
+          // Separate bounded scrollable inner timeline beneath the Work-Phase
+          // header holding embedded `Thought for Xs >` accordions + file/tool
+          // rows chronologically (matching Antigravity IDE).
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 340),
+            child: AnticScrollLockTrap(
+              controller: _timelineScrollCtrl,
+              child: Scrollbar(
+                controller: _timelineScrollCtrl,
+                thumbVisibility: false,
+                child: SingleChildScrollView(
+                  controller: _timelineScrollCtrl,
+                  padding: const EdgeInsets.only(left: 12, right: 4, bottom: 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < widget.records.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 3),
+                        if (widget.records[i].toolName == '_thinking_phase')
+                          _buildEmbeddedThinking(widget.records[i])
+                        else
+                          _buildRow(widget.records[i]),
+                      ],
+                      if (widget.liveTailWidget != null) ...[
+                        if (widget.records.isNotEmpty)
+                          const SizedBox(height: 4),
+                        widget.liveTailWidget!,
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
       ],
+    );
+  }
+
+  Widget _buildEmbeddedThinking(PlaygroundToolExecutionRecord rec) {
+    final secs = (rec.arguments['elapsedSeconds'] as num?)?.toInt() ??
+        (rec.durationMs > 0
+            ? (rec.durationMs / 1000).round().clamp(1, 86400)
+            : null);
+    return AnticThinkingAccordion(
+      key: ValueKey('phase-${rec.id}'),
+      thinkingText: rec.output.trim(),
+      isStreaming: false,
+      elapsedSeconds: secs,
     );
   }
 
@@ -409,6 +651,9 @@ class _AnticCompactActivityFeedState extends State<_AnticCompactActivityFeed> {
     if (diff != null) {
       verb = 'Edited';
       subject = diff.title;
+    } else if (rec.toolName == '_context_compacted') {
+      verb = 'Compacted';
+      subject = rec.arguments['summary']?.toString() ?? 'conversation context';
     } else if (rec.toolName == 'antic_discover_platform') {
       verb = 'Analyzed';
       subject = 'ANTIC platform state';
@@ -562,127 +807,160 @@ class _AnticCompactActivityFeedState extends State<_AnticCompactActivityFeed> {
   }
 }
 
-/// Codex/ChatGPT-style **Modified Changes Summary Card** rendered inside chat
-/// whenever the agent edited files or ANTIC settings/entities.
-class AnticModifiedChangesCard extends StatelessWidget {
+/// Antigravity-style compact 1-line collapsible **Modified Changes Bar**
+/// (`1 file modified  +86 -64  >   [ View changes ]`) rendered cleanly at the
+/// bottom of a turn whenever the agent edited files or ANTIC settings/entities.
+class AnticModifiedChangesCard extends StatefulWidget {
   const AnticModifiedChangesCard({
     super.key,
     required this.diffs,
     this.onOpenDiff,
+    this.initiallyExpanded = false,
   });
 
   final List<AnticChangeDiff> diffs;
   final AnticOpenDiffCallback? onOpenDiff;
+  final bool initiallyExpanded;
+
+  @override
+  State<AnticModifiedChangesCard> createState() =>
+      _AnticModifiedChangesCardState();
+}
+
+class _AnticModifiedChangesCardState extends State<AnticModifiedChangesCard> {
+  late bool _expanded = widget.initiallyExpanded;
 
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
-    if (diffs.isEmpty) return const SizedBox.shrink();
+    if (widget.diffs.isEmpty) return const SizedBox.shrink();
 
-    final totalAdded = diffs.fold<int>(0, (s, d) => s + d.addedLines);
-    final totalRemoved = diffs.fold<int>(0, (s, d) => s + d.removedLines);
-    final noun = diffs.every((d) => d.kind == 'file')
-        ? (diffs.length == 1 ? 'file modified' : 'files modified')
-        : (diffs.length == 1 ? 'change modified' : 'changes modified');
+    final totalAdded = widget.diffs.fold<int>(0, (s, d) => s + d.addedLines);
+    final totalRemoved =
+        widget.diffs.fold<int>(0, (s, d) => s + d.removedLines);
+    final noun = widget.diffs.every((d) => d.kind == 'file')
+        ? (widget.diffs.length == 1 ? 'file modified' : 'files modified')
+        : (widget.diffs.length == 1 ? 'change modified' : 'changes modified');
 
     return Container(
       key: const ValueKey('antic-modified-changes-card'),
       decoration: BoxDecoration(
-        color: AnticColors.surfaceRaised.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(12),
+        color: AnticColors.surfaceRaised.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AnticColors.hairline),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-            child: Row(
-              children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: AnticColors.surfaceInput,
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(color: AnticColors.hairline),
-                  ),
-                  child: Icon(
-                    Icons.difference_outlined,
-                    size: 15,
-                    color: AnticColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${diffs.length} $noun',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: AnticColors.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      _DiffCountBadge(
-                        added: totalAdded,
-                        removed: totalRemoved,
-                      ),
-                    ],
-                  ),
-                ),
-                if (onOpenDiff != null)
-                  SelectionContainer.disabled(
-                    child: Semantics(
-                      button: true,
-                      label: 'View changes',
-                      child: InkWell(
-                        key: const ValueKey('antic-open-diff-viewer'),
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: () => onOpenDiff!(diffs),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AnticColors.surfaceInput,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: AnticColors.emeraldLine),
-                          ),
-                          child: Text(
-                            'View changes',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: AnticColors.textPrimary,
+          SelectionContainer.disabled(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => setState(() => _expanded = !_expanded),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                '${widget.diffs.length} $noun',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: AnticColors.textSecondary,
+                                ),
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 8),
+                            _DiffCountBadge(
+                              added: totalAdded,
+                              removed: totalRemoved,
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              _expanded
+                                  ? Icons.keyboard_arrow_down_rounded
+                                  : Icons.chevron_right_rounded,
+                              size: 15,
+                              color: AnticColors.textMuted,
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-              ],
+                  if (widget.onOpenDiff != null) ...[
+                    const SizedBox(width: 8),
+                    Semantics(
+                      button: true,
+                      label: 'View changes',
+                      child: InkWell(
+                        key: const ValueKey('antic-open-diff-viewer'),
+                        borderRadius: BorderRadius.circular(7),
+                        onTap: () => widget.onOpenDiff!(widget.diffs),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AnticColors.surfaceInput,
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(color: AnticColors.hairline),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.difference_outlined,
+                                size: 13,
+                                color: AnticColors.textSecondary,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'View changes',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: AnticColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-          Divider(height: 1, color: AnticColors.hairline),
-          for (var i = 0; i < diffs.length; i++) ...[
-            if (i > 0)
-              Divider(
-                height: 1,
-                color: AnticColors.hairline.withValues(alpha: 0.55),
+          if (_expanded) ...[
+            Divider(height: 1, color: AnticColors.hairline),
+            for (var i = 0; i < widget.diffs.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: 1,
+                  color: AnticColors.hairline.withValues(alpha: 0.55),
+                ),
+              _ModifiedFileRow(
+                diff: widget.diffs[i],
+                onTap: widget.onOpenDiff == null
+                    ? null
+                    : () => widget.onOpenDiff!(
+                          widget.diffs,
+                          focusedDiffId: widget.diffs[i].id,
+                        ),
               ),
-            _ModifiedFileRow(
-              diff: diffs[i],
-              onTap: onOpenDiff == null
-                  ? null
-                  : () => onOpenDiff!(diffs, focusedDiffId: diffs[i].id),
-            ),
+            ],
           ],
         ],
       ),
@@ -1134,69 +1412,79 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
             ),
             child: Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AnticColors.surfaceRaised,
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(color: AnticColors.hairline),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.difference_outlined,
-                        size: 13.5,
-                        color: AnticColors.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Changes',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AnticColors.textPrimary,
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AnticColors.surfaceRaised,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(color: AnticColors.hairline),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.difference_outlined,
+                          size: 13.5,
+                          color: AnticColors.textSecondary,
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Tooltip(
-                        message: 'Close Changes pane',
-                        child: SelectionContainer.disabled(
-                          child: InkWell(
-                            key: const ValueKey('antic-diff-close'),
-                            borderRadius: BorderRadius.circular(4),
-                            onTap: widget.onClose,
-                            child: Padding(
-                              padding: const EdgeInsets.all(2),
-                              child: Icon(
-                                Icons.close_rounded,
-                                size: 13.5,
-                                color: AnticColors.textMuted,
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            'Changes',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Tooltip(
+                          message: 'Close Changes pane',
+                          child: SelectionContainer.disabled(
+                            child: InkWell(
+                              key: const ValueKey('antic-diff-close'),
+                              borderRadius: BorderRadius.circular(4),
+                              onTap: widget.onClose,
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 13.5,
+                                  color: AnticColors.textMuted,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 4),
                 Tooltip(
                   message: _splitMode
                       ? 'Switch to Unified diff'
                       : 'Switch to Side-by-Side Split diff',
                   child: IconButton(
                     key: const ValueKey('antic-diff-mode-toggle'),
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(4),
                     icon: Icon(
                       _splitMode
                           ? Icons.view_agenda_outlined
                           : Icons.view_column_outlined,
-                      size: 16,
+                      size: 15,
                       color: AnticColors.textSecondary,
                     ),
                     onPressed: () => setState(() => _splitMode = !_splitMode),
@@ -1205,13 +1493,17 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
                 Tooltip(
                   message: allCollapsed ? 'Expand all files' : 'Collapse all files',
                   child: IconButton(
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(4),
                     icon: Icon(
                       allCollapsed
                           ? Icons.unfold_more_rounded
                           : Icons.unfold_less_rounded,
-                      size: 16,
+                      size: 15,
                       color: AnticColors.textSecondary,
                     ),
                     onPressed: () => setState(() {
@@ -1228,13 +1520,17 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
                     message: widget.isMaximized ? 'Restore split view' : 'Maximize diff pane',
                     child: IconButton(
                       key: const ValueKey('antic-diff-maximize'),
-                      constraints: const BoxConstraints(),
-                      padding: const EdgeInsets.all(6),
+                      constraints: const BoxConstraints(
+                        minWidth: 26,
+                        minHeight: 26,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
                       icon: Icon(
                         widget.isMaximized
                             ? Icons.close_fullscreen_rounded
                             : Icons.open_in_full_rounded,
-                        size: 15,
+                        size: 14,
                         color: AnticColors.textSecondary,
                       ),
                       onPressed: widget.onToggleMaximize,
@@ -1255,22 +1551,37 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
             ),
             child: Row(
               children: [
-                Text(
-                  '${widget.diffs.length} modified',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: AnticColors.textSecondary,
+                Flexible(
+                  child: Text(
+                    '${widget.diffs.length} modified',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: AnticColors.textSecondary,
+                    ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 _DiffCountBadge(added: totalAdded, removed: totalRemoved),
                 const Spacer(),
-                Text(
-                  _splitMode ? 'Split' : 'Unified',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AnticColors.textMuted,
+                InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => setState(() => _splitMode = !_splitMode),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      _splitMode ? 'Split' : 'Unified',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        color: AnticColors.textSecondary,
+                      ),
+                    ),
                   ),
                 ),
               ],

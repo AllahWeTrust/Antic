@@ -248,6 +248,20 @@ class WebSpeechBridge {
         if (err == 'aborted' || err == 'no-speech') return;
         onError('Browser microphone/STT error: $err');
       }).toJS;
+      // Chrome/Edge continuous SpeechRecognition still auto-stops after
+      // extended silence; seamlessly restart while the session remains active
+      // (so hands-free voice mode stays listening during thinking/speaking).
+      rec['onend'] = (([JSAny? _]) {
+        if (_activeRecognition == rec) {
+          Future<void>.delayed(const Duration(milliseconds: 160), () {
+            if (_activeRecognition == rec) {
+              try {
+                rec.callMethod('start'.toJS);
+              } catch (_) {}
+            }
+          });
+        }
+      }).toJS;
       _activeRecognition = rec;
       rec.callMethod('start'.toJS);
     } catch (e) {

@@ -7,6 +7,10 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import '../application/server/workspace_bundle_service.dart';
+import '../domain/runtime/hardware_profile.dart';
+import '../domain/runtime/host_runtime_suite.dart';
+import '../infrastructure/runtime/hardware_detector.dart';
+import '../infrastructure/runtime/host_runtime_provisioner.dart';
 import 'antic_server_store.dart';
 
 /// Pure-Dart headless ANTIC server (zero Flutter dependencies; AOT-compilable
@@ -60,10 +64,13 @@ class AnticServer {
     this.onEnsureDiffusersRuntime,
     this.onGetRuntimeStatus,
     this.onRunRuntimeAction,
+    this.onGetRuntimeSuite,
+    this.onRunRuntimeSuiteAction,
     this.onWorkspaceStreamDelta,
     this.onExecutePlaygroundTurn,
     this.onExecuteAgentTurn,
     this.onCancelHostExecution,
+    this.onUsageApi,
   });
 
   final String host;
@@ -133,6 +140,12 @@ class AnticServer {
     String action,
     Map<String, dynamic> params,
   )? onRunRuntimeAction;
+  final Future<Map<String, dynamic>> Function()? onGetRuntimeSuite;
+  final Future<Map<String, dynamic>> Function(
+    String component,
+    String action,
+    Map<String, dynamic> params,
+  )? onRunRuntimeSuiteAction;
   final void Function(String workspaceId, Map<String, dynamic> payload)?
       onWorkspaceStreamDelta;
   final Future<Map<String, dynamic>> Function(
@@ -147,8 +160,89 @@ class AnticServer {
     String workspaceId,
     Map<String, dynamic> payload,
   )? onCancelHostExecution;
+  final Future<({int statusCode, Map<String, dynamic> body})> Function({
+    String? workspaceId,
+    required String method,
+    required String subPath,
+    required Map<String, String> query,
+    Map<String, dynamic>? body,
+  })? onUsageApi;
 
   String _dynamicDiffusersHost = '';
+  String _dynamicOllamaHost = '';
+  String _dynamicComfyUiHost = '';
+  String _dynamicWhisperHost = '';
+  String _dynamicPiperHost = '';
+  String _dynamicSeamlessHost = '';
+
+  HostRuntimeProvisioner? _headlessProvisioner;
+  HardwareProfile? _cachedHeadlessHardware;
+  String _lastRuntimeSuiteFingerprint = '';
+  int _lastRuntimeBroadcastMs = 0;
+
+  static String _suiteFingerprint(HostRuntimeSuiteSnapshot snap) {
+    final buf = StringBuffer();
+    for (final k in HostRuntimeKind.values) {
+      final c = snap.component(k);
+      buf.write(
+        '${k.wireName}:${c.status.wireName}:${c.managedByAntic}:${c.version}:${c.progressStage}:${(c.progressFraction * 20).round()}:${c.lastError ?? ''}|',
+      );
+    }
+    return buf.toString();
+  }
+
+  HostRuntimeProvisioner _ensureHeadlessProvisioner() {
+    return _headlessProvisioner ??= HostRuntimeProvisioner(
+      resolveBaseDirectory: () async =>
+          '${dataDir.path}${Platform.pathSeparator}runtimes_root',
+      onChanged: (snap) {
+        _syncDynamicHostsFromSuite(snap);
+        final fp = _suiteFingerprint(snap);
+        if (fp == _lastRuntimeSuiteFingerprint) return;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final isBusy = snap.components.values.any((c) => c.status.isBusy);
+        if (isBusy && nowMs - _lastRuntimeBroadcastMs < 700) return;
+        _lastRuntimeSuiteFingerprint = fp;
+        _lastRuntimeBroadcastMs = nowMs;
+        broadcastRuntimeChanged();
+      },
+    );
+  }
+
+  void _syncDynamicHostsFromSuite(HostRuntimeSuiteSnapshot snap) {
+    final ol = snap.component(HostRuntimeKind.ollama);
+    if (ol.status == HostRuntimeStatus.running && ol.endpointUrl.isNotEmpty) {
+      _dynamicOllamaHost = ol.endpointUrl;
+    }
+    final comfy = snap.component(HostRuntimeKind.comfyui);
+    if (comfy.status == HostRuntimeStatus.running &&
+        comfy.endpointUrl.isNotEmpty) {
+      _dynamicComfyUiHost = comfy.endpointUrl;
+    }
+    final diff = snap.component(HostRuntimeKind.diffusers);
+    if (diff.status == HostRuntimeStatus.running &&
+        diff.endpointUrl.isNotEmpty) {
+      _dynamicDiffusersHost = diff.endpointUrl;
+    }
+    final stt = snap.component(HostRuntimeKind.speechStt);
+    if (stt.status == HostRuntimeStatus.running && stt.endpointUrl.isNotEmpty) {
+      _dynamicWhisperHost = stt.endpointUrl.replaceAll(RegExp(r'/v1$'), '');
+    }
+    final tts = snap.component(HostRuntimeKind.speechTts);
+    if (tts.status == HostRuntimeStatus.running && tts.endpointUrl.isNotEmpty) {
+      _dynamicPiperHost = tts.endpointUrl;
+    }
+    final seamless = snap.component(HostRuntimeKind.speechSeamless);
+    if (seamless.status == HostRuntimeStatus.running &&
+        seamless.endpointUrl.isNotEmpty) {
+      _dynamicSeamlessHost = seamless.endpointUrl;
+    }
+  }
+
+  String get _effectiveOllamaHost =>
+      _dynamicOllamaHost.isNotEmpty ? _dynamicOllamaHost : ollamaHost;
+  String get _effectiveComfyUiHost =>
+      _dynamicComfyUiHost.isNotEmpty ? _dynamicComfyUiHost : comfyUiHost;
 
   static Future<String> _encodeJsonOffThread(Object? value) =>
       Isolate.run(() => jsonEncode(value));
@@ -527,6 +621,8 @@ class AnticServer {
         await ws.close();
       } catch (_) {}
     }
+    await _headlessProvisioner?.dispose();
+    _headlessProvisioner = null;
     await _server?.close(force: true);
     _server = null;
     _proxyClient.close(force: true);
@@ -727,8 +823,8 @@ class AnticServer {
           'webUiAvailable': await File(
             '${webDir.path}${Platform.pathSeparator}index.html',
           ).exists(),
-          'ollamaConfigured': ollamaHost.isNotEmpty,
-          'comfyUiConfigured': comfyUiHost.isNotEmpty,
+          'ollamaConfigured': _effectiveOllamaHost.isNotEmpty,
+          'comfyUiConfigured': _effectiveComfyUiHost.isNotEmpty,
         });
         return;
       }
@@ -1131,8 +1227,8 @@ class AnticServer {
             'databaseEngine': _store!.engineName,
             'dataDir': dataDir.path,
             'workspaceCount': workspaces.length,
-            'ollamaHost': ollamaHost.isNotEmpty ? '/api/v1/proxy/ollama' : '',
-            'comfyUiHost': comfyUiHost.isNotEmpty ? '/api/v1/proxy/comfyui' : '',
+            'ollamaHost': _effectiveOllamaHost.isNotEmpty ? '/api/v1/proxy/ollama' : '',
+            'comfyUiHost': _effectiveComfyUiHost.isNotEmpty ? '/api/v1/proxy/comfyui' : '',
             'hostExecution':
                 onExecutePlaygroundTurn != null || onExecuteAgentTurn != null,
           });
@@ -1215,6 +1311,99 @@ class AnticServer {
             'cancelled': cancelled,
           });
           return;
+        }
+
+        // Global pricing rates endpoint (`/api/v1/usage/pricing`)
+        if (path == '/api/v1/usage/pricing' &&
+            (req.method == 'GET' || req.method == 'POST')) {
+          Map<String, dynamic>? body;
+          if (req.method == 'POST') {
+            final rawBody = await utf8.decoder.bind(req).join();
+            body = rawBody.trim().isEmpty
+                ? <String, dynamic>{}
+                : (jsonDecode(rawBody) as Map<String, dynamic>);
+          }
+          if (onUsageApi != null) {
+            final result = await onUsageApi!(
+              workspaceId: null,
+              method: req.method,
+              subPath: 'pricing',
+              query: req.uri.queryParameters,
+              body: body,
+            );
+            await _sendJson(res, result.statusCode, {
+              'service': 'antic',
+              'apiVersion': 1,
+              ...result.body,
+            });
+            return;
+          }
+          await _handleHeadlessUsageApi(
+            res: res,
+            wsId: null,
+            method: req.method,
+            subPath: 'pricing',
+            query: req.uri.queryParameters,
+            body: body,
+          );
+          return;
+        }
+
+        // Workspace AI Usage endpoints (`/api/v1/workspaces/<wsId>/usage/...`)
+        if (path.startsWith('/api/v1/workspaces/')) {
+          final rest = path.substring('/api/v1/workspaces/'.length);
+          final slashIdx = rest.indexOf('/');
+          if (slashIdx > 0) {
+            final wsId = Uri.decodeComponent(rest.substring(0, slashIdx)).trim();
+            final sub = rest.substring(slashIdx + 1);
+            if (sub.startsWith('usage/')) {
+              if (!RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(wsId)) {
+                await _sendJson(res, HttpStatus.badRequest, {
+                  'error': 'Invalid workspace ID.',
+                });
+                return;
+              }
+              Map<String, dynamic>? body;
+              if (req.method == 'POST' ||
+                  req.method == 'PUT' ||
+                  req.method == 'PATCH') {
+                final rawBody = await utf8.decoder.bind(req).join();
+                body = rawBody.trim().isEmpty
+                    ? <String, dynamic>{}
+                    : (jsonDecode(rawBody) as Map<String, dynamic>);
+              }
+              final subPath = sub.substring('usage/'.length);
+              if (onUsageApi != null) {
+                final result = await onUsageApi!(
+                  workspaceId: wsId,
+                  method: req.method,
+                  subPath: subPath,
+                  query: req.uri.queryParameters,
+                  body: body,
+                );
+                if (req.method != 'GET' &&
+                    result.statusCode >= 200 &&
+                    result.statusCode < 300) {
+                  broadcastWorkspaceChanged(wsId, reason: 'usage_api');
+                }
+                await _sendJson(res, result.statusCode, {
+                  'service': 'antic',
+                  'apiVersion': 1,
+                  ...result.body,
+                });
+                return;
+              }
+              await _handleHeadlessUsageApi(
+                res: res,
+                wsId: wsId,
+                method: req.method,
+                subPath: subPath,
+                query: req.uri.queryParameters,
+                body: body,
+              );
+              return;
+            }
+          }
         }
 
         if (path.startsWith('/api/v1/workspaces/') && path.endsWith('/sync')) {
@@ -1373,6 +1562,11 @@ class AnticServer {
             });
             return;
           }
+        }
+
+        if (path == '/api/v1/host/tools/execute' && req.method == 'POST') {
+          await _handleHostToolExecute(req, res);
+          return;
         }
 
         if (path == '/api/v1/fs/dirs' && req.method == 'GET') {
@@ -1939,7 +2133,7 @@ class AnticServer {
         if (path.startsWith('/api/v1/proxy/ollama')) {
           await _proxyRequest(
             req,
-            upstreamBase: ollamaHost,
+            upstreamBase: _effectiveOllamaHost,
             stripPrefix: '/api/v1/proxy/ollama',
             serviceName: 'Ollama',
           );
@@ -1949,10 +2143,225 @@ class AnticServer {
         if (path.startsWith('/api/v1/proxy/comfyui')) {
           await _proxyRequest(
             req,
-            upstreamBase: comfyUiHost,
+            upstreamBase: _effectiveComfyUiHost,
             stripPrefix: '/api/v1/proxy/comfyui',
             serviceName: 'ComfyUI',
           );
+          return;
+        }
+
+        if (path.startsWith('/api/v1/proxy/whisper')) {
+          await _proxyRequest(
+            req,
+            upstreamBase: _dynamicWhisperHost.isNotEmpty
+                ? _dynamicWhisperHost
+                : HostRuntimeKind.speechStt.defaultEndpoint,
+            stripPrefix: '/api/v1/proxy/whisper',
+            serviceName: 'Local Whisper STT',
+          );
+          return;
+        }
+
+        if (path.startsWith('/api/v1/proxy/piper') ||
+            path.startsWith('/api/v1/proxy/voxcpm')) {
+          final prefix = path.startsWith('/api/v1/proxy/voxcpm')
+              ? '/api/v1/proxy/voxcpm'
+              : '/api/v1/proxy/piper';
+          await _proxyRequest(
+            req,
+            upstreamBase: _dynamicPiperHost.isNotEmpty
+                ? _dynamicPiperHost
+                : HostRuntimeKind.speechTts.defaultEndpoint,
+            stripPrefix: prefix,
+            serviceName: 'VoxCPM2 Neural TTS',
+          );
+          return;
+        }
+
+        if (path.startsWith('/api/v1/proxy/seamless')) {
+          await _proxyRequest(
+            req,
+            upstreamBase: _dynamicSeamlessHost.isNotEmpty
+                ? _dynamicSeamlessHost
+                : HostRuntimeKind.speechSeamless.defaultEndpoint,
+            stripPrefix: '/api/v1/proxy/seamless',
+            serviceName: 'SeamlessM4T v2 Speech',
+          );
+          return;
+        }
+
+        // Unified Host Runtime Suite endpoints (Ollama, Diffusers, ComfyUI,
+        // Local Whisper STT, Local Piper TTS, FFmpeg, Cloudflared).
+        if (path == '/api/v1/runtimes/status' && req.method == 'GET') {
+          if (onGetRuntimeSuite != null) {
+            try {
+              final data = await onGetRuntimeSuite!();
+              final snap = HostRuntimeSuiteSnapshot.fromJson(data);
+              _syncDynamicHostsFromSuite(snap);
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'ok': true,
+                ...data,
+              });
+            } catch (e) {
+              await _sendJson(res, HttpStatus.serviceUnavailable, {
+                'ok': false,
+                'error': e.toString().replaceFirst('Exception: ', ''),
+              });
+            }
+            return;
+          }
+          final prov = _ensureHeadlessProvisioner();
+          final snap = await prov.refreshAll();
+          _syncDynamicHostsFromSuite(snap);
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'ok': true,
+            ...snap.toJson(),
+          });
+          return;
+        }
+
+        if (path == '/api/v1/runtimes/usage' && req.method == 'GET') {
+          final compRaw = (req.uri.queryParameters['component'] ?? '').trim();
+          final wsId = (req.uri.queryParameters['workspaceId'] ?? '').trim();
+          final kind = HostRuntimeKind.tryFromWire(compRaw);
+          if (kind == null) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'ok': false,
+              'error': 'Unknown runtime component "$compRaw".',
+            });
+            return;
+          }
+          final others = await _listWorkspaceIdsUsingRuntime(
+            kind,
+            excludeWorkspaceId: wsId.isEmpty ? null : wsId,
+          );
+          await _sendJson(res, HttpStatus.ok, {
+            'service': 'antic',
+            'ok': true,
+            'component': kind.wireName,
+            'otherWorkspaceCount': others.length,
+            'otherWorkspaceIds': others,
+          });
+          return;
+        }
+
+        if (path == '/api/v1/runtimes/action' && req.method == 'POST') {
+          final rawBody = await utf8.decoder.bind(req).join();
+          final body = rawBody.trim().isEmpty
+              ? const <String, dynamic>{}
+              : (jsonDecode(rawBody) as Map<String, dynamic>);
+          final compRaw = (body['component'] ?? body['runtime'] ?? '').toString().trim();
+          final action = (body['action'] ?? '').toString().trim().toLowerCase();
+          if (action.isEmpty) {
+            await _sendJson(res, HttpStatus.badRequest, {
+              'ok': false,
+              'error': 'Field "action" is required.',
+            });
+            return;
+          }
+          if (onRunRuntimeSuiteAction != null) {
+            try {
+              final data = await onRunRuntimeSuiteAction!(compRaw, action, body);
+              final snap = HostRuntimeSuiteSnapshot.fromJson(data);
+              _syncDynamicHostsFromSuite(snap);
+              broadcastRuntimeChanged();
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'ok': true,
+                ...data,
+              });
+            } catch (e) {
+              await _sendJson(res, HttpStatus.serviceUnavailable, {
+                'ok': false,
+                'error': e.toString().replaceFirst('Exception: ', ''),
+              });
+            }
+            return;
+          }
+          final prov = _ensureHeadlessProvisioner();
+          try {
+            if (action == 'refresh_all' || (action == 'refresh' && compRaw.isEmpty)) {
+              final snap = await prov.refreshAll();
+              _syncDynamicHostsFromSuite(snap);
+              await _sendJson(res, HttpStatus.ok, {
+                'service': 'antic',
+                'ok': true,
+                ...snap.toJson(),
+              });
+              return;
+            }
+            final kind = HostRuntimeKind.tryFromWire(compRaw);
+            if (kind == null) {
+              await _sendJson(res, HttpStatus.badRequest, {
+                'ok': false,
+                'error':
+                    'Unknown runtime component "$compRaw". Use: ollama, diffusers, comfyui, speech_stt, speech_tts, speech_seamless, ffmpeg, cloudflared.',
+              });
+              return;
+            }
+            switch (action) {
+              case 'install':
+              case 'repair':
+                await prov.install(kind, autoStart: body['autoStart'] != false);
+                break;
+              case 'start':
+                await prov.start(kind);
+                break;
+              case 'stop':
+                await prov.stop(kind);
+                break;
+              case 'uninstall':
+                final reqWsId = (body['workspaceId'] ?? '').toString().trim();
+                final forceDisk = body['force'] == true;
+                if (!forceDisk && reqWsId.isNotEmpty) {
+                  final others = await _listWorkspaceIdsUsingRuntime(
+                    kind,
+                    excludeWorkspaceId: reqWsId,
+                  );
+                  if (others.isNotEmpty) {
+                    final snapKeep = prov.snapshot;
+                    await _sendJson(res, HttpStatus.ok, {
+                      'service': 'antic',
+                      'ok': true,
+                      'uninstalledFromDisk': false,
+                      'sharedByOtherWorkspaces': others.length,
+                      ...snapKeep.toJson(),
+                    });
+                    return;
+                  }
+                }
+                await prov.uninstall(
+                  kind,
+                  includeSystem: body['includeSystem'] == true,
+                );
+                break;
+              case 'refresh':
+              case 'status':
+                await prov.refresh(kind);
+                break;
+              default:
+                await _sendJson(res, HttpStatus.badRequest, {
+                  'ok': false,
+                  'error': 'Unsupported runtime suite action: "$action".',
+                });
+                return;
+            }
+            final snap = prov.snapshot;
+            _syncDynamicHostsFromSuite(snap);
+            broadcastRuntimeChanged();
+            await _sendJson(res, HttpStatus.ok, {
+              'service': 'antic',
+              'ok': true,
+              ...snap.toJson(),
+            });
+          } catch (e) {
+            await _sendJson(res, HttpStatus.serviceUnavailable, {
+              'ok': false,
+              'error': e.toString().replaceFirst('Exception: ', ''),
+            });
+          }
           return;
         }
 
@@ -2005,9 +2414,9 @@ class AnticServer {
           return;
         }
 
-        Map<String, dynamic> buildHeadlessRuntimeStatus(
+        Future<Map<String, dynamic>> buildHeadlessRuntimeStatus(
           Map<String, String> prefs,
-        ) {
+        ) async {
           Map<String, dynamic> decodeMap(String? raw) {
             if (raw == null || raw.trim().isEmpty) return const {};
             try {
@@ -2017,9 +2426,36 @@ class AnticServer {
             return const {};
           }
 
+          final prov = _ensureHeadlessProvisioner();
+          final diffState = await prov.refresh(HostRuntimeKind.diffusers);
+          _cachedHeadlessHardware ??= await HardwareDetector().detect(
+            targetDirectoryPath: dataDir.path,
+          );
+          final hw = _cachedHeadlessHardware!;
+          final assess = HardwareCompatibilityAnalyzer.assess(hw);
+
           final activeEp = _dynamicDiffusersHost.isNotEmpty
               ? _dynamicDiffusersHost
-              : diffusersHost;
+              : (diffusersHost.isNotEmpty
+                    ? diffusersHost
+                    : (diffState.status == HostRuntimeStatus.running
+                          ? diffState.endpointUrl
+                          : ''));
+          final statusWire = activeEp.isNotEmpty
+              ? 'running_healthy'
+              : switch (diffState.status) {
+                  HostRuntimeStatus.running => 'running_healthy',
+                  HostRuntimeStatus.installedStopped => 'installed_stopped',
+                  HostRuntimeStatus.installing => 'installing',
+                  HostRuntimeStatus.starting => 'starting',
+                  HostRuntimeStatus.uninstalling => 'uninstalling',
+                  HostRuntimeStatus.error => 'error',
+                  _ => 'not_installed',
+                };
+          final statusLabel = activeEp.isNotEmpty
+              ? 'Running (Healthy)'
+              : diffState.status.label;
+
           final vPrefs = decodeMap(prefs['runtime_version_prefs']);
           final hwScale = decodeMap(prefs['runtime_hardware_scale']);
           return {
@@ -2027,31 +2463,23 @@ class AnticServer {
             'ok': true,
             'runtimeId': 'antic-diffusers-v1',
             'version': '1.0.0',
-            'status': activeEp.isNotEmpty ? 'running_healthy' : 'not_installed',
-            'statusLabel': activeEp.isNotEmpty
-                ? 'Running (External)'
-                : 'Not Installed',
+            'status': statusWire,
+            'statusLabel': statusLabel,
             'endpointUrl': activeEp.isNotEmpty
                 ? activeEp
                 : 'http://127.0.0.1:18420',
             'activeEndpointUrl': activeEp,
-            'backend': 'cpu',
-            'hardwareProfile': {
-              'osName': Platform.operatingSystem,
-              'osVersion': Platform.operatingSystemVersion,
-              'cpuArch': 'x86_64',
-              'cpuCores': Platform.numberOfProcessors,
-              'totalRamMb': 0,
-              'availableRamMb': 0,
-              'availableDiskBytes': 0,
-              'gpus': const <Object>[],
-              'detectedAt': DateTime.now().toUtc().toIso8601String(),
-              'notes': const <String>[],
-            },
-            'installedPackages': const <String, String>{},
+            'backend': assess.selectedBackend.wireName,
+            'installPath': diffState.installPath,
+            'hardwareProfile': hw.toJson(),
+            'installedPackages': diffState.version.isNotEmpty
+                ? {'diffusers': diffState.version}
+                : const <String, String>{},
             'versionPreferences': vPrefs,
             'hardwareScale': hwScale,
             'remoteWorkerUrl': _dynamicDiffusersHost,
+            'lastError': diffState.lastError,
+            'logs': diffState.logs,
             'canManage': true,
           };
         }
@@ -2077,7 +2505,7 @@ class AnticServer {
           await _sendJson(
             res,
             HttpStatus.ok,
-            buildHeadlessRuntimeStatus(prefs),
+            await buildHeadlessRuntimeStatus(prefs),
           );
           return;
         }
@@ -2100,32 +2528,58 @@ class AnticServer {
             if (action == 'set_version_prefs') {
               final rawP = body['preferences'] is Map
                   ? Map<String, dynamic>.from(body['preferences'] as Map)
-                  : Map<String, dynamic>.from(body)..remove('action');
+                  : (Map<String, dynamic>.from(body)..remove('action'));
+              var existing = const RuntimeVersionPreferences();
+              final prevRaw = currentPrefs['runtime_version_prefs'] ?? '';
+              if (prevRaw.trim().isNotEmpty) {
+                try {
+                  final d = jsonDecode(prevRaw);
+                  if (d is Map) {
+                    existing = RuntimeVersionPreferences.fromJson(
+                      Map<String, dynamic>.from(d),
+                    );
+                  }
+                } catch (_) {}
+              }
+              final merged = existing.mergeJson(rawP);
               await _store!.saveHostPrefs({
-                'runtime_version_prefs': jsonEncode(rawP),
+                'runtime_version_prefs': jsonEncode(merged.toJson()),
               });
               broadcastRuntimeChanged();
               final saved = await _store!.getHostPrefs();
               await _sendJson(
                 res,
                 HttpStatus.ok,
-                buildHeadlessRuntimeStatus(saved),
+                await buildHeadlessRuntimeStatus(saved),
               );
               return;
             }
             if (action == 'set_hardware_scale') {
               final rawS = body['hardwareScale'] is Map
                   ? Map<String, dynamic>.from(body['hardwareScale'] as Map)
-                  : Map<String, dynamic>.from(body)..remove('action');
+                  : (Map<String, dynamic>.from(body)..remove('action'));
+              var existing = const HardwareScaleConfig();
+              final prevRaw = currentPrefs['runtime_hardware_scale'] ?? '';
+              if (prevRaw.trim().isNotEmpty) {
+                try {
+                  final d = jsonDecode(prevRaw);
+                  if (d is Map) {
+                    existing = HardwareScaleConfig.fromJson(
+                      Map<String, dynamic>.from(d),
+                    );
+                  }
+                } catch (_) {}
+              }
+              final merged = existing.mergeJson(rawS);
               await _store!.saveHostPrefs({
-                'runtime_hardware_scale': jsonEncode(rawS),
+                'runtime_hardware_scale': jsonEncode(merged.toJson()),
               });
               broadcastRuntimeChanged();
               final saved = await _store!.getHostPrefs();
               await _sendJson(
                 res,
                 HttpStatus.ok,
-                buildHeadlessRuntimeStatus(saved),
+                await buildHeadlessRuntimeStatus(saved),
               );
               return;
             }
@@ -2136,7 +2590,7 @@ class AnticServer {
               await _sendJson(
                 res,
                 HttpStatus.ok,
-                buildHeadlessRuntimeStatus(currentPrefs),
+                await buildHeadlessRuntimeStatus(currentPrefs),
               );
               return;
             }
@@ -2146,23 +2600,57 @@ class AnticServer {
               await _sendJson(
                 res,
                 HttpStatus.ok,
-                buildHeadlessRuntimeStatus(currentPrefs),
+                await buildHeadlessRuntimeStatus(currentPrefs),
               );
               return;
             }
             if (action == 'refresh' || action == 'check_updates') {
+              _cachedHeadlessHardware = null;
               await _sendJson(
                 res,
                 HttpStatus.ok,
-                buildHeadlessRuntimeStatus(currentPrefs),
+                await buildHeadlessRuntimeStatus(currentPrefs),
               );
               return;
             }
-            await _sendJson(res, HttpStatus.notImplemented, {
-              'ok': false,
-              'error':
-                  'Headless server does not manage a local Python runtime. Configure ANTIC_DIFFUSERS_HOST or run ANTIC Desktop as host.',
-            });
+            final prov = _ensureHeadlessProvisioner();
+            try {
+              switch (action) {
+                case 'install':
+                case 'repair':
+                case 'update':
+                case 'upgrade_packages':
+                  await prov.install(HostRuntimeKind.diffusers);
+                  break;
+                case 'start':
+                  await prov.start(HostRuntimeKind.diffusers);
+                  break;
+                case 'stop':
+                  await prov.stop(HostRuntimeKind.diffusers);
+                  break;
+                case 'uninstall':
+                  await prov.uninstall(HostRuntimeKind.diffusers);
+                  break;
+                default:
+                  await _sendJson(res, HttpStatus.badRequest, {
+                    'ok': false,
+                    'error': 'Unsupported runtime action: "$action".',
+                  });
+                  return;
+              }
+              _syncDynamicHostsFromSuite(prov.snapshot);
+              broadcastRuntimeChanged();
+              await _sendJson(
+                res,
+                HttpStatus.ok,
+                await buildHeadlessRuntimeStatus(currentPrefs),
+              );
+            } catch (e) {
+              await _sendJson(res, HttpStatus.serviceUnavailable, {
+                'ok': false,
+                'error': e.toString().replaceFirst('Exception: ', ''),
+              });
+            }
             return;
           }
           try {
@@ -3489,6 +3977,549 @@ class AnticServer {
       res.headers.contentLength = await file.length();
       await file.openRead().pipe(res);
     }
+  }
+
+  /// Executes real OS filesystem & terminal tools on the Host computer on
+  /// behalf of connected Web clients (`POST /api/v1/host/tools/execute`),
+  /// strictly enforcing [allowOutsideWorkspace] and returning real `beforeText`
+  /// / `afterText` snapshots so the Web Diff Viewer renders genuine file diffs.
+  Future<void> _handleHostToolExecute(
+    HttpRequest req,
+    HttpResponse res,
+  ) async {
+    try {
+      final raw = await utf8.decoder.bind(req).join();
+      final body = raw.trim().isEmpty
+          ? <String, dynamic>{}
+          : Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      final workspaceId = (body['workspaceId']?.toString() ?? '').trim();
+      final requestedRoot = (body['workspaceRootPath']?.toString() ?? '').trim();
+      final toolName = (body['toolName']?.toString() ?? '').trim();
+      final args = body['arguments'] is Map
+          ? Map<String, dynamic>.from(body['arguments'] as Map)
+          : <String, dynamic>{};
+      final allowOutside = body['allowOutsideWorkspace'] == true;
+      final allowTerminal = body['allowTerminal'] != false;
+
+      if (toolName.isEmpty) {
+        await _sendJson(res, HttpStatus.badRequest, {
+          'error': 'toolName is required.',
+        });
+        return;
+      }
+
+      // Resolve workspace root directory on Host OS.
+      final sep = Platform.pathSeparator;
+      String rootPath;
+      if (requestedRoot.isNotEmpty && await Directory(requestedRoot).exists()) {
+        rootPath = Directory(requestedRoot).absolute.path;
+      } else {
+        final safeWs = workspaceId.isEmpty
+            ? 'default'
+            : workspaceId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        final wsDir = Directory('${dataDir.path}${sep}workspaces$sep$safeWs');
+        await wsDir.create(recursive: true);
+        rootPath = wsDir.absolute.path;
+      }
+      final normRoot = _normalizeHostPath(rootPath);
+
+      String resolveTarget(String rawPath) {
+        final trimmed = rawPath.trim().isEmpty ? '.' : rawPath.trim();
+        final isAbs = trimmed.startsWith('/') ||
+            trimmed.startsWith(r'\\') ||
+            RegExp(r'^[A-Za-z]:[/\\]').hasMatch(trimmed);
+        final combined = isAbs ? trimmed : '$rootPath$sep$trimmed';
+        final resolved = _normalizeHostPath(File(combined).absolute.path);
+        final rootLower =
+            Platform.isWindows ? normRoot.toLowerCase() : normRoot;
+        final resLower =
+            Platform.isWindows ? resolved.toLowerCase() : resolved;
+        final inside = resLower == rootLower ||
+            resLower.startsWith('$rootLower$sep') ||
+            resLower.startsWith('$rootLower/');
+        if (!inside && !allowOutside) {
+          throw Exception(
+            'Access denied: "$rawPath" is outside the workspace directory.',
+          );
+        }
+        return resolved;
+      }
+
+      String displayPath(String fullPath) {
+        final rLow = Platform.isWindows ? normRoot.toLowerCase() : normRoot;
+        final fLow = Platform.isWindows ? fullPath.toLowerCase() : fullPath;
+        if (fLow.startsWith('$rLow$sep') || fLow.startsWith('$rLow/')) {
+          return fullPath.substring(normRoot.length + 1).replaceAll('\\', '/');
+        }
+        return fullPath.replaceAll('\\', '/');
+      }
+
+      String baseNameOf(String fullPath) =>
+          fullPath.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
+
+      switch (toolName) {
+        case 'list_workspace_files':
+        case 'inspect_project_structure':
+          final target = resolveTarget(args['path']?.toString() ?? '.');
+          final dir = Directory(target);
+          if (!await dir.exists()) {
+            throw Exception('Directory not found: $target');
+          }
+          final entries = <Map<String, dynamic>>[];
+          await for (final ent in dir.list(followLinks: false)) {
+            final stat = await ent.stat();
+            entries.add({
+              'path': displayPath(ent.path),
+              'type': stat.type == FileSystemEntityType.directory
+                  ? 'dir'
+                  : 'file',
+              'sizeBytes': stat.size,
+            });
+            if (entries.length >= 200) break;
+          }
+          await _sendJson(res, HttpStatus.ok, {
+            'output': jsonEncode({'entries': entries}),
+          });
+          return;
+
+        case 'read_file':
+          final target = resolveTarget(args['path']?.toString() ?? '');
+          final file = File(target);
+          if (!await file.exists()) {
+            throw Exception('File not found: $target');
+          }
+          final text = await file.readAsString();
+          final clipped = text.length > 24000
+              ? '${text.substring(0, 24000)}\n...[truncated]'
+              : text;
+          await _sendJson(res, HttpStatus.ok, {'output': clipped});
+          return;
+
+        case 'write_file':
+          final target = resolveTarget(args['path']?.toString() ?? '');
+          final content = args['content']?.toString() ?? '';
+          final file = File(target);
+          var beforeText = '';
+          if (await file.exists()) {
+            try {
+              beforeText = await file.readAsString();
+            } catch (_) {}
+          }
+          await file.parent.create(recursive: true);
+          await file.writeAsString(content);
+          final disp = displayPath(target);
+          await _sendJson(res, HttpStatus.ok, {
+            'output': jsonEncode({
+              'written': disp,
+              'fullPath': target,
+              'bytes': utf8.encode(content).length,
+            }),
+            'diff': {
+              'targetPath': disp,
+              'title': baseNameOf(target),
+              'beforeText': beforeText,
+              'afterText': content,
+            },
+          });
+          return;
+
+        case 'edit_file':
+          final target = resolveTarget(args['path']?.toString() ?? '');
+          final oldText =
+              (args['target'] ?? args['old_text'] ?? args['oldText'] ?? '')
+                  .toString();
+          final newText =
+              (args['replacement'] ??
+                      args['new_text'] ??
+                      args['newText'] ??
+                      '')
+                  .toString();
+          if (oldText.isEmpty) {
+            throw Exception('edit_file requires a non-empty "target".');
+          }
+          final file = File(target);
+          if (!await file.exists()) {
+            throw Exception('File not found: $target');
+          }
+          final beforeText = await file.readAsString();
+          if (!beforeText.contains(oldText)) {
+            throw Exception('old_text not found in $target.');
+          }
+          final afterText = beforeText.replaceFirst(oldText, newText);
+          await file.writeAsString(afterText);
+          final disp = displayPath(target);
+          await _sendJson(res, HttpStatus.ok, {
+            'output': jsonEncode({
+              'edited': disp,
+              'fullPath': target,
+              'bytes': utf8.encode(afterText).length,
+            }),
+            'diff': {
+              'targetPath': disp,
+              'title': baseNameOf(target),
+              'beforeText': beforeText,
+              'afterText': afterText,
+            },
+          });
+          return;
+
+        case 'delete_file':
+          final target = resolveTarget(args['path']?.toString() ?? '');
+          final file = File(target);
+          final dir = Directory(target);
+          var beforeText = '';
+          if (await file.exists()) {
+            try {
+              beforeText = await file.readAsString();
+            } catch (_) {}
+            await file.delete();
+          } else if (await dir.exists()) {
+            await dir.delete(recursive: true);
+          } else {
+            throw Exception('Path not found: $target');
+          }
+          final disp = displayPath(target);
+          await _sendJson(res, HttpStatus.ok, {
+            'output': jsonEncode({'deleted': disp, 'fullPath': target}),
+            if (beforeText.isNotEmpty)
+              'diff': {
+                'targetPath': disp,
+                'title': baseNameOf(target),
+                'beforeText': beforeText,
+                'afterText': '',
+              },
+          });
+          return;
+
+        case 'move_file':
+          final fromTarget = resolveTarget(
+            (args['from'] ?? args['source'] ?? args['old_path'] ?? '').toString(),
+          );
+          final toTarget = resolveTarget(
+            (args['to'] ?? args['destination'] ?? args['new_path'] ?? '').toString(),
+          );
+          final srcFile = File(fromTarget);
+          if (await srcFile.exists()) {
+            await File(toTarget).parent.create(recursive: true);
+            await srcFile.rename(toTarget);
+          } else if (await Directory(fromTarget).exists()) {
+            await Directory(toTarget).parent.create(recursive: true);
+            await Directory(fromTarget).rename(toTarget);
+          } else {
+            throw Exception('Source path not found: $fromTarget');
+          }
+          await _sendJson(res, HttpStatus.ok, {
+            'output': jsonEncode({
+              'movedFrom': displayPath(fromTarget),
+              'movedTo': displayPath(toTarget),
+            }),
+          });
+          return;
+
+        case 'search_files':
+          final query = (args['query']?.toString() ?? '').trim();
+          if (query.isEmpty) {
+            throw Exception('search_files requires a non-empty "query".');
+          }
+          final target = resolveTarget(args['path']?.toString() ?? '.');
+          final dir = Directory(target);
+          if (!await dir.exists()) {
+            throw Exception('Directory not found: $target');
+          }
+          final matches = <Map<String, dynamic>>[];
+          final qLow = query.toLowerCase();
+          await for (final ent in dir.list(recursive: true, followLinks: false)) {
+            if (matches.length >= 60) break;
+            if (ent is! File) continue;
+            final pLow = ent.path.toLowerCase();
+            if (pLow.contains('$sep.git$sep') ||
+                pLow.contains('${sep}node_modules$sep') ||
+                pLow.contains('${sep}build$sep')) {
+              continue;
+            }
+            try {
+              if (await ent.length() > 512 * 1024) continue;
+              final lines = await ent.readAsLines();
+              for (var i = 0; i < lines.length; i++) {
+                if (lines[i].toLowerCase().contains(qLow)) {
+                  matches.add({
+                    'path': displayPath(ent.path),
+                    'line': i + 1,
+                    'text': lines[i].trim(),
+                  });
+                  if (matches.length >= 60) break;
+                }
+              }
+            } catch (_) {}
+          }
+          await _sendJson(res, HttpStatus.ok, {
+            'output': jsonEncode({'matches': matches}),
+          });
+          return;
+
+        case 'run_command':
+        case 'run_tests':
+        case 'run_build':
+          if (!allowTerminal) {
+            throw Exception('Terminal execution is disabled by policy.');
+          }
+          final rawCmd = (args['command']?.toString() ?? '').trim();
+          if (rawCmd.isEmpty) {
+            throw Exception('$toolName requires a non-empty "command".');
+          }
+          final cwd = resolveTarget(
+            (args['working_dir'] ?? args['workingDirectory'] ?? args['cwd'] ?? '.')
+                .toString(),
+          );
+          final timeoutSec =
+              ((args['timeout_seconds'] as num?)?.toInt() ?? 45).clamp(2, 180);
+          final exe = Platform.isWindows ? 'powershell.exe' : '/bin/sh';
+          final exeArgs = Platform.isWindows
+              ? ['-NoProfile', '-NonInteractive', '-Command', rawCmd]
+              : ['-c', rawCmd];
+          final proc = await Process.run(
+            exe,
+            exeArgs,
+            workingDirectory: cwd,
+          ).timeout(Duration(seconds: timeoutSec));
+          final outStr = (proc.stdout?.toString() ?? '').trim();
+          final errStr = (proc.stderr?.toString() ?? '').trim();
+          final combined = [
+            if (outStr.isNotEmpty) outStr,
+            if (errStr.isNotEmpty) '[stderr]\n$errStr',
+          ].join('\n');
+          await _sendJson(res, HttpStatus.ok, {
+            'output': combined.length > 24000
+                ? '${combined.substring(0, 24000)}\n...[truncated]'
+                : (combined.isEmpty ? '(no output)' : combined),
+            'exitCode': proc.exitCode,
+          });
+          return;
+
+        default:
+          await _sendJson(res, HttpStatus.badRequest, {
+            'error': 'Unsupported host tool "$toolName".',
+          });
+          return;
+      }
+    } catch (e) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'error': e.toString().replaceFirst('Exception: ', ''),
+      });
+    }
+  }
+
+  Future<List<String>> _listWorkspaceIdsUsingRuntime(
+    HostRuntimeKind kind, {
+    String? excludeWorkspaceId,
+  }) async {
+    final speechWireKind = switch (kind) {
+      HostRuntimeKind.speechStt => 'faster_whisper',
+      HostRuntimeKind.speechTts => 'voxcpm2',
+      HostRuntimeKind.speechSeamless => 'seamless_m4t_v2',
+      _ => null,
+    };
+    if (speechWireKind == null) return const [];
+    final wsRoot = Directory('${dataDir.path}${Platform.pathSeparator}workspaces');
+    if (!await wsRoot.exists()) return const [];
+    final ids = <String>[];
+    await for (final entity in wsRoot.list()) {
+      if (entity is! Directory) continue;
+      final wsId = entity.uri.pathSegments
+          .where((s) => s.isNotEmpty)
+          .lastOrNull ?? '';
+      if (wsId.isEmpty ||
+          (excludeWorkspaceId != null && wsId == excludeWorkspaceId)) {
+        continue;
+      }
+      final snap = await _readSnapshotMap(wsId);
+      final conns = snap['speechConnections'];
+      if (conns is List) {
+        final uses = conns.any(
+          (c) =>
+              c is Map &&
+              (c['kind']?.toString() ?? '') == speechWireKind &&
+              c['enabled'] != false,
+        );
+        if (uses) ids.add(wsId);
+      }
+    }
+    return ids;
+  }
+
+  Future<Map<String, dynamic>> _readSnapshotMap(String wsId) async {
+    final snapshotFile = File(
+      '${dataDir.path}${Platform.pathSeparator}workspaces${Platform.pathSeparator}$wsId${Platform.pathSeparator}snapshot.json',
+    );
+    if (!await snapshotFile.exists()) {
+      return {'workspaceId': wsId};
+    }
+    try {
+      final raw = await _serializedSnapshotIo(
+        wsId,
+        () => snapshotFile.readAsString(),
+      );
+      final dec = jsonDecode(raw);
+      if (dec is Map) return Map<String, dynamic>.from(dec);
+    } catch (_) {}
+    return {'workspaceId': wsId};
+  }
+
+  Future<void> _writeSnapshotMap(String wsId, Map<String, dynamic> snap) async {
+    final snapshotFile = File(
+      '${dataDir.path}${Platform.pathSeparator}workspaces${Platform.pathSeparator}$wsId${Platform.pathSeparator}snapshot.json',
+    );
+    final serialized = jsonEncode(snap);
+    await _serializedSnapshotIo(wsId, () async {
+      await snapshotFile.parent.create(recursive: true);
+      final tmp = File(
+        '${snapshotFile.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+      );
+      await tmp.writeAsString(serialized, flush: true);
+      try {
+        await tmp.rename(snapshotFile.path);
+      } catch (_) {
+        await snapshotFile.writeAsString(serialized, flush: true);
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+      }
+    });
+  }
+
+  Future<void> _handleHeadlessUsageApi({
+    required HttpResponse res,
+    required String? wsId,
+    required String method,
+    required String subPath,
+    required Map<String, String> query,
+    Map<String, dynamic>? body,
+  }) async {
+    final targetWs = wsId ?? 'ws-default';
+    final snap = await _readSnapshotMap(targetWs);
+    final records = <Map<String, dynamic>>[
+      for (final r in (snap['usageRecords'] as List?) ?? const [])
+        if (r is Map) Map<String, dynamic>.from(r),
+    ];
+    final budgets = <Map<String, dynamic>>[
+      for (final b in (snap['usageBudgetRules'] as List?) ?? const [])
+        if (b is Map) Map<String, dynamic>.from(b),
+    ];
+    final rates = <Map<String, dynamic>>[
+      for (final r in (snap['pricingRates'] as List?) ?? const [])
+        if (r is Map) Map<String, dynamic>.from(r),
+    ];
+
+    if (subPath == 'records' && method == 'GET') {
+      final filtered = records.where((r) {
+        if ((query['taskId'] ?? '').isNotEmpty && r['taskId'] != query['taskId']) {
+          return false;
+        }
+        if ((query['modelId'] ?? '').isNotEmpty && r['modelId'] != query['modelId']) {
+          return false;
+        }
+        return true;
+      }).toList();
+      await _sendJson(res, HttpStatus.ok, {
+        'service': 'antic',
+        'apiVersion': 1,
+        'records': filtered,
+      });
+      return;
+    }
+    if (subPath == 'summary' && method == 'GET') {
+      double totalCost = 0;
+      int totalIn = 0;
+      int totalOut = 0;
+      for (final r in records) {
+        totalCost += (r['totalCostUsd'] as num?)?.toDouble() ?? 0.0;
+        totalIn += (r['inputTokens'] as num?)?.toInt() ?? 0;
+        totalOut += (r['outputTokens'] as num?)?.toInt() ?? 0;
+      }
+      await _sendJson(res, HttpStatus.ok, {
+        'service': 'antic',
+        'apiVersion': 1,
+        'requestCount': records.length,
+        'totalInputTokens': totalIn,
+        'totalOutputTokens': totalOut,
+        'totalSpendUsd': totalCost,
+      });
+      return;
+    }
+    if (subPath == 'budgets' && method == 'GET') {
+      await _sendJson(res, HttpStatus.ok, {
+        'service': 'antic',
+        'apiVersion': 1,
+        'budgets': budgets,
+      });
+      return;
+    }
+    if (subPath == 'budgets' && method == 'POST' && body != null) {
+      final item = {...body, 'workspaceId': targetWs};
+      final id = item['id']?.toString() ?? 'bdg_${DateTime.now().microsecondsSinceEpoch}';
+      item['id'] = id;
+      budgets.removeWhere((b) => b['id'] == id);
+      budgets.add(item);
+      snap['usageBudgetRules'] = budgets;
+      await _writeSnapshotMap(targetWs, snap);
+      broadcastWorkspaceChanged(targetWs, reason: 'usage_api');
+      await _sendJson(res, HttpStatus.ok, {
+        'service': 'antic',
+        'apiVersion': 1,
+        'budget': item,
+      });
+      return;
+    }
+    if (subPath.startsWith('budgets/') && method == 'DELETE') {
+      final id = Uri.decodeComponent(subPath.substring('budgets/'.length)).trim();
+      budgets.removeWhere((b) => b['id'] == id);
+      snap['usageBudgetRules'] = budgets;
+      await _writeSnapshotMap(targetWs, snap);
+      broadcastWorkspaceChanged(targetWs, reason: 'usage_api');
+      await _sendJson(res, HttpStatus.ok, {
+        'service': 'antic',
+        'apiVersion': 1,
+        'deleted': id,
+      });
+      return;
+    }
+    if (subPath == 'pricing' && method == 'GET') {
+      await _sendJson(res, HttpStatus.ok, {
+        'service': 'antic',
+        'apiVersion': 1,
+        'rates': rates,
+      });
+      return;
+    }
+    if (subPath == 'pricing' && method == 'POST' && body != null) {
+      final item = Map<String, dynamic>.from(body);
+      final id = item['id']?.toString() ?? 'rate_${DateTime.now().microsecondsSinceEpoch}';
+      item['id'] = id;
+      rates.removeWhere((r) => r['id'] == id);
+      rates.add(item);
+      snap['pricingRates'] = rates;
+      await _writeSnapshotMap(targetWs, snap);
+      await _sendJson(res, HttpStatus.ok, {
+        'service': 'antic',
+        'apiVersion': 1,
+        'rate': item,
+      });
+      return;
+    }
+    await _sendJson(res, HttpStatus.notFound, {
+      'error': 'Unknown usage route: $subPath',
+    });
+  }
+
+  String _normalizeHostPath(String raw) {
+    final normalized = Uri.file(raw, windows: Platform.isWindows).toFilePath(
+      windows: Platform.isWindows,
+    );
+    if (normalized.length > 3 &&
+        (normalized.endsWith('/') || normalized.endsWith('\\'))) {
+      return normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
   }
 
   ContentType _contentTypeFor(String path) {

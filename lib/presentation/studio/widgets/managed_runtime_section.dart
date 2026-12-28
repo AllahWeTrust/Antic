@@ -15,12 +15,14 @@ import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_secret_field.dart';
+import '../../../core/widgets/antic_toast.dart';
 import '../../../domain/runtime/hardware_profile.dart';
 import '../../../domain/runtime/managed_runtime.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/runtime/managed_runtime_worker_script.dart';
+import 'host_runtime_suite_section.dart';
 
 /// Unified, 100% DRY ANTIC Managed Inference Runtime management panel
 /// placed in Host / Workspace Settings (never inside model acquisition).
@@ -608,6 +610,25 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
+    if (!_isRemote) {
+      ref.listen<AsyncValue<ManagedRuntimeState>>(managedRuntimeStateProvider, (
+        prev,
+        next,
+      ) {
+        final prevErr = prev?.asData?.value.lastError;
+        final nextErr = next.asData?.value.lastError;
+        if (nextErr != null &&
+            nextErr.trim().isNotEmpty &&
+            nextErr != prevErr &&
+            mounted) {
+          AnticToast.showError(
+            context,
+            nextErr,
+            title: 'ANTIC Managed Runtime',
+          );
+        }
+      });
+    }
     final rt = _isRemote
         ? (_remoteState ?? const ManagedRuntimeState())
         : (ref.watch(managedRuntimeStateProvider).asData?.value ??
@@ -627,7 +648,10 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
             ? '${assess.summary} · Shared across all local workspaces'
             : 'Detecting local GPU, VRAM, and driver compatibility…');
 
-    return Container(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
       key: const ValueKey('managed-runtime-panel'),
       padding: const EdgeInsets.all(Gap.md),
       decoration: BoxDecoration(
@@ -800,7 +824,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                 ),
               ),
               subtitle: Text(
-                'Automatically upgrades Diffusers & Transformers when newer model architectures require them.',
+                'Keep runtime packages up to date.',
                 style: TextStyle(
                   fontSize: 10.5,
                   color: AnticColors.textMuted,
@@ -1410,6 +1434,15 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
           ],
         ],
       ),
+    ),
+        const SizedBox(height: Gap.md),
+        HostRuntimeSuiteSection(
+          workspaceId: widget.workspaceId,
+          deployment: widget.deployment,
+          remoteHostLabel: widget.remoteHostLabel,
+          initiallyExpanded: true,
+        ),
+      ],
     );
   }
 }

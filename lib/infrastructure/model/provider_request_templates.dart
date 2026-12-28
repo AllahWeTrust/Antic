@@ -132,6 +132,31 @@ class ProviderTemplateRegistry {
 
 String _cleanBase(String url) => url.trim().replaceAll(RegExp(r'/$'), '');
 
+double? _parseProviderCostUsd(
+  Map<String, dynamic>? usage, [
+  Map<String, dynamic>? root,
+]) {
+  double? tryNum(Object? v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v.trim());
+    return null;
+  }
+
+  for (final src in [usage, root]) {
+    if (src == null) continue;
+    for (final k in const [
+      'cost',
+      'total_cost',
+      'cost_usd',
+      'upstream_inference_cost',
+    ]) {
+      final parsed = tryNum(src[k]);
+      if (parsed != null && parsed >= 0) return parsed;
+    }
+  }
+  return null;
+}
+
 Map<String, dynamic> _tryDecodeJsonMap(dynamic raw) {
   if (raw is Map<String, dynamic>) return raw;
   if (raw is String && raw.trim().isNotEmpty) {
@@ -218,12 +243,41 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
     }
 
     final sys = req.composedSystemInstructions;
+    final lowerModel = req.modelIdentifier.toLowerCase();
+    final isOpenAiNativeHost =
+        conn.kind == ProviderKind.openai ||
+        base.toLowerCase().contains('api.openai.com');
+    final supportsBuiltInImageGen =
+        req.enableNativeImageGeneration &&
+        isOpenAiNativeHost &&
+        (lowerModel.contains('gpt-4o') ||
+            lowerModel.contains('gpt-4.1') ||
+            lowerModel.contains('gpt-5') ||
+            lowerModel.contains('chatgpt-4o') ||
+            lowerModel.startsWith('o3') ||
+            lowerModel.startsWith('o4') ||
+            lowerModel.contains('gpt-image'));
+    final toolsPayload = <Map<String, dynamic>>[
+      for (final t in req.tools)
+        {
+          'type': 'function',
+          'name': t.name,
+          'description': t.description,
+          'parameters': t.parametersSchema,
+        },
+      if (supportsBuiltInImageGen)
+        {'type': 'image_generation', 'partial_images': 1},
+    ];
     final body = <String, dynamic>{
       'model': req.modelIdentifier,
       if (sys.isNotEmpty) 'instructions': sys,
       'input': input,
       'max_output_tokens': req.maxTokens,
       if (req.stream) 'stream': true,
+      if (req.stream &&
+          (conn.kind == ProviderKind.openai ||
+              conn.kind == ProviderKind.openRouter))
+        'stream_options': const {'include_usage': true},
       if (!req.reasoning.enabled) 'temperature': req.temperature,
       if (req.topP != null && !req.reasoning.enabled) 'top_p': req.topP,
       if (req.reasoning.enabled && req.reasoning.effort.isNotEmpty)
@@ -231,17 +285,8 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
           'effort': req.reasoning.effort.toLowerCase(),
           ...req.reasoning.providerOverrides,
         },
-      if (req.tools.isNotEmpty)
-        'tools': [
-          for (final t in req.tools)
-            {
-              'type': 'function',
-              'name': t.name,
-              'description': t.description,
-              'parameters': t.parametersSchema,
-            },
-        ],
-      if (req.tools.isNotEmpty) 'tool_choice': req.toolChoice,
+      if (toolsPayload.isNotEmpty) 'tools': toolsPayload,
+      if (toolsPayload.isNotEmpty) 'tool_choice': req.toolChoice,
       if (req.structuredOutputSchema != null)
         'text': {
           'format': {
@@ -270,6 +315,7 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
     final texts = <String>[];
     final reasoningParts = <String>[];
     final toolCalls = <AnticToolCall>[];
+    final generatedImages = <AnticGeneratedImage>[];
 
     for (final item in output.whereType<Map<String, dynamic>>()) {
       final type = item['type']?.toString() ?? '';
@@ -288,6 +334,17 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
             arguments: _tryDecodeJsonMap(item['arguments']),
           ),
         );
+      } else if (type == 'image_generation_call') {
+        final b64 = item['result']?.toString().trim() ?? '';
+        if (b64.isNotEmpty) {
+          generatedImages.add(
+            AnticGeneratedImage(
+              base64Data: b64,
+              mimeType: 'image/png',
+              revisedPrompt: item['revised_prompt']?.toString() ?? '',
+            ),
+          );
+        }
       } else if (type == 'reasoning') {
         final summary = item['summary'] as List<dynamic>? ?? const [];
         for (final s in summary.whereType<Map<String, dynamic>>()) {
@@ -302,12 +359,14 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
     }
 
     final u = body['usage'] as Map<String, dynamic>?;
+    final inDetails = u?['input_tokens_details'] as Map<String, dynamic>?;
     final outDetails = u?['output_tokens_details'] as Map<String, dynamic>?;
     final combinedText = texts.join('\n').trim();
     return AnticInteractionResponse(
       text: combinedText,
       reasoningText: reasoningParts.join('\n').trim(),
       toolCalls: toolCalls,
+      generatedImages: generatedImages,
       structuredOutput: _tryDecodeJsonMap(combinedText).isEmpty
           ? null
           : _tryDecodeJsonMap(combinedText),
@@ -317,6 +376,10 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
         outputTokens: (u?['output_tokens'] as num?)?.toInt() ?? 0,
         reasoningTokens:
             (outDetails?['reasoning_tokens'] as num?)?.toInt() ?? 0,
+        cachedTokens: (inDetails?['cached_tokens'] as num?)?.toInt() ?? 0,
+        imageCount: generatedImages.length,
+        providerReported: u != null,
+        providerReportedCostUsd: _parseProviderCostUsd(u, body),
       ),
       rawProviderMetadata: {
         if (body['id'] != null) 'responseId': body['id'],
@@ -352,6 +415,30 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
           ),
         ];
       }
+      if (type == 'response.image_generation_call.in_progress' ||
+          type == 'response.image_generation_call.generating') {
+        return const [
+          AnticStreamEvent(
+            type: AnticStreamEventType.mediaGenerating,
+            text: 'Generating image…',
+          ),
+        ];
+      }
+      if (type == 'response.image_generation_call.partial_image') {
+        final partial = map['partial_image_b64']?.toString().trim() ?? '';
+        return [
+          AnticStreamEvent(
+            type: AnticStreamEventType.mediaGenerating,
+            text: 'Refining image…',
+            mediaImage: partial.isNotEmpty
+                ? AnticGeneratedImage(
+                    base64Data: partial,
+                    mimeType: 'image/png',
+                  )
+                : null,
+          ),
+        ];
+      }
       if (type == 'response.output_item.done') {
         final item = map['item'] as Map<String, dynamic>?;
         if (item?['type'] == 'function_call') {
@@ -366,10 +453,43 @@ class OpenAiResponsesTemplate implements ProviderRequestTemplate {
             ),
           ];
         }
+        if (item?['type'] == 'image_generation_call') {
+          final b64 = item!['result']?.toString().trim() ?? '';
+          if (b64.isNotEmpty) {
+            return [
+              AnticStreamEvent(
+                type: AnticStreamEventType.mediaGenerated,
+                mediaImage: AnticGeneratedImage(
+                  base64Data: b64,
+                  mimeType: 'image/png',
+                  revisedPrompt: item['revised_prompt']?.toString() ?? '',
+                ),
+              ),
+            ];
+          }
+        }
       }
       if (type == 'response.completed') {
-        return const [
-          AnticStreamEvent(
+        final respObj = map['response'] as Map<String, dynamic>?;
+        final u = (respObj?['usage'] ?? map['usage']) as Map<String, dynamic>?;
+        final inDetails = u?['input_tokens_details'] as Map<String, dynamic>?;
+        final outDetails = u?['output_tokens_details'] as Map<String, dynamic>?;
+        return [
+          if (u != null)
+            AnticStreamEvent(
+              type: AnticStreamEventType.usage,
+              usage: AnticTokenUsage(
+                inputTokens: (u['input_tokens'] as num?)?.toInt() ?? 0,
+                outputTokens: (u['output_tokens'] as num?)?.toInt() ?? 0,
+                reasoningTokens:
+                    (outDetails?['reasoning_tokens'] as num?)?.toInt() ?? 0,
+                cachedTokens:
+                    (inDetails?['cached_tokens'] as num?)?.toInt() ?? 0,
+                providerReported: true,
+                providerReportedCostUsd: _parseProviderCostUsd(u, map),
+              ),
+            ),
+          const AnticStreamEvent(
             type: AnticStreamEventType.done,
             finishReason: 'completed',
           ),
@@ -471,6 +591,10 @@ class AnthropicMessagesTemplate implements ProviderRequestTemplate {
       if (sys.isNotEmpty) 'system': sys,
       'messages': messages,
       if (req.stream) 'stream': true,
+      if (req.stream &&
+          (conn.kind == ProviderKind.openai ||
+              conn.kind == ProviderKind.openRouter))
+        'stream_options': const {'include_usage': true},
       if (extendedThinking)
         'thinking': {
           'type': 'enabled',
@@ -524,14 +648,24 @@ class AnthropicMessagesTemplate implements ProviderRequestTemplate {
     }
 
     final u = body['usage'] as Map<String, dynamic>?;
+    final rawInput = (u?['input_tokens'] as num?)?.toInt() ?? 0;
+    final cachedTok =
+        ((u?['cache_read_input_tokens'] as num?)?.toInt() ?? 0) +
+        ((u?['cache_creation_input_tokens'] as num?)?.toInt() ?? 0);
     return AnticInteractionResponse(
       text: texts.join('\n').trim(),
       reasoningText: thoughts.join('\n').trim(),
       toolCalls: toolCalls,
       finishReason: body['stop_reason']?.toString() ?? 'end_turn',
       usage: AnticTokenUsage(
-        inputTokens: (u?['input_tokens'] as num?)?.toInt() ?? 0,
+        // Anthropic reports non-cached input separately from cache tokens;
+        // normalize to total input tokens (matching OpenAI/Gemini) so
+        // AiUsageService's `(inputTokens - cachedTokens)` bills accurately.
+        inputTokens: rawInput + cachedTok,
         outputTokens: (u?['output_tokens'] as num?)?.toInt() ?? 0,
+        cachedTokens: cachedTok,
+        providerReported: u != null,
+        providerReportedCostUsd: _parseProviderCostUsd(u, body),
       ),
       rawProviderMetadata: {
         if (body['id'] != null) 'messageId': body['id'],
@@ -548,6 +682,42 @@ class AnthropicMessagesTemplate implements ProviderRequestTemplate {
     try {
       final map = jsonDecode(payload) as Map<String, dynamic>;
       final type = map['type']?.toString() ?? '';
+      if (type == 'message_start') {
+        final msg = map['message'] as Map<String, dynamic>?;
+        final u = msg?['usage'] as Map<String, dynamic>?;
+        if (u != null) {
+          final rawInput = (u['input_tokens'] as num?)?.toInt() ?? 0;
+          final cachedTok =
+              ((u['cache_read_input_tokens'] as num?)?.toInt() ?? 0) +
+              ((u['cache_creation_input_tokens'] as num?)?.toInt() ?? 0);
+          return [
+            AnticStreamEvent(
+              type: AnticStreamEventType.usage,
+              usage: AnticTokenUsage(
+                inputTokens: rawInput + cachedTok,
+                outputTokens: (u['output_tokens'] as num?)?.toInt() ?? 0,
+                cachedTokens: cachedTok,
+                providerReported: true,
+              ),
+            ),
+          ];
+        }
+      }
+      if (type == 'message_delta') {
+        final u = map['usage'] as Map<String, dynamic>?;
+        if (u != null) {
+          return [
+            AnticStreamEvent(
+              type: AnticStreamEventType.usage,
+              usage: AnticTokenUsage(
+                inputTokens: (u['input_tokens'] as num?)?.toInt() ?? 0,
+                outputTokens: (u['output_tokens'] as num?)?.toInt() ?? 0,
+                providerReported: true,
+              ),
+            ),
+          ];
+        }
+      }
       if (type == 'content_block_delta') {
         final delta = map['delta'] as Map<String, dynamic>?;
         if (delta?['type'] == 'text_delta' && delta?['text'] != null) {
@@ -643,10 +813,14 @@ class GeminiGenerateContentTemplate implements ProviderRequestTemplate {
     }
 
     final sys = req.composedSystemInstructions;
+    final wantsGeminiImageModality =
+        req.enableNativeImageGeneration &&
+        req.modelIdentifier.toLowerCase().contains('image');
     final genConfig = <String, dynamic>{
       'temperature': req.temperature,
       'maxOutputTokens': req.maxTokens,
       if (req.topP != null) 'topP': req.topP,
+      if (wantsGeminiImageModality) 'responseModalities': const ['TEXT', 'IMAGE'],
       if (req.reasoning.enabled)
         'thinkingConfig': {
           'thinkingBudget': req.reasoning.budgetTokens ??
@@ -712,6 +886,7 @@ class GeminiGenerateContentTemplate implements ProviderRequestTemplate {
     final texts = <String>[];
     final thoughts = <String>[];
     final toolCalls = <AnticToolCall>[];
+    final generatedImages = <AnticGeneratedImage>[];
     var callIdx = 0;
 
     for (final part in parts.whereType<Map<String, dynamic>>()) {
@@ -719,6 +894,19 @@ class GeminiGenerateContentTemplate implements ProviderRequestTemplate {
         thoughts.add(part['text'].toString());
       } else if (part['text'] != null) {
         texts.add(part['text'].toString());
+      } else if (part['inlineData'] is Map<String, dynamic> ||
+          part['inline_data'] is Map<String, dynamic>) {
+        final inline =
+            (part['inlineData'] ?? part['inline_data']) as Map<String, dynamic>;
+        final mime =
+            (inline['mimeType'] ?? inline['mime_type'])?.toString().trim() ??
+            'image/png';
+        final data = inline['data']?.toString().trim() ?? '';
+        if (data.isNotEmpty && mime.toLowerCase().startsWith('image/')) {
+          generatedImages.add(
+            AnticGeneratedImage(base64Data: data, mimeType: mime),
+          );
+        }
       } else if (part['functionCall'] is Map<String, dynamic>) {
         final fc = part['functionCall'] as Map<String, dynamic>;
         toolCalls.add(
@@ -736,11 +924,15 @@ class GeminiGenerateContentTemplate implements ProviderRequestTemplate {
       text: texts.join('\n').trim(),
       reasoningText: thoughts.join('\n').trim(),
       toolCalls: toolCalls,
+      generatedImages: generatedImages,
       finishReason: first?['finishReason']?.toString() ?? 'STOP',
       usage: AnticTokenUsage(
         inputTokens: (u?['promptTokenCount'] as num?)?.toInt() ?? 0,
         outputTokens: (u?['candidatesTokenCount'] as num?)?.toInt() ?? 0,
         reasoningTokens: (u?['thoughtsTokenCount'] as num?)?.toInt() ?? 0,
+        cachedTokens: (u?['cachedContentTokenCount'] as num?)?.toInt() ?? 0,
+        imageCount: generatedImages.length,
+        providerReported: u != null,
       ),
     );
   }
@@ -766,6 +958,16 @@ class GeminiGenerateContentTemplate implements ProviderRequestTemplate {
           ),
         for (final tc in parsed.toolCalls)
           AnticStreamEvent(type: AnticStreamEventType.toolCall, toolCall: tc),
+        for (final img in parsed.generatedImages)
+          AnticStreamEvent(
+            type: AnticStreamEventType.mediaGenerated,
+            mediaImage: img,
+          ),
+        if (parsed.usage.hasAnyMetrics)
+          AnticStreamEvent(
+            type: AnticStreamEventType.usage,
+            usage: parsed.usage,
+          ),
       ];
     } catch (_) {}
     return const [];
@@ -855,6 +1057,10 @@ class OpenAiCompatibleTemplate implements ProviderRequestTemplate {
       'max_tokens': req.maxTokens,
       if (req.topP != null) 'top_p': req.topP,
       if (req.stream) 'stream': true,
+      if (req.stream &&
+          (conn.kind == ProviderKind.openai ||
+              conn.kind == ProviderKind.openRouter))
+        'stream_options': const {'include_usage': true},
       if (req.reasoning.enabled && req.reasoning.effort.isNotEmpty)
         'reasoning_effort': req.reasoning.effort.toLowerCase(),
       if (req.tools.isNotEmpty)
@@ -900,17 +1106,73 @@ class OpenAiCompatibleTemplate implements ProviderRequestTemplate {
           ),
         ),
     ];
+    final generatedImages = <AnticGeneratedImage>[];
+    final textParts = <String>[];
+    final rawContent = msg?['content'];
+    if (rawContent is String) {
+      textParts.add(rawContent);
+    } else if (rawContent is List) {
+      for (final p in rawContent.whereType<Map<String, dynamic>>()) {
+        if (p['type'] == 'text' && p['text'] != null) {
+          textParts.add(p['text'].toString());
+        } else if (p['type'] == 'image_url' || p['type'] == 'image') {
+          final img = _extractOpenAiImageEntry(p);
+          if (img != null) generatedImages.add(img);
+        }
+      }
+    }
+    final rawImages = msg?['images'] as List<dynamic>? ?? const [];
+    for (final entry in rawImages.whereType<Map<String, dynamic>>()) {
+      final img = _extractOpenAiImageEntry(entry);
+      if (img != null) generatedImages.add(img);
+    }
     final u = body['usage'] as Map<String, dynamic>?;
+    final promptDet = u?['prompt_tokens_details'] as Map<String, dynamic>?;
+    final compDet = u?['completion_tokens_details'] as Map<String, dynamic>?;
     return AnticInteractionResponse(
-      text: (msg?['content'] as String? ?? '').trim(),
+      text: textParts.join('\n').trim(),
       reasoningText: (msg?['reasoning_content'] as String? ?? '').trim(),
       toolCalls: toolCalls,
+      generatedImages: generatedImages,
       finishReason: first?['finish_reason']?.toString() ?? 'stop',
       usage: AnticTokenUsage(
         inputTokens: (u?['prompt_tokens'] as num?)?.toInt() ?? 0,
         outputTokens: (u?['completion_tokens'] as num?)?.toInt() ?? 0,
+        reasoningTokens:
+            (compDet?['reasoning_tokens'] as num?)?.toInt() ?? 0,
+        cachedTokens: (promptDet?['cached_tokens'] as num?)?.toInt() ?? 0,
+        imageCount: generatedImages.length,
+        providerReported: u != null,
+        providerReportedCostUsd: _parseProviderCostUsd(u, body),
       ),
     );
+  }
+
+  static AnticGeneratedImage? _extractOpenAiImageEntry(
+    Map<String, dynamic> entry,
+  ) {
+    final imgUrlObj = entry['image_url'];
+    final rawUrl = imgUrlObj is Map
+        ? imgUrlObj['url']?.toString().trim() ?? ''
+        : (entry['url']?.toString().trim() ?? '');
+    if (rawUrl.isEmpty) {
+      final b64 = entry['b64_json']?.toString().trim() ?? '';
+      if (b64.isNotEmpty) {
+        return AnticGeneratedImage(base64Data: b64, mimeType: 'image/png');
+      }
+      return null;
+    }
+    final dataMatch = RegExp(
+      r'^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$',
+      dotAll: true,
+    ).firstMatch(rawUrl);
+    if (dataMatch != null) {
+      return AnticGeneratedImage(
+        base64Data: dataMatch.group(2)!.trim(),
+        mimeType: dataMatch.group(1)!,
+      );
+    }
+    return AnticGeneratedImage(url: rawUrl, mimeType: 'image/png');
   }
 
   @override
@@ -940,6 +1202,38 @@ class OpenAiCompatibleTemplate implements ProviderRequestTemplate {
           AnticStreamEvent(
             type: AnticStreamEventType.textDelta,
             text: delta!['content'] as String,
+          ),
+        );
+      }
+      final deltaImages = delta?['images'] as List<dynamic>? ?? const [];
+      for (final entry in deltaImages.whereType<Map<String, dynamic>>()) {
+        final img = _extractOpenAiImageEntry(entry);
+        if (img != null) {
+          events.add(
+            AnticStreamEvent(
+              type: AnticStreamEventType.mediaGenerated,
+              mediaImage: img,
+            ),
+          );
+        }
+      }
+      final u = map['usage'] as Map<String, dynamic>?;
+      if (u != null) {
+        final promptDet = u['prompt_tokens_details'] as Map<String, dynamic>?;
+        final compDet = u['completion_tokens_details'] as Map<String, dynamic>?;
+        events.add(
+          AnticStreamEvent(
+            type: AnticStreamEventType.usage,
+            usage: AnticTokenUsage(
+              inputTokens: (u['prompt_tokens'] as num?)?.toInt() ?? 0,
+              outputTokens: (u['completion_tokens'] as num?)?.toInt() ?? 0,
+              reasoningTokens:
+                  (compDet?['reasoning_tokens'] as num?)?.toInt() ?? 0,
+              cachedTokens:
+                  (promptDet?['cached_tokens'] as num?)?.toInt() ?? 0,
+              providerReported: true,
+              providerReportedCostUsd: _parseProviderCostUsd(u, map),
+            ),
           ),
         );
       }
@@ -1004,17 +1298,33 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
       approxChars += (m['content']?.toString().length ?? 0);
     }
     for (final t in req.tools) {
-      approxChars += t.name.length + t.description.length + 280;
+      approxChars +=
+          t.name.length +
+          t.description.length +
+          jsonEncode(t.parametersSchema).length +
+          64;
     }
     final estPromptTokens = (approxChars / 3.2).ceil();
-    final neededCtx = estPromptTokens + req.maxTokens + 1024;
-    final numCtx = neededCtx <= 8192
-        ? 8192
-        : (neededCtx <= 12288
-              ? 12288
-              : (neededCtx <= 16384
-                    ? 16384
-                    : (neededCtx <= 24576 ? 24576 : 32768)));
+    final capCtx = req.maxContextTokens;
+    final int numCtx;
+    if (capCtx != null && capCtx > 0 && capCtx <= 8192) {
+      // Respect native tight context limits for low-end local models (e.g.
+      // 2048 for tinyllama/phi2, 4096 for smollm2:135m, 8192 for gemma:2b).
+      numCtx = capCtx;
+    } else {
+      final upper = (capCtx != null && capCtx > 0) ? capCtx : 131072;
+      final neededCtx = estPromptTokens + req.maxTokens + 1024;
+      const steps = [8192, 12288, 16384, 24576, 32768, 65536, 131072, 262144];
+      var chosen = upper;
+      for (final s in steps) {
+        if (s >= neededCtx) {
+          chosen = s < upper ? s : upper;
+          break;
+        }
+      }
+      numCtx = chosen.clamp(4096, upper);
+    }
+    final safeNumPredict = req.maxTokens.clamp(128, (numCtx - 256).clamp(128, 16384));
     final effortLower = req.reasoning.effort.trim().toLowerCase();
     final explicitThinkOff = effortLower == 'off';
     final explicitThinkOn =
@@ -1034,7 +1344,7 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
         'options': {
           'temperature': req.temperature,
           if (req.topP != null) 'top_p': req.topP,
-          'num_predict': req.maxTokens,
+          'num_predict': safeNumPredict,
           'num_ctx': numCtx,
         },
         if (req.tools.isNotEmpty)
@@ -1077,6 +1387,8 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
       usage: AnticTokenUsage(
         inputTokens: (body['prompt_eval_count'] as num?)?.toInt() ?? 0,
         outputTokens: (body['eval_count'] as num?)?.toInt() ?? 0,
+        providerReported:
+            body['prompt_eval_count'] != null || body['eval_count'] != null,
       ),
     );
   }
@@ -1132,6 +1444,18 @@ class OllamaChatTemplate implements ProviderRequestTemplate {
         );
       }
       if (map['done'] == true) {
+        if (map['prompt_eval_count'] != null || map['eval_count'] != null) {
+          events.add(
+            AnticStreamEvent(
+              type: AnticStreamEventType.usage,
+              usage: AnticTokenUsage(
+                inputTokens: (map['prompt_eval_count'] as num?)?.toInt() ?? 0,
+                outputTokens: (map['eval_count'] as num?)?.toInt() ?? 0,
+                providerReported: true,
+              ),
+            ),
+          );
+        }
         events.add(const AnticStreamEvent(type: AnticStreamEventType.done));
       }
       return events;

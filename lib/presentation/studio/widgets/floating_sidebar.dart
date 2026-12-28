@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/layout/edge_dock_layout.dart';
@@ -10,10 +11,11 @@ import '../../../domain/agent/agent_types.dart';
 
 /// Fixed-size, 4-edge-snapping floating navigation rail.
 ///
-/// - Snaps to the nearest edge (left, right, top, bottom) on release.
+/// - Tracks the cursor 1:1 in real time via parent `Stack` global coordinates.
+/// - Snaps smoothly to the nearest edge (left, right, top, bottom) on release
+///   or pointer cancel (never sticks mid-air).
 /// - Takes a vertical icon-rail layout on left/right edges and a horizontal
 ///   icon-bar layout on top/bottom edges.
-/// - Non-resizable so it never overflows or obstructs the canvas.
 class FloatingStudioSidebar extends StatefulWidget {
   const FloatingStudioSidebar({
     super.key,
@@ -22,6 +24,8 @@ class FloatingStudioSidebar extends StatefulWidget {
     required this.expanded,
     required this.activeSection,
     required this.containerSize,
+    this.boundsKey,
+    this.occupiedRects,
     required this.onDockChanged,
     required this.onToggleExpanded,
     required this.onSectionSelected,
@@ -32,6 +36,8 @@ class FloatingStudioSidebar extends StatefulWidget {
   final bool expanded;
   final StudioSection activeSection;
   final Size containerSize;
+  final GlobalKey? boundsKey;
+  final List<Rect>? occupiedRects;
   final void Function(SidebarDockSide side, {double? edgeOffset}) onDockChanged;
   final VoidCallback onToggleExpanded;
   final ValueChanged<StudioSection> onSectionSelected;
@@ -40,10 +46,34 @@ class FloatingStudioSidebar extends StatefulWidget {
   State<FloatingStudioSidebar> createState() => _FloatingStudioSidebarState();
 }
 
-class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
+class _FloatingStudioSidebarState extends State<FloatingStudioSidebar>
+    with SingleTickerProviderStateMixin {
   Offset? _dragPos;
+  Offset _grabFrac = const Offset(0.5, 0.5);
   SidebarDockSide? _liveSide;
   DateTime? _handleDownAt;
+  late final AnimationController _snapCtrl = AnimationController(
+    vsync: this,
+    duration: AnticMotion.medium,
+  );
+  Animation<Offset>? _snapAnim;
+
+  @override
+  void dispose() {
+    _snapCtrl.dispose();
+    super.dispose();
+  }
+
+  RenderBox? _parentStackBox() {
+    final fromKey = widget.boundsKey?.currentContext?.findRenderObject();
+    if (fromKey is RenderBox && fromKey.hasSize) return fromKey;
+    RenderObject? cur = context.findRenderObject()?.parent;
+    while (cur != null) {
+      if (cur is RenderStack && cur.hasSize) return cur;
+      cur = cur.parent;
+    }
+    return null;
+  }
 
   SidebarDockSide _nearestEdge(double cx, double cy) {
     final w = widget.containerSize.width;
@@ -63,8 +93,6 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
   Widget build(BuildContext context) {
     AnticColors.of(context);
     final rs = ResponsiveScale.of(context);
-    final activeSide = _liveSide ?? widget.dockSide;
-    final isHoriz = activeSide.isHorizontal;
     final margin = rs.gap(12);
 
     final showLabels = widget.expanded && widget.containerSize.width >= 480;
@@ -78,25 +106,60 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
         ? (showLabels ? 62.0 : rs.sp(48).clamp(42.0, 52.0))
         : 186.0;
 
+    final occupied = widget.occupiedRects ??
+        EdgeDockResolver.fixedCanvasChromeRects(widget.containerSize);
+    final resolvedDock = EdgeDockResolver.resolveSidebarSlot(
+      preferredSide: widget.dockSide,
+      bounds: widget.containerSize,
+      sizeForOrientation: (horiz) => Size(widthFor(horiz), heightFor(horiz)),
+      edgeOffset: widget.edgeOffset,
+      margin: margin,
+      occupied: occupied,
+    );
+    final docked = resolvedDock.rect.topLeft;
+    final activeSide = _liveSide ?? resolvedDock.side;
+    final isHoriz = activeSide.isHorizontal;
     final barW = widthFor(isHoriz);
     final barH = heightFor(isHoriz);
 
-    final dockedIsHoriz = widget.dockSide.isHorizontal;
-    final dockedBarW = widthFor(dockedIsHoriz);
-    final dockedBarH = heightFor(dockedIsHoriz);
+    void finishDrag() {
+      final cur = _dragPos;
+      if (cur == null) return;
+      final cx = cur.dx + barW / 2;
+      final cy = cur.dy + barH / 2;
+      final w = widget.containerSize.width;
+      final h = widget.containerSize.height;
+      final target = _liveSide ?? _nearestEdge(cx, cy);
 
-    final dockedRect = EdgeDockResolver.sidebarRect(
-      side: widget.dockSide,
-      bounds: widget.containerSize,
-      barW: dockedBarW,
-      barH: dockedBarH,
-      edgeOffset: widget.edgeOffset,
-      margin: margin,
-      occupied: EdgeDockResolver.fixedCanvasChromeRects(widget.containerSize),
-    );
-    final docked = dockedRect.topLeft;
+      final targetIsHoriz = target.isHorizontal;
+      final targetBarW = widthFor(targetIsHoriz);
+      final targetBarH = heightFor(targetIsHoriz);
+      final spanX = math.max(1.0, w - targetBarW - margin * 2);
+      final spanY = math.max(1.0, h - targetBarH - margin * 2);
+      final nextOffset = targetIsHoriz
+          ? ((cx - targetBarW / 2 - margin) / spanX).clamp(0.0, 1.0)
+          : ((cy - targetBarH / 2 - margin) / spanY).clamp(0.0, 1.0);
 
-    final pos = _dragPos ?? docked;
+      final targetRect = EdgeDockResolver.resolveSidebarSlot(
+        preferredSide: target,
+        bounds: widget.containerSize,
+        sizeForOrientation: (horiz) => Size(widthFor(horiz), heightFor(horiz)),
+        edgeOffset: nextOffset,
+        margin: margin,
+        occupied: occupied,
+      ).rect;
+      _snapAnim = Tween<Offset>(
+        begin: cur,
+        end: targetRect.topLeft,
+      ).animate(CurvedAnimation(parent: _snapCtrl, curve: AnticMotion.curve));
+      _snapCtrl.forward(from: 0.0);
+
+      setState(() {
+        _dragPos = null;
+        _liveSide = null;
+      });
+      widget.onDockChanged(target, edgeOffset: nextOffset);
+    }
 
     final navItems = [
       _NavItem(
@@ -133,7 +196,9 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
           ? 'Click to collapse · Drag to dock to any edge'
           : 'Click to expand · Drag to dock to any edge',
       child: MouseRegion(
-        cursor: SystemMouseCursors.grab,
+        cursor: _dragPos != null
+            ? SystemMouseCursors.grabbing
+            : SystemMouseCursors.grab,
         child: GestureDetector(
           key: const ValueKey('sidebar-toggle-expand'),
           behavior: HitTestBehavior.opaque,
@@ -163,21 +228,37 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
       ),
     );
 
-    return AnimatedPositioned(
-      duration: _dragPos == null ? AnticMotion.medium : Duration.zero,
-      curve: AnticMotion.curve,
-      left: pos.dx,
-      top: pos.dy,
-      child: GestureDetector(
-        onPanStart: (_) => setState(() {
+    final sidebarSurface = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (d) {
+        _snapCtrl.stop();
+        _snapAnim = null;
+        final parentBox = _parentStackBox();
+        if (parentBox != null) {
+          final localStart = parentBox.globalToLocal(d.globalPosition);
+          _grabFrac = Offset(
+            ((localStart.dx - docked.dx) / resolvedDock.rect.width).clamp(
+              0.1,
+              0.9,
+            ),
+            ((localStart.dy - docked.dy) / resolvedDock.rect.height).clamp(
+              0.1,
+              0.9,
+            ),
+          );
+        } else {
+          _grabFrac = const Offset(0.5, 0.5);
+        }
+        setState(() {
           _dragPos = docked;
           _liveSide = widget.dockSide;
-        }),
-        onPanUpdate: (d) {
-          final cur = (_dragPos ?? docked) + d.delta;
-          final cx = cur.dx + barW / 2;
-          final cy = cur.dy + barH / 2;
-          final nextSide = _nearestEdge(cx, cy);
+        });
+      },
+      onPanUpdate: (d) {
+        final parentBox = _parentStackBox();
+        if (parentBox != null) {
+          final localNow = parentBox.globalToLocal(d.globalPosition);
+          final nextSide = _nearestEdge(localNow.dx, localNow.dy);
           final nextIsHoriz = nextSide.isHorizontal;
           final nextW = widthFor(nextIsHoriz);
           final nextH = heightFor(nextIsHoriz);
@@ -189,10 +270,8 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
             margin,
             widget.containerSize.height - nextH - margin,
           );
-          // Re-center around the drag center when switching between vertical & horizontal
-          // so the bar morphs smoothly under the cursor without jumping away.
-          final rawLeft = nextIsHoriz != isHoriz ? (cx - nextW / 2) : cur.dx;
-          final rawTop = nextIsHoriz != isHoriz ? (cy - nextH / 2) : cur.dy;
+          final rawLeft = localNow.dx - nextW * _grabFrac.dx;
+          final rawTop = localNow.dy - nextH * _grabFrac.dy;
           setState(() {
             _liveSide = nextSide;
             _dragPos = Offset(
@@ -200,35 +279,42 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
               rawTop.clamp(margin, nextMaxTop),
             );
           });
-        },
-        onPanEnd: (_) {
-          final cur = _dragPos ?? docked;
-          final cx = cur.dx + barW / 2;
-          final cy = cur.dy + barH / 2;
-          final w = widget.containerSize.width;
-          final h = widget.containerSize.height;
-          final target = _liveSide ?? _nearestEdge(cx, cy);
-
-          // Compute normalized 0..1 position along the target edge so the user
-          // can freely position the sidebar anywhere along that edge.
-          final targetIsHoriz = target.isHorizontal;
-          final targetBarW = widthFor(targetIsHoriz);
-          final targetBarH = heightFor(targetIsHoriz);
-          final spanX = math.max(1.0, w - targetBarW - margin * 2);
-          final spanY = math.max(1.0, h - targetBarH - margin * 2);
-          final nextOffset = targetIsHoriz
-              ? ((cx - targetBarW / 2 - margin) / spanX).clamp(0.0, 1.0)
-              : ((cy - targetBarH / 2 - margin) / spanY).clamp(0.0, 1.0);
-
-          setState(() {
-            _dragPos = null;
-            _liveSide = null;
-          });
-          widget.onDockChanged(target, edgeOffset: nextOffset);
-        },
-        child: Semantics(
-          container: true,
-          label: 'Navigation sidebar',
+          return;
+        }
+        final cur = (_dragPos ?? docked) + d.delta;
+        final cx = cur.dx + barW / 2;
+        final cy = cur.dy + barH / 2;
+        final nextSide = _nearestEdge(cx, cy);
+        final nextIsHoriz = nextSide.isHorizontal;
+        final nextW = widthFor(nextIsHoriz);
+        final nextH = heightFor(nextIsHoriz);
+        final nextMaxLeft = math.max(
+          margin,
+          widget.containerSize.width - nextW - margin,
+        );
+        final nextMaxTop = math.max(
+          margin,
+          widget.containerSize.height - nextH - margin,
+        );
+        final rawLeft = nextIsHoriz != isHoriz ? (cx - nextW / 2) : cur.dx;
+        final rawTop = nextIsHoriz != isHoriz ? (cy - nextH / 2) : cur.dy;
+        setState(() {
+          _liveSide = nextSide;
+          _dragPos = Offset(
+            rawLeft.clamp(margin, nextMaxLeft),
+            rawTop.clamp(margin, nextMaxTop),
+          );
+        });
+      },
+      onPanEnd: (_) => finishDrag(),
+      onPanCancel: finishDrag,
+      child: Semantics(
+        container: true,
+        label: 'Navigation sidebar',
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: math.max(100.0, widget.containerSize.width - margin * 2),
+          ),
           child: Container(
             key: const ValueKey('floating-sidebar'),
             width: isHoriz ? null : barW,
@@ -254,16 +340,24 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
               ],
             ),
             child: isHoriz
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      handle,
-                      const VerticalDivider(width: 12, indent: 6, endIndent: 6),
-                      for (var i = 0; i < navItems.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 4),
-                        navItems[i],
+                ? FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        handle,
+                        const VerticalDivider(
+                          width: 12,
+                          indent: 6,
+                          endIndent: 6,
+                        ),
+                        for (var i = 0; i < navItems.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 4),
+                          navItems[i],
+                        ],
                       ],
-                    ],
+                    ),
                   )
                 : Column(
                     mainAxisSize: MainAxisSize.min,
@@ -280,6 +374,26 @@ class _FloatingStudioSidebarState extends State<FloatingStudioSidebar> {
           ),
         ),
       ),
+    );
+
+    return AnimatedBuilder(
+      animation: _snapCtrl,
+      child: sidebarSurface,
+      builder: (_, child) {
+        final isDraggingOrSnapping =
+            _dragPos != null || (_snapCtrl.isAnimating && _snapAnim != null);
+        final pos = _dragPos ??
+            (_snapCtrl.isAnimating && _snapAnim != null
+                ? _snapAnim!.value
+                : docked);
+        return AnimatedPositioned(
+          duration: isDraggingOrSnapping ? Duration.zero : AnticMotion.medium,
+          curve: AnticMotion.curve,
+          left: pos.dx,
+          top: pos.dy,
+          child: child!,
+        );
+      },
     );
   }
 }

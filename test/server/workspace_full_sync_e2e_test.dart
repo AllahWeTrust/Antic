@@ -10,6 +10,7 @@ import 'package:antic/domain/model/model_entities.dart';
 import 'package:antic/domain/model/model_types.dart';
 import 'package:antic/domain/speech/speech_entities.dart';
 import 'package:antic/domain/speech/speech_types.dart';
+import 'package:antic/domain/usage/usage_entities.dart';
 import 'package:antic/domain/workspace/deployment.dart';
 import 'package:antic/domain/workspace/workspace.dart';
 import 'package:antic/infrastructure/agent/drift_agent_repository.dart';
@@ -17,6 +18,7 @@ import 'package:antic/infrastructure/model/drift_model_repository.dart';
 import 'package:antic/infrastructure/persistence/app_database.dart';
 import 'package:antic/infrastructure/persistence/drift_app_prefs_store.dart';
 import 'package:antic/infrastructure/speech/drift_speech_repository.dart';
+import 'package:antic/infrastructure/usage/drift_usage_repository.dart';
 import 'package:antic/server/antic_http_server.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,8 +73,8 @@ Future<Map<String, int>> _assertAllWorkspaceTablesIdentical(
   );
   expect(
     hostTables.length,
-    greaterThanOrEqualTo(21),
-    reason: '[$phase] Expected at least 21 workspace tables in AppDatabase',
+    greaterThanOrEqualTo(24),
+    reason: '[$phase] Expected at least 24 workspace tables in AppDatabase',
   );
 
   final counts = <String, int>{};
@@ -114,23 +116,27 @@ void main() {
       final hostAgents = SyncingAgentRepository(DriftAgentRepository(hostDb));
       final hostModels = SyncingModelRepository(DriftModelRepository(hostDb));
       final hostSpeech = SyncingSpeechRepository(DriftSpeechRepository(hostDb));
+      final hostUsage = SyncingUsageRepository(DriftUsageRepository(hostDb));
       final hostPrefs = DriftAppPrefsStore(hostDb);
       final hostSync = WorkspaceSyncService(
         agentRepo: hostAgents,
         modelRepo: hostModels,
         prefsStore: hostPrefs,
         speechRepo: hostSpeech,
+        usageRepo: hostUsage,
       );
 
       final remoteAgents = SyncingAgentRepository(DriftAgentRepository(remoteDb));
       final remoteModels = SyncingModelRepository(DriftModelRepository(remoteDb));
       final remoteSpeech = SyncingSpeechRepository(DriftSpeechRepository(remoteDb));
+      final remoteUsage = SyncingUsageRepository(DriftUsageRepository(remoteDb));
       final remotePrefs = DriftAppPrefsStore(remoteDb);
       final remoteSync = WorkspaceSyncService(
         agentRepo: remoteAgents,
         modelRepo: remoteModels,
         prefsStore: remotePrefs,
         speechRepo: remoteSpeech,
+        usageRepo: remoteUsage,
       );
 
       final tempDir = await Directory.systemTemp.createTemp('antic_full_sync_e2e_');
@@ -409,6 +415,56 @@ void main() {
           isConnected: true,
         ),
       );
+      await hostUsage.saveUsageRecord(
+        AiUsageRecord(
+          id: 'usg-1',
+          workspaceId: wsId,
+          agentId: 'ag-root',
+          agentName: 'Abdullah',
+          taskId: 'conv-1',
+          taskTitle: 'Sync Audit',
+          taskCategory: 'agent_chat',
+          messageId: 'msg-1',
+          modelId: 'mod-qwen',
+          modelName: 'qwen3.5:4b',
+          modelIdentifier: 'qwen3.5:4b',
+          providerId: 'prov-ollama',
+          providerName: 'Local Ollama',
+          providerKind: 'ollama',
+          isLocal: true,
+          iterationNumber: 1,
+          inputTokens: 420,
+          outputTokens: 180,
+          totalCostUsd: 0.000012,
+          apiCostUsd: 0.000012,
+          costSource: UsageCostSource.estimatedLocal,
+          usageSource: UsageMetricSource.providerReported,
+          durationMs: 320,
+          createdAt: now,
+        ),
+      );
+      await hostUsage.savePricingRate(
+        ModelPricingRate(
+          id: 'rate-sync-1',
+          providerKind: 'openai',
+          modelPattern: 'gpt-4.1',
+          inputPer1MTokensUsd: 2.0,
+          outputPer1MTokensUsd: 8.0,
+          effectiveFrom: now,
+          updatedAt: now,
+        ),
+      );
+      await hostUsage.saveBudgetRule(
+        UsageBudgetRule(
+          id: 'bdg-sync-1',
+          workspaceId: wsId,
+          scope: BudgetScope.global,
+          period: BudgetPeriod.monthly,
+          limitUsd: 50.0,
+          policy: BudgetPolicy.pauseAndNotify,
+          updatedAt: now,
+        ),
+      );
       await hostSpeech.saveSettings(
         const WorkspaceSpeechSettings(
           workspaceId: wsId,
@@ -573,7 +629,31 @@ void main() {
       expect((await hostModels.listModels(wsId)).map((m) => m.id), ['mod-qwen']);
       expect(await hostAgents.readStudioPref(wsId, 'agent_active_conv_ag-root'), '');
 
-      // 6. Dead/unreachable server reports clear error (never silently empty)
+      // 6. Concurrent exportSnapshot during importSnapshot NEVER sees half-imported state
+      final freshDb = AppDatabase(NativeDatabase.memory());
+      addTearDown(freshDb.close);
+      final freshSync = WorkspaceSyncService(
+        agentRepo: SyncingAgentRepository(DriftAgentRepository(freshDb)),
+        modelRepo: SyncingModelRepository(DriftModelRepository(freshDb)),
+        speechRepo: SyncingSpeechRepository(DriftSpeechRepository(freshDb)),
+        usageRepo: SyncingUsageRepository(DriftUsageRepository(freshDb)),
+        prefsStore: DriftAppPrefsStore(freshDb),
+      );
+      final fullHostSnap = await hostSync.exportSnapshot(wsId);
+      final importFuture = freshSync.importSnapshot(wsId, fullHostSnap);
+      final concurrentExportFuture = freshSync.exportSnapshot(wsId);
+      await importFuture;
+      final exportedAfterConcurrent = await concurrentExportFuture;
+      expect((exportedAfterConcurrent['agents'] as List).length, 2);
+      expect((exportedAfterConcurrent['providers'] as List).length, 1);
+      expect((exportedAfterConcurrent['models'] as List).length, 1);
+      expect(
+        ((exportedAfterConcurrent['agentResources'] as Map)['ag-root']
+            as Map)['brain']['modelName'],
+        'qwen3.5:4b',
+      );
+
+      // 7. Dead/unreachable server reports clear error (never silently empty)
       await server.stop();
       final deadRes = await remoteSync.pullFromRemoteDetailed(remoteWs);
       expect(deadRes.outcome, RemoteSyncOutcome.unreachable);

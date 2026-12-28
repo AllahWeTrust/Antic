@@ -10,6 +10,7 @@ import 'package:antic/domain/model/model_repository.dart';
 import 'package:antic/domain/playground/playground_tools.dart';
 import 'package:antic/domain/speech/speech_entities.dart';
 import 'package:antic/domain/speech/speech_repository.dart';
+import 'package:antic/domain/speech/speech_types.dart';
 import 'package:antic/domain/workspace/workspace_query.dart';
 import 'package:antic/domain/workspace/workspace_repository.dart';
 import 'package:antic/presentation/studio/widgets/agent_node_widget.dart';
@@ -277,6 +278,19 @@ class _MemSpeechRepo implements SpeechRepository {
   @override
   Future<void> deleteConnection(String id) async =>
       _conns.removeWhere((c) => c.id == id);
+  @override
+  Future<List<String>> listWorkspaceIdsUsingKind(
+    SpeechProviderKind kind, {
+    String? excludeWorkspaceId,
+  }) async => _conns
+      .where(
+        (c) =>
+            c.kind == kind &&
+            (excludeWorkspaceId == null || c.workspaceId != excludeWorkspaceId),
+      )
+      .map((c) => c.workspaceId)
+      .toSet()
+      .toList(growable: false);
 }
 
 class _EmptyModelRepo implements ModelRepository {

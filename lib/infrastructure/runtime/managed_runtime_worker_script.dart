@@ -194,7 +194,12 @@ def _load_pipeline(model_path: str, task: str = "text_to_image", cpu_offload: bo
 
         model_bytes = _dir_size_bytes(model_path) if os.path.exists(model_path) else 0
         device, dtype = _select_device_and_dtype(model_bytes)
-        cls = AutoPipelineForImage2Image if task in ("image_to_image", "image_editing") else AutoPipelineForText2Image
+        is_video_task = task in ("text_to_video", "image_to_video")
+        cls = (
+            DiffusionPipeline
+            if is_video_task
+            else (AutoPipelineForImage2Image if task in ("image_to_image", "image_editing") else AutoPipelineForText2Image)
+        )
         local_only = os.path.isdir(model_path)
         quant_cfg = _build_auto_quant_config(model_path, model_bytes, device, dtype)
         load_kwargs = {
@@ -357,13 +362,20 @@ def _run_generation_job(job_id: str, req: dict):
             job["stage"] = f"Sampling step {step_idx + 1}/{steps}..."
             return cb_kwargs
 
+        is_video_task = task in ("text_to_video", "image_to_video")
+        fps = max(1, int(req.get("fps", 8)))
+        num_frames = max(4, int(req.get("num_frames", fps * max(1, int(req.get("duration_seconds", 3))))))
+
         kwargs = {
             "prompt": prompt,
             "num_inference_steps": steps,
             "guidance_scale": guidance,
-            "num_images_per_prompt": batch_size,
             "callback_on_step_end": _step_cb,
         }
+        if is_video_task:
+            kwargs["num_frames"] = num_frames
+        else:
+            kwargs["num_images_per_prompt"] = batch_size
         if generator is not None:
             kwargs["generator"] = generator
         if neg_prompt and req.get("supports_negative_prompt", True):
@@ -377,7 +389,7 @@ def _run_generation_job(job_id: str, req: dict):
         out_h = height
         strength = float(req.get("denoise_strength", 0.65))
 
-        if task in ("image_to_image", "image_editing"):
+        if task in ("image_to_image", "image_editing", "image_to_video"):
             in_path = req.get("input_image_path")
             if isinstance(in_path, str) and in_path.startswith("data:") and "," in in_path:
                 raw_bytes = base64.b64decode(in_path.split(",", 1)[1])
@@ -436,35 +448,63 @@ def _run_generation_job(job_id: str, req: dict):
             kwargs["width"] = out_w
             kwargs["height"] = out_h
 
-        job["stage"] = "Refining reference image..." if ref_used else "Generating image..."
+        job["stage"] = (
+            "Rendering video frames..."
+            if is_video_task
+            else ("Refining reference image..." if ref_used else "Generating image...")
+        )
         job["progress"] = 0.15
         with STATE_LOCK:
             call_kwargs = _filter_pipeline_kwargs(LOADED_PIPELINE, kwargs)
             result = LOADED_PIPELINE(**call_kwargs)
             pipe_cls = type(LOADED_PIPELINE).__name__
 
-        job["stage"] = "Saving output to workspace..."
+        job["stage"] = "Encoding video..." if is_video_task else "Saving output to workspace..."
         job["progress"] = 0.95
         saved = []
         saved_b64 = []
         return_b64 = bool(req.get("return_base64", False))
         ts = int(time.time() * 1000)
-        for idx, img in enumerate(result.images):
-            if return_b64:
-                buf = io.BytesIO()
-                img.save(buf, format="PNG")
-                saved_b64.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+        if is_video_task:
+            from diffusers.utils import export_to_video
+            frames_attr = getattr(result, "frames", None)
+            if frames_attr is not None and len(frames_attr) > 0:
+                video_frames = frames_attr[0]
             else:
-                fname = f"antic_{ts}_{idx}.png"
-                out_path = os.path.join(output_dir, fname)
-                img.save(out_path, format="PNG")
+                video_frames = getattr(result, "images", [])
+            if not video_frames:
+                raise RuntimeError("Video pipeline returned no frames.")
+            fname = f"antic_{ts}_0.mp4"
+            target_dir = output_dir or os.path.join(os.path.expanduser("~"), ".antic_media")
+            os.makedirs(target_dir, exist_ok=True)
+            out_path = os.path.join(target_dir, fname)
+            export_to_video(video_frames, out_path, fps=fps)
+            if return_b64:
+                with open(out_path, "rb") as vf:
+                    saved_b64.append(base64.b64encode(vf.read()).decode("ascii"))
+                try:
+                    os.unlink(out_path)
+                except OSError:
+                    pass
+            else:
                 saved.append(out_path)
+        else:
+            for idx, img in enumerate(result.images):
+                if return_b64:
+                    buf = io.BytesIO()
+                    img.save(buf, format="PNG")
+                    saved_b64.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+                else:
+                    fname = f"antic_{ts}_{idx}.png"
+                    out_path = os.path.join(output_dir, fname)
+                    img.save(out_path, format="PNG")
+                    saved.append(out_path)
 
         job["output_paths"] = saved
         if return_b64:
-            job["output_images_b64"] = saved_b64
+            job["output_videos_b64" if is_video_task else "output_images_b64"] = saved_b64
         job["diagnostics"] = {
-            "operation": "image_to_image" if ref_used else "text_to_image",
+            "operation": task,
             "reference_image_used": ref_used,
             "input_image_path": in_path if ref_used else "",
             "input_image_format": orig_fmt if ref_used else "",
@@ -472,6 +512,8 @@ def _run_generation_job(job_id: str, req: dict):
             "output_image_dimensions": f"{out_w}x{out_h}",
             "pipeline_class": pipe_cls,
             "denoise_strength": kwargs.get("strength") if ref_used else None,
+            "fps": fps if is_video_task else None,
+            "num_frames": num_frames if is_video_task else None,
         }
         job["progress"] = 1.0
         job["stage"] = "Completed"

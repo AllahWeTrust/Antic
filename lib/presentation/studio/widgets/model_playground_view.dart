@@ -17,7 +17,9 @@ import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_segmented.dart';
+import '../../../core/widgets/antic_toast.dart';
 import '../../../core/widgets/provider_logo.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_types.dart';
@@ -28,17 +30,20 @@ import '../../../domain/model/model_specification.dart';
 import '../../../domain/model/model_types.dart';
 import '../../../domain/playground/playground_tools.dart';
 import '../../../domain/runtime/model_compatibility_registry.dart';
+import '../../../domain/usage/usage_entities.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/model/attachment_processor.dart';
 import '../../../infrastructure/platform/clipboard_image_service.dart';
 import 'antic_activity_and_diff_viewer.dart';
+import 'antic_media_widgets.dart';
 import 'live_voice_bar.dart';
 import 'media_generation_view.dart';
 import 'model_info_panel.dart';
 import 'remote_aware_image.dart';
 import 'rich_message_renderer.dart';
 import 'shared_chat_widgets.dart';
+import 'usage_widgets.dart';
 
 /// Full-featured Model Playground chat view (strictly isolated from Agent Studio):
 /// - Model switching mid-conversation preserving history & recording per-message modelRef
@@ -100,7 +105,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   final List<PlaygroundAttachment> _stagedAttachments = [];
   String? _attachmentError;
   bool _showSettingsPopup = false;
-  PlaygroundMode _mode = PlaygroundMode.rawModel;
+  PlaygroundMode _mode = PlaygroundMode.agentic;
 
   // Model-adaptive image-generation settings (used ONLY when an image model is active)
   String _imgAspect = '1:1 (1024×1024)';
@@ -110,6 +115,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   double _imgDenoise = 0.75;
   final _imgNegPromptCtrl = TextEditingController();
   final _imgSeedCtrl = TextEditingController();
+  final _chatSearchCtrl = TextEditingController();
   final _chatScrollCtrl = ScrollController();
   final Set<String> _expandedImageIds = {};
   bool _queueExpanded = true;
@@ -161,12 +167,50 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   void initState() {
     super.initState();
     _selectedModelId = widget.initialModelId;
-    _syncFromActiveConversation();
+    final conv = _activeConversation;
+    if (widget.initialModelId != null &&
+        conv != null &&
+        conv.modelId != widget.initialModelId) {
+      // Never let a stale conversation from another model hijack the model the
+      // user explicitly opened in Playground.
+      _syncDefaultsForActiveModel();
+      final match = widget.hub.playgroundConversations
+          .where((c) => c.modelId == widget.initialModelId)
+          .firstOrNull;
+      Future.microtask(() {
+        if (!mounted) return;
+        if (match != null) {
+          widget.controller.selectPlaygroundConversation(match.id);
+        } else {
+          widget.controller.clearActivePlaygroundConversation();
+        }
+      });
+    } else {
+      _syncFromActiveConversation();
+    }
+  }
+
+  void _syncDefaultsForActiveModel() {
+    final model = _activeModel;
+    if (model == null) return;
+    final caps = ModelCapabilitiesResolver.resolve(
+      model,
+      connection: _connectionFor(model),
+    );
+    _temperature = caps.defaultTemperature;
+    _topP = caps.defaultTopP;
+    _maxTokens = caps.defaultMaxTokens;
+    _reasoningEffort = caps.defaultReasoningEffort;
+    _syncImageDefaultsForModel(model);
   }
 
   @override
   void didUpdateWidget(covariant ModelPlaygroundView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialModelId != widget.initialModelId &&
+        widget.initialModelId != null) {
+      _selectedModelId = widget.initialModelId;
+    }
     final oldConv = oldWidget.hub.playgroundConversations
         .where((c) => c.id == oldWidget.hub.activePlaygroundConvId)
         .firstOrNull;
@@ -192,18 +236,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   void _syncFromActiveConversation() {
     final conv = _activeConversation;
     if (conv == null) {
-      final model = _activeModel;
-      if (model != null) {
-        final caps = ModelCapabilitiesResolver.resolve(
-          model,
-          connection: _connectionFor(model),
-        );
-        _temperature = caps.defaultTemperature;
-        _topP = caps.defaultTopP;
-        _maxTokens = caps.defaultMaxTokens;
-        _reasoningEffort = caps.defaultReasoningEffort;
-        _syncImageDefaultsForModel(model);
-      }
+      _syncDefaultsForActiveModel();
       return;
     }
     _selectedModelId = conv.modelId;
@@ -224,6 +257,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     _sysPromptCtrl.dispose();
     _imgNegPromptCtrl.dispose();
     _imgSeedCtrl.dispose();
+    _chatSearchCtrl.dispose();
     _chatScrollCtrl.dispose();
     super.dispose();
   }
@@ -466,12 +500,15 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                         agentId: rootAgent.id,
                         name: n,
                         endpoint: u,
-                        transport: 'Streamable HTTP',
-                        status: 'Configured',
+                        transport: 'streamable_http',
+                        status: 'disconnected',
                         toolsSummary: 'Pending discovery',
                         enabled: true,
                       ),
                     );
+                    if (mounted) {
+                      ref.invalidate(agentResourcesProvider(rootAgent.id));
+                    }
                     if (ctx.mounted) Navigator.of(ctx).pop();
                   },
             child: const Text('Save MCP'),
@@ -610,6 +647,15 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       return;
     }
 
+    final activeUserName = ref.read(appPrefsProvider).displayName;
+    final openingGreeting = widget.hub.activePlaygroundMessages.isEmpty
+        ? AnticChatWelcomeView.cachedGreetingText(
+            cacheKey:
+                'pg:${widget.workspace.id}:${model.id}:${widget.hub.activePlaygroundConvId ?? 'new'}',
+            userName: activeUserName,
+          )
+        : null;
+    AnticChatWelcomeView.invalidateCachePrefix('pg:${widget.workspace.id}:');
     await widget.controller.sendPlaygroundPrompt(
       model: model,
       prompt: text,
@@ -621,9 +667,10 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       attachments: toSend,
       mode: _mode,
       workspaceRootPath: wsRoot,
-      userName: ref.read(appPrefsProvider).displayName,
+      userName: activeUserName,
       workspaceName: widget.workspace.name,
       imageParams: imgParams,
+      openingGreeting: openingGreeting,
     );
   }
 
@@ -656,6 +703,23 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(
+      workspaceSpeechControllerProvider(widget.workspace.id)
+          .select((s) => s.lastError),
+      (prev, next) {
+        if (next != null && next.trim().isNotEmpty && next != prev && mounted) {
+          final spCtrl = ref.read(
+            workspaceSpeechControllerProvider(widget.workspace.id).notifier,
+          );
+          AnticToast.showError(
+            context,
+            next,
+            title: 'Voice & Speech',
+            onDismiss: spCtrl.clearError,
+          );
+        }
+      },
+    );
     final model = _activeModel;
     final conn = _connectionFor(model);
     final caps = model == null
@@ -677,7 +741,12 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
             providers: widget.hub.providers,
           );
 
-    final convs = widget.hub.playgroundConversations;
+    final searchQuery = _chatSearchCtrl.text.trim().toLowerCase();
+    final convs = searchQuery.isEmpty
+        ? widget.hub.playgroundConversations
+        : widget.hub.playgroundConversations
+              .where((c) => c.title.toLowerCase().contains(searchQuery))
+              .toList(growable: false);
 
     final isImageModel =
         caps.supports(ModelModalityCapability.imageGeneration);
@@ -930,6 +999,43 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   ],
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(Gap.sm, 0, Gap.sm, Gap.xs),
+                child: TextField(
+                  key: const ValueKey('model-chats-search'),
+                  controller: _chatSearchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(fontSize: 12),
+                  decoration: InputDecoration(
+                    hintText: 'Search chats…',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    prefixIcon: const Icon(Icons.search_rounded, size: 15),
+                    prefixIconConstraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 28,
+                    ),
+                    suffixIcon: _chatSearchCtrl.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.close_rounded, size: 14),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 26,
+                              minHeight: 26,
+                            ),
+                            onPressed: () {
+                              _chatSearchCtrl.clear();
+                              setState(() {});
+                            },
+                          ),
+                  ),
+                ),
+              ),
               const Divider(height: 1),
               Expanded(
                 child: convs.isEmpty
@@ -937,7 +1043,9 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                         child: Padding(
                           padding: const EdgeInsets.all(Gap.md),
                           child: Text(
-                            'No chats yet.',
+                            searchQuery.isEmpty
+                                ? 'No chats yet.'
+                                : 'No matching chats.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 12,
@@ -948,9 +1056,12 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                       )
                     : Material(
                         type: MaterialType.transparency,
-                        child: ListView.builder(
-                          scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                        child: AnticInfiniteScrollList(
+                          key: const ValueKey('model-previous-chats-list'),
                           itemCount: convs.length,
+                          pageSize: 25,
+                          cacheExtent: 160,
+                          resetKey: '${model?.id ?? 'all'}::$searchQuery',
                           itemBuilder: (context, i) {
                             final c = convs[i];
                             final active =
@@ -1070,6 +1181,17 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
             children: [
               Column(
                 children: [
+                  if (widget.hub.activePlaygroundConvId != null)
+                    AnticTaskUsageHeader(
+                      taskId: widget.hub.activePlaygroundConvId!,
+                      fallbackTitle: widget.hub.playgroundConversations
+                              .where(
+                                (c) => c.id == widget.hub.activePlaygroundConvId,
+                              )
+                              .firstOrNull
+                              ?.title ??
+                          (model?.name ?? 'Model Playground'),
+                    ),
                   // Inline Tool Approval Prompt (only when destructive/privileged/network action needs approval)
                   if (widget.hub.pendingApproval != null)
                     _ToolApprovalBanner(
@@ -1124,15 +1246,18 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                               ),
                             ),
                           ),
-                          InkWell(
-                            onTap: widget.controller.clearPlaygroundError,
-                            borderRadius: BorderRadius.circular(4),
-                            child: Padding(
-                              padding: const EdgeInsets.all(2),
-                              child: Icon(
-                                Icons.close_rounded,
-                                size: 14,
-                                color: AnticColors.textMuted,
+                          Tooltip(
+                            message: 'Dismiss error',
+                            child: InkWell(
+                              onTap: widget.controller.clearPlaygroundError,
+                              borderRadius: BorderRadius.circular(4),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 14,
+                                  color: AnticColors.textMuted,
+                                ),
                               ),
                             ),
                           ),
@@ -1204,6 +1329,28 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                             widget.workspace.id,
                           ).notifier,
                         );
+                        final activeCid = widget.hub.activePlaygroundConvId;
+                        final taskUsage = activeCid == null
+                            ? null
+                            : ref
+                                .watch(
+                                  taskUsageSummaryProvider((
+                                    taskId: activeCid,
+                                    fallbackTitle:
+                                        model?.name ?? 'Model Playground',
+                                  )),
+                                )
+                                .asData
+                                ?.value;
+                        final usageByMsgId = <String, List<AiUsageRecord>>{};
+                        if (taskUsage != null) {
+                          for (final rec in taskUsage.records) {
+                            final mid = rec.messageId;
+                            if (mid != null && mid.isNotEmpty) {
+                              (usageByMsgId[mid] ??= []).add(rec);
+                            }
+                          }
+                        }
                         final items = <AnticChatMessageItem>[
                           for (final m in msgs)
                             AnticChatMessageItem(
@@ -1212,11 +1359,23 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                               content: m.content,
                               modelLabel: m.modelRef,
                               explicitThinking: m.reasoningText,
+                              usageWidget:
+                                  (usageByMsgId[m.id]?.isNotEmpty ?? false)
+                                      ? AnticMessageUsageBadge(
+                                          records: usageByMsgId[m.id]!,
+                                        )
+                                      : null,
                               isSpeaking:
                                   speech.activeSpeakingMessageId == m.id &&
                                       speech.isSpeaking,
+                              playbackDebugMeta:
+                                  speech.routingConfig.showPlaybackDebugTag &&
+                                          speech.activePlaybackMeta?.messageId ==
+                                              m.id
+                                      ? speech.activePlaybackMeta
+                                      : null,
                               ttsTooltip:
-                                  'Read aloud (${speech.defaultTtsConnection?.name ?? 'TTS'})',
+                                  'Read aloud (${speech.defaultTtsConnection?.name ?? 'Adaptive TTS'})',
                               onSpeak: speech.isVoiceEnabled
                                   ? () => speechCtrl.speakMessage(
                                         messageId: m.id,
@@ -1224,75 +1383,17 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       )
                                   : null,
                               onStopSpeaking: speechCtrl.stopSpeaking,
-                              userFooter: m.attachments.isNotEmpty
-                                  ? Wrap(
-                                      spacing: 6,
-                                      runSpacing: 6,
-                                      children: [
-                                        for (final a in m.attachments)
-                                          ActionChip(
-                                            tooltip: 'Download ${a.name}',
-                                            avatar: a.kind ==
-                                                        PlaygroundAttachmentKind
-                                                            .image &&
-                                                    RemoteAwareImage.canDisplay(
-                                                      a.path,
-                                                      widget.workspace,
-                                                    )
-                                                ? ClipRRect(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          4,
-                                                        ),
-                                                    child: RemoteAwareImage(
-                                                      path: a.path,
-                                                      workspace:
-                                                          widget.workspace,
-                                                      width: 18,
-                                                      height: 18,
-                                                      fit: BoxFit.cover,
-                                                      fallbackHeight: 18,
-                                                      fallbackIconSize: 13,
-                                                    ),
-                                                  )
-                                                : Icon(
-                                                    switch (a.kind) {
-                                                      PlaygroundAttachmentKind
-                                                          .image =>
-                                                        Icons.image_outlined,
-                                                      PlaygroundAttachmentKind
-                                                          .audio =>
-                                                        Icons
-                                                            .audiotrack_rounded,
-                                                      PlaygroundAttachmentKind
-                                                          .document =>
-                                                        a.mimeType.startsWith(
-                                                              'video/',
-                                                            )
-                                                            ? Icons
-                                                                  .movie_outlined
-                                                            : Icons
-                                                                  .attach_file_rounded,
-                                                    },
-                                                    size: 13,
-                                                  ),
-                                            label: Text(
-                                              a.name,
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                              ),
-                                            ),
-                                            onPressed: () async {
-                                              await RemoteAwareImage
-                                                  .saveOrDownloadFile(
-                                                    ref: ref,
-                                                    workspace: widget.workspace,
-                                                    path: a.path,
-                                                    suggestedName: a.name,
-                                                  );
-                                            },
-                                          ),
-                                      ],
+                              userTopWidget: m.role == 'user' && m.attachments.isNotEmpty
+                                  ? AnticMessageAttachmentsStrip(
+                                      attachments: m.attachments,
+                                      workspace: widget.workspace,
+                                      onTapFile: (a) =>
+                                          RemoteAwareImage.saveOrDownloadFile(
+                                        ref: ref,
+                                        workspace: widget.workspace,
+                                        path: a.path,
+                                        suggestedName: a.name,
+                                      ),
                                     )
                                   : null,
                               assistantTopWidget: m.toolEvents.isNotEmpty
@@ -1340,6 +1441,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                             userName: ref
                                 .watch(appPrefsProvider)
                                 .displayName,
+                            modelLabel: model?.name,
                             recentConversationTitles: [
                               for (final c
                                   in widget.hub.playgroundConversations)
@@ -1372,7 +1474,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                           customStreamingBody:
                               (isImageModel ||
                                       isVideoOnlyModel ||
-                                      widget.hub.liveToolTimeline.isNotEmpty)
+                                      widget.hub.liveToolTimeline.isNotEmpty ||
+                                      widget.hub.streamingMediaStatus != null)
                                   ? _buildStreamingBubble(
                                       streamingText,
                                       model?.name ?? '',
@@ -1399,36 +1502,166 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                           widget.workspace.id,
                         ).notifier,
                       );
-                      if (sp.isRecording) {
-                        return Container(
-                          padding: const EdgeInsets.all(Gap.sm),
-                          decoration: BoxDecoration(
-                            color: AnticColors.surfaceRaised,
-                            border: Border(
-                              top: BorderSide(color: AnticColors.hairline),
+                      const pgVoiceKey = 'playground';
+                      if (sp.isVoiceSessionActive &&
+                          sp.voiceSessionTargetKey == pgVoiceKey) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            Gap.md,
+                            Gap.xs,
+                            Gap.md,
+                            Gap.md,
+                          ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 760),
+                              child: AnticLiveVoiceDock(
+                                phase: sp.voiceSessionPhase,
+                                muted: sp.voiceSessionMuted,
+                                liveTranscript: sp.liveTranscript,
+                                detectedLanguage: sp.detectedSttLanguage,
+                                playbackDebugMeta:
+                                    sp.routingConfig.showPlaybackDebugTag
+                                        ? sp.activePlaybackMeta
+                                        : null,
+                                sttDebugMeta:
+                                    sp.routingConfig.showPlaybackDebugTag
+                                        ? sp.activeSttMeta
+                                        : null,
+                                audioLevels: sp.audioLevels,
+                                controller: _draftCtrl,
+                                onAttach: _pickAttachments,
+                                onToggleMute: spCtrl.toggleVoiceSessionMute,
+                                onEndSession: spCtrl.stopVoiceSession,
+                                onSendTyped: () {
+                                  spCtrl.markVoiceSessionThinking(pgVoiceKey);
+                                  unawaited(_send());
+                                },
+                              ),
                             ),
                           ),
-                          child: LiveVoiceBar(
-                            liveTranscript: sp.liveTranscript,
-                            audioLevels: sp.audioLevels,
-                            onCancel: spCtrl.cancelRecording,
-                            onStop: () async {
-                              final text = await spCtrl.stopAndTranscribe();
-                              if (text != null && text.isNotEmpty && mounted) {
-                                final cur = _draftCtrl.text.trim();
-                                _draftCtrl.text =
-                                    cur.isEmpty ? text : '$cur $text';
-                              }
-                            },
-                            onSend: () async {
-                              final text = await spCtrl.stopAndTranscribe();
-                              if (text != null && text.isNotEmpty && mounted) {
-                                final cur = _draftCtrl.text.trim();
-                                _draftCtrl.text =
-                                    cur.isEmpty ? text : '$cur $text';
-                                await _send();
-                              }
-                            },
+                        );
+                      }
+                      if (sp.isTranscribing) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            Gap.md,
+                            Gap.xs,
+                            Gap.md,
+                            Gap.md,
+                          ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 760),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AnticColors.surfaceRaised,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: AnticColors.emeraldLine,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AnticColors.emerald,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Wrap(
+                                        spacing: 8,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            'Transcribing…',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              color: AnticColors.textPrimary,
+                                            ),
+                                          ),
+                                          if (sp
+                                                  .routingConfig
+                                                  .showPlaybackDebugTag &&
+                                              sp.activeSttMeta != null)
+                                            AnticSttDebugTag(
+                                              meta: sp.activeSttMeta!,
+                                              isActive: true,
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Cancel transcription',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 16,
+                                      ),
+                                      onPressed: spCtrl.cancelTranscription,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                      if (sp.isRecording) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            Gap.md,
+                            Gap.xs,
+                            Gap.md,
+                            Gap.md,
+                          ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 760),
+                              child: LiveVoiceBar(
+                                liveTranscript: sp.liveTranscript,
+                                detectedLanguage: sp.detectedSttLanguage,
+                                sttDebugMeta:
+                                    sp.routingConfig.showPlaybackDebugTag
+                                        ? sp.activeSttMeta
+                                        : null,
+                                audioLevels: sp.audioLevels,
+                                onCancel: spCtrl.cancelRecording,
+                                onStop: () async {
+                                  final text = await spCtrl.stopAndTranscribe();
+                                  if (text != null &&
+                                      text.isNotEmpty &&
+                                      mounted) {
+                                    final cur = _draftCtrl.text.trim();
+                                    _draftCtrl.text =
+                                        cur.isEmpty ? text : '$cur $text';
+                                  }
+                                },
+                                onSend: () async {
+                                  final text = await spCtrl.stopAndTranscribe();
+                                  if (text != null &&
+                                      text.isNotEmpty &&
+                                      mounted) {
+                                    final cur = _draftCtrl.text.trim();
+                                    _draftCtrl.text =
+                                        cur.isEmpty ? text : '$cur $text';
+                                    await _send();
+                                  }
+                                },
+                              ),
+                            ),
                           ),
                         );
                       }
@@ -1483,23 +1716,21 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       ),
                                       const SizedBox(height: 6),
                                     ],
-                                    () {
-                                      final livePlan = AnticChangeDiffEngine
-                                          .extractLatestPlan(
-                                        widget.hub.liveToolTimeline,
-                                      );
-                                      if (livePlan.isEmpty) {
-                                        return const SizedBox.shrink();
-                                      }
-                                      return Padding(
+                                    if (sp.routingConfig.showPlaybackDebugTag &&
+                                        sp.activeSttMeta != null &&
+                                        sp.lastTranscription.isNotEmpty)
+                                      Padding(
                                         padding: const EdgeInsets.only(
-                                          bottom: 8,
+                                          bottom: 6,
                                         ),
-                                        child: AnticPlanChecklistCard(
-                                          steps: livePlan,
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: AnticSttDebugTag(
+                                            meta: sp.activeSttMeta!,
+                                            isActive: false,
+                                          ),
                                         ),
-                                      );
-                                    }(),
+                                      ),
                                     AnticChatComposer(
                                       inputKey: const ValueKey(
                                         'playground-input',
@@ -1508,6 +1739,9 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                         'playground-attach',
                                       ),
                                       micKey: const ValueKey('playground-mic'),
+                                      voiceSessionKey: const ValueKey(
+                                        'playground-voice-mode',
+                                      ),
                                       stopKey: const ValueKey(
                                         'playground-stop',
                                       ),
@@ -1535,6 +1769,25 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                             widget.workspace.id,
                                           ),
                                         );
+                                        final rootAgent = studio.agents
+                                                .where(
+                                                  (a) =>
+                                                      a.type ==
+                                                      AgentType
+                                                          .rootOrchestrator,
+                                                )
+                                                .firstOrNull ??
+                                            studio.agents.firstOrNull;
+                                        final rootRes = rootAgent == null
+                                            ? null
+                                            : ref
+                                                .watch(
+                                                  agentResourcesProvider(
+                                                    rootAgent.id,
+                                                  ),
+                                                )
+                                                .asData
+                                                ?.value;
                                         final mentionRefs = <AnticChatMentionRef>[
                                           for (final a in studio.agents)
                                             AnticChatMentionRef(
@@ -1554,12 +1807,63 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                               summary:
                                                   '${m.modelIdentifier} (${m.category.wireName})',
                                             ),
+                                          if (rootRes != null) ...[
+                                            for (final k
+                                                in rootRes.knowledgeFiles)
+                                              AnticChatMentionRef(
+                                                slug: AnticSlashCommandExpander
+                                                    .slugify(k.name),
+                                                kind: 'Knowledge',
+                                                label: k.name,
+                                                summary: k.contentExcerpt
+                                                        .trim()
+                                                        .isNotEmpty
+                                                    ? k.contentExcerpt.trim()
+                                                    : (k.filePath.isNotEmpty
+                                                        ? k.filePath
+                                                        : k.sourceType),
+                                              ),
+                                            for (final s in rootRes.mcpServers)
+                                              AnticChatMentionRef(
+                                                slug: AnticSlashCommandExpander
+                                                    .slugify(s.name),
+                                                kind: 'MCP',
+                                                label: s.name,
+                                                summary:
+                                                    '${s.endpoint} (${s.status})',
+                                              ),
+                                          ],
                                         ];
                                         _draftCtrl.updateMentionSlugs(
                                           mentionRefs.map((r) => r.slug),
                                         );
+                                        if (rootRes != null) {
+                                          _draftCtrl.updateSkillSlugs(
+                                            rootRes.skills
+                                                .where((s) => s.enabled)
+                                                .map(
+                                                  (s) =>
+                                                      AnticSlashCommandExpander
+                                                          .slugify(s.name),
+                                                ),
+                                          );
+                                        }
+                                        if (isImageModel || isVideoOnlyModel) {
+                                          return const <AnticChatCommandItem>[];
+                                        }
                                         return [
                                           ...buildAnticChatCommands(
+                                            skills: [
+                                              for (final s
+                                                  in rootRes?.skills ??
+                                                      const <AgentSkill>[])
+                                                if (s.enabled)
+                                                  (
+                                                    id: s.id,
+                                                    name: s.name,
+                                                    description: s.description,
+                                                  ),
+                                            ],
                                             onNewChat: model == null
                                                 ? null
                                                 : () => unawaited(
@@ -1606,20 +1910,56 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       }(),
                                       onAttachFolder:
                                           _mode == PlaygroundMode.agentic &&
+                                                  !isImageModel &&
+                                                  !isVideoOnlyModel &&
                                                   !widget.hub.isSendingPlayground
                                               ? _attachFolderContext
                                               : null,
                                       onOpenWebContext:
                                           _mode == PlaygroundMode.agentic &&
+                                                  !isImageModel &&
+                                                  !isVideoOnlyModel &&
                                                   !widget.hub.isSendingPlayground
                                               ? _attachWebContext
                                               : null,
                                       onOpenMcpSetup:
                                           _mode == PlaygroundMode.agentic &&
+                                                  !isImageModel &&
+                                                  !isVideoOnlyModel &&
                                                   !widget.hub.isSendingPlayground
                                               ? _openMcpQuickDialog
                                               : null,
-                                      mcpStatusLabel: 'Set up',
+                                      mcpStatusLabel: () {
+                                        final studio = ref.watch(
+                                          studioControllerProvider(
+                                            widget.workspace.id,
+                                          ),
+                                        );
+                                        final rootAgent = studio.agents
+                                                .where(
+                                                  (a) =>
+                                                      a.type ==
+                                                      AgentType
+                                                          .rootOrchestrator,
+                                                )
+                                                .firstOrNull ??
+                                            studio.agents.firstOrNull;
+                                        final mcps = rootAgent == null
+                                            ? const <AgentMcpServer>[]
+                                            : (ref
+                                                    .watch(
+                                                      agentResourcesProvider(
+                                                        rootAgent.id,
+                                                      ),
+                                                    )
+                                                    .asData
+                                                    ?.value
+                                                    .mcpServers ??
+                                                const <AgentMcpServer>[]);
+                                        return mcps.isEmpty
+                                            ? 'Set up'
+                                            : '${mcps.length} active';
+                                      }(),
                                       hintText: model == null
                                           ? 'Register a model in Model Hub first…'
                                           : isImageModel
@@ -1648,6 +1988,23 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                               sp.isTranscribing
                                           ? null
                                           : spCtrl.startRecording,
+                                      onVoiceSessionPressed: model == null ||
+                                              isImageModel ||
+                                              isVideoOnlyModel ||
+                                              sp.isTranscribing
+                                          ? null
+                                          : () => unawaited(
+                                                spCtrl.startVoiceSession(
+                                                  targetKey: pgVoiceKey,
+                                                  onUtterance: (spoken) =>
+                                                      _send(
+                                                        overridePrompt: spoken,
+                                                      ),
+                                                  onInterrupt: widget
+                                                      .controller
+                                                      .cancelPlaygroundStream,
+                                                ),
+                                              ),
                                       onStopPressed: widget
                                           .controller
                                           .cancelPlaygroundStream,
@@ -1687,7 +2044,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                                       children: [
                                                         for (final att
                                                             in _stagedAttachments)
-                                                          _AttachmentChip(
+                                                          AnticAttachmentChip(
                                                             attachment: att,
                                                             workspace:
                                                                 widget.workspace,
@@ -1737,118 +2094,107 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                               message: widget
                                                       .hub
                                                       .isSendingPlayground
-                                                  ? 'Wait for the current response to finish before switching models.'
+                                                  ? 'Switch thinking effort, temperature & model (applies to next turn)'
                                                   : 'Switch model, thinking effort & temperature',
-                                              child: Opacity(
-                                                opacity: widget
-                                                        .hub
-                                                        .isSendingPlayground
-                                                    ? 0.45
-                                                    : 1.0,
-                                                child: InkWell(
-                                                  key: const ValueKey(
-                                                    'playground-settings-trigger',
-                                                  ),
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                  onTap: widget
-                                                          .hub
-                                                          .isSendingPlayground
-                                                      ? null
-                                                      : () => setState(
-                                                            () => _showSettingsPopup =
-                                                                !_showSettingsPopup,
+                                              child: InkWell(
+                                                key: const ValueKey(
+                                                  'playground-settings-trigger',
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                onTap: () => setState(
+                                                  () => _showSettingsPopup =
+                                                      !_showSettingsPopup,
+                                                ),
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 5,
+                                                      ),
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      ProviderLogo(
+                                                        kind: conn?.kind ??
+                                                            (model.format ==
+                                                                    ModelFormat
+                                                                        .ollamaBlob
+                                                                ? ProviderKind
+                                                                    .ollama
+                                                                : ProviderKind
+                                                                    .openaiCompatible),
+                                                        size: 14,
+                                                      ),
+                                                      const SizedBox(
+                                                        width: 6,
+                                                      ),
+                                                      ConstrainedBox(
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                              maxWidth: 160,
+                                                            ),
+                                                        child: Text(
+                                                          model.name,
+                                                          maxLines: 1,
+                                                          overflow:
+                                                              TextOverflow
+                                                                  .ellipsis,
+                                                          style: TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight:
+                                                                FontWeight
+                                                                    .w500,
+                                                            color: AnticColors
+                                                                .textPrimary,
                                                           ),
-                                                  child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.symmetric(
-                                                          horizontal: 8,
-                                                          vertical: 5,
                                                         ),
-                                                    child: Row(
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
-                                                      children: [
-                                                        ProviderLogo(
-                                                          kind: conn?.kind ??
-                                                              (model.format ==
-                                                                      ModelFormat
-                                                                          .ollamaBlob
-                                                                  ? ProviderKind
-                                                                      .ollama
-                                                                  : ProviderKind
-                                                                      .openaiCompatible),
-                                                          size: 14,
-                                                        ),
+                                                      ),
+                                                      if (isImageModel) ...[
                                                         const SizedBox(
                                                           width: 6,
                                                         ),
-                                                        ConstrainedBox(
-                                                          constraints:
-                                                              const BoxConstraints(
-                                                                maxWidth: 160,
-                                                              ),
-                                                          child: Text(
-                                                            model.name,
-                                                            maxLines: 1,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
-                                                            style: TextStyle(
-                                                              fontSize: 12,
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .w500,
-                                                              color: AnticColors
-                                                                  .textPrimary,
-                                                            ),
+                                                        Text(
+                                                          '$_imgAspect · ${_imgSteps}st',
+                                                          style: TextStyle(
+                                                            fontSize: 11,
+                                                            color: AnticColors
+                                                                .textMuted,
                                                           ),
                                                         ),
-                                                        if (isImageModel) ...[
-                                                          const SizedBox(
-                                                            width: 6,
-                                                          ),
-                                                          Text(
-                                                            '$_imgAspect · ${_imgSteps}st',
-                                                            style: TextStyle(
-                                                              fontSize: 11,
-                                                              color: AnticColors
-                                                                  .textMuted,
-                                                            ),
-                                                          ),
-                                                        ] else if (caps
-                                                                .supportsReasoning &&
-                                                            _reasoningEffort
-                                                                .isNotEmpty &&
-                                                            _reasoningEffort !=
-                                                                'Off') ...[
-                                                          const SizedBox(
-                                                            width: 5,
-                                                          ),
-                                                          Text(
-                                                            _reasoningEffort,
-                                                            style: TextStyle(
-                                                              fontSize: 11.5,
-                                                              color: AnticColors
-                                                                  .textMuted,
-                                                            ),
-                                                          ),
-                                                        ],
+                                                      ] else if (caps
+                                                              .supportsReasoning &&
+                                                          _reasoningEffort
+                                                              .isNotEmpty &&
+                                                          _reasoningEffort !=
+                                                              'Off') ...[
                                                         const SizedBox(
-                                                          width: 3,
+                                                          width: 5,
                                                         ),
-                                                        Icon(
-                                                          _showSettingsPopup
-                                                              ? Icons
-                                                                  .keyboard_arrow_up_rounded
-                                                              : Icons
-                                                                  .keyboard_arrow_down_rounded,
-                                                          size: 15,
-                                                          color: AnticColors
-                                                              .textMuted,
+                                                        Text(
+                                                          _reasoningEffort,
+                                                          style: TextStyle(
+                                                            fontSize: 11.5,
+                                                            color: AnticColors
+                                                                .textMuted,
+                                                          ),
                                                         ),
                                                       ],
-                                                    ),
+                                                      const SizedBox(
+                                                        width: 3,
+                                                      ),
+                                                      Icon(
+                                                        _showSettingsPopup
+                                                            ? Icons
+                                                                .keyboard_arrow_up_rounded
+                                                            : Icons
+                                                                .keyboard_arrow_down_rounded,
+                                                        size: 15,
+                                                        color: AnticColors
+                                                            .textMuted,
+                                                      ),
+                                                    ],
                                                   ),
                                                 ),
                                               ),
@@ -1868,9 +2214,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
 
               // Compact Antigravity-Style Model, Effort & Temperature Popup
               // Anchored directly above the centered composer's model selector.
-              if (_showSettingsPopup &&
-                  model != null &&
-                  !widget.hub.isSendingPlayground)
+              if (_showSettingsPopup && model != null)
                 Positioned.fill(
                   child: LayoutBuilder(
                     builder: (context, stackBox) {
@@ -2367,6 +2711,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   }) {
     final liveTools = widget.hub.liveToolTimeline;
     final liveReasoning = widget.hub.streamingPlaygroundReasoning;
+    final llmMediaStatus = widget.hub.streamingMediaStatus;
+    final llmMediaPartial = widget.hub.streamingMediaPartialBase64;
     final isMediaGen = isImageModel || isVideoModel;
     final aspectSpec = _imgAspect.contains('16:9')
         ? 16 / 9
@@ -2384,7 +2730,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
             if (isMediaGen)
-              _MediaGenerationPlaceholderCard(
+              AnticMediaGenerationCard(
                 statusText: text.isNotEmpty
                     ? text
                     : (isVideoModel
@@ -2399,10 +2745,29 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   records: liveTools,
                   isLive: true,
                   onOpenDiff: _openDiffViewer,
-                  showPlanCard: false,
+                  showPlanCard: true,
                   showChangesCard: false,
+                  liveTailWidget: text.trim().isEmpty &&
+                          llmMediaStatus == null &&
+                          widget.hub.pendingApproval == null &&
+                          !liveTools.any(
+                            (r) => r.status == ToolExecutionStatus.running,
+                          )
+                      ? AnticThinkingAccordion(
+                          thinkingText: liveReasoning,
+                          isStreaming: true,
+                          startedAt: widget.hub.activeThinkingStartedAt,
+                        )
+                      : null,
                 ),
                 const SizedBox(height: 6),
+              ],
+              if (llmMediaStatus != null) ...[
+                AnticMediaGenerationCard(
+                  statusText: llmMediaStatus,
+                  partialBase64: llmMediaPartial,
+                ),
+                const SizedBox(height: 8),
               ],
               if (liveReasoning.isNotEmpty && text.trim().isNotEmpty)
                 Padding(
@@ -2664,112 +3029,6 @@ class _ToolApprovalBanner extends StatelessWidget {
   }
 }
 
-class _AttachmentChip extends StatelessWidget {
-  const _AttachmentChip({
-    required this.attachment,
-    required this.workspace,
-    this.onRemove,
-    this.roleBadgeLabel,
-    this.isRoleUnsupported = false,
-  });
-
-  final PlaygroundAttachment attachment;
-  final Workspace workspace;
-  final VoidCallback? onRemove;
-  final String? roleBadgeLabel;
-  final bool isRoleUnsupported;
-
-  @override
-  Widget build(BuildContext context) {
-    final isImage = attachment.kind == PlaygroundAttachmentKind.image;
-    final canPreviewImage =
-        isImage && RemoteAwareImage.canDisplay(attachment.path, workspace);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      decoration: BoxDecoration(
-        color: AnticColors.surfaceRaised,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isRoleUnsupported
-              ? AnticColors.warning.withValues(alpha: 0.7)
-              : AnticColors.hairline,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (canPreviewImage)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: RemoteAwareImage(
-                path: attachment.path,
-                workspace: workspace,
-                width: 26,
-                height: 26,
-                fit: BoxFit.cover,
-                fallbackHeight: 26,
-                fallbackIconSize: 16,
-              ),
-            )
-          else
-            Icon(
-              switch (attachment.kind) {
-                PlaygroundAttachmentKind.image => Icons.image_outlined,
-                PlaygroundAttachmentKind.document => Icons.description_outlined,
-                PlaygroundAttachmentKind.audio => Icons.audiotrack_rounded,
-              },
-              size: 16,
-              color: AnticColors.emerald,
-            ),
-          const SizedBox(width: 6),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 160),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  attachment.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11),
-                ),
-                Text(
-                  roleBadgeLabel != null
-                      ? '${attachment.formattedSize} · $roleBadgeLabel'
-                      : attachment.formattedSize,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    color: isRoleUnsupported
-                        ? AnticColors.warning
-                        : roleBadgeLabel != null
-                            ? AnticColors.emerald
-                            : AnticColors.textMuted,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (onRemove != null) ...[
-            const SizedBox(width: 4),
-            InkWell(
-              onTap: onRemove,
-              child: Icon(
-                Icons.close_rounded,
-                size: 14,
-                color: AnticColors.textMuted,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
 /// Compact Antigravity-style popup containing ONLY Model selection,
 /// model-native Reasoning Effort (when supported), and Temperature.
 class _BottomRightModelSettingsPopup extends StatefulWidget {
@@ -2895,23 +3154,27 @@ class _BottomRightModelSettingsPopupState
                     ),
                   ),
                   const SizedBox(width: 4),
-                  InkWell(
-                    onTap: widget.onClose,
-                    borderRadius: BorderRadius.circular(4),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 14,
-                      color: AnticColors.textMuted,
+                  Tooltip(
+                    message: 'Close settings',
+                    child: InkWell(
+                      onTap: widget.onClose,
+                      borderRadius: BorderRadius.circular(4),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 14,
+                        color: AnticColors.textMuted,
+                      ),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 190),
-                child: ListView.builder(
-                  shrinkWrap: true,
+              SizedBox(
+                height: (widget.allModels.length * 46.0).clamp(46.0, 190.0),
+                child: AnticInfiniteScrollList(
                   itemCount: widget.allModels.length,
+                  pageSize: 25,
+                  cacheExtent: 140,
                   itemBuilder: (ctx, i) {
                     final m = widget.allModels[i];
                     final selected = m.id == widget.activeModel.id;
@@ -3317,311 +3580,20 @@ class _BottomRightModelSettingsPopupState
             flyoutCaps.supportsReasoning)
           Padding(
             padding: const EdgeInsets.only(left: 6),
-            child: Material(
-              color: AnticColors.obsidian,
-              elevation: 14,
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                key: const ValueKey('thinking-effort-flyout'),
-                width: 168,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AnticColors.emeraldLine),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Thinking effort',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                                color: AnticColors.textMuted,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Tooltip(
-                            message:
-                                'Controls how deeply ${flyoutModel.name} reasons before answering.',
-                            child: Icon(
-                              Icons.info_outline_rounded,
-                              size: 13,
-                              color: AnticColors.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    for (final level in flyoutCaps.supportedReasoningEfforts)
-                      Builder(
-                        builder: (context) {
-                          final isSelectedModel =
-                              flyoutModel.id == widget.activeModel.id;
-                          final currentEffort = isSelectedModel
-                              ? (widget.reasoningEffort.isEmpty
-                                  ? 'Medium'
-                                  : widget.reasoningEffort)
-                              : 'Medium';
-                          final isCurrent =
-                              currentEffort.toLowerCase() ==
-                              level.toLowerCase();
-                          return InkWell(
-                            key: ValueKey(
-                              'effort-option-${level.toLowerCase()}',
-                            ),
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () {
-                              widget.onSelectModelAndEffort(
-                                flyoutModel,
-                                level,
-                              );
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(8),
-                                color: isCurrent
-                                    ? AnticColors.mutedEmerald.withValues(
-                                        alpha: 0.28,
-                                      )
-                                    : null,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      level,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: isCurrent
-                                            ? FontWeight.w600
-                                            : FontWeight.normal,
-                                        color: AnticColors.textPrimary,
-                                      ),
-                                    ),
-                                  ),
-                                  if (isCurrent)
-                                    Icon(
-                                      Icons.check_rounded,
-                                      size: 14,
-                                      color: AnticColors.emerald,
-                                    ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                  ],
-                ),
-              ),
+            child: AnticThinkingEffortMenu(
+              options: flyoutCaps.supportedReasoningEfforts,
+              selectedOption: flyoutModel.id == widget.activeModel.id
+                  ? (widget.reasoningEffort.isEmpty
+                      ? 'Medium'
+                      : widget.reasoningEffort)
+                  : 'Medium',
+              tooltipMessage:
+                  'Controls how deeply ${flyoutModel.name} reasons before answering.',
+              onSelected: (level) =>
+                  widget.onSelectModelAndEffort(flyoutModel, level),
             ),
           ),
       ],
-    );
-  }
-}
-
-/// Animated shimmering aurora-gradient placeholder canvas displayed in chat
-/// while an image or video is being generated.
-class _MediaGenerationPlaceholderCard extends StatefulWidget {
-  const _MediaGenerationPlaceholderCard({
-    required this.statusText,
-    required this.isVideo,
-    required this.aspectRatio,
-  });
-
-  final String statusText;
-  final bool isVideo;
-  final double aspectRatio;
-
-  @override
-  State<_MediaGenerationPlaceholderCard> createState() =>
-      _MediaGenerationPlaceholderCardState();
-}
-
-class _MediaGenerationPlaceholderCardState
-    extends State<_MediaGenerationPlaceholderCard>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 6500),
-    )..repeat();
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  double? _extractProgress(String text) {
-    final m = RegExp(r'\((\d{1,3})%\)').firstMatch(text);
-    if (m == null) return null;
-    final pct = int.tryParse(m.group(1) ?? '');
-    if (pct == null) return null;
-    return (pct / 100.0).clamp(0.0, 1.0);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    AnticColors.of(context);
-    final ratio = widget.aspectRatio.clamp(0.55, 1.85);
-    final width = ratio >= 1.0 ? 340.0 : (340.0 * ratio).clamp(210.0, 340.0);
-    final height = (width / ratio).clamp(190.0, 360.0);
-    final progress = _extractProgress(widget.statusText);
-    final cleanLabel = widget.statusText
-        .replaceAll(RegExp(r'\s*\(\d{1,3}%\)'), '')
-        .trim();
-
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (context, _) {
-        // Strictly two-color Google Flow–style ambient mist: dark obsidian
-        // canvas + two soft circular emerald light lobes drifting seamlessly
-        // on continuous periodic orbits (identical at t=0 and t=1).
-        final theta = _ctrl.value * 2 * pi;
-        final orb1 = Alignment(
-          cos(theta) * 0.65,
-          0.15 + sin(theta) * 0.55,
-        );
-        final orb2 = Alignment(
-          cos(theta + pi) * 0.60,
-          -0.10 + sin(theta + pi) * 0.50,
-        );
-
-        return Container(
-          key: const ValueKey('media-generation-loading-canvas'),
-          width: width,
-          height: height,
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            color: AnticColors.obsidian,
-            border: Border.all(
-              color: AnticColors.hairline.withValues(alpha: 0.7),
-            ),
-          ),
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      center: orb1,
-                      radius: 0.95,
-                      colors: [
-                        AnticColors.emerald.withValues(alpha: 0.36),
-                        AnticColors.emerald.withValues(alpha: 0.12),
-                        Colors.transparent,
-                      ],
-                      stops: const [0.0, 0.50, 1.0],
-                    ),
-                  ),
-                ),
-              ),
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      center: orb2,
-                      radius: 0.85,
-                      colors: [
-                        AnticColors.emerald.withValues(alpha: 0.24),
-                        AnticColors.emerald.withValues(alpha: 0.06),
-                        Colors.transparent,
-                      ],
-                      stops: const [0.0, 0.55, 1.0],
-                    ),
-                  ),
-                ),
-              ),
-              // Subtle top-left media icon (Google Flow layout)
-              Positioned(
-                top: 12,
-                left: 12,
-                child: Icon(
-                  widget.isVideo
-                      ? Icons.movie_creation_outlined
-                      : Icons.image_outlined,
-                  size: 16,
-                  color: AnticColors.textPrimary.withValues(alpha: 0.75),
-                ),
-              ),
-              // Clean bottom-left percentage & stage (Google Flow layout)
-              Positioned(
-                left: 14,
-                right: 14,
-                bottom: 12,
-                child: Row(
-                  children: [
-                    if (progress != null)
-                      Text(
-                        '${(progress * 100).round()}%',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: AnticColors.textPrimary,
-                        ),
-                      )
-                    else
-                      Expanded(
-                        child: Text(
-                          cleanLabel.isEmpty ? 'Queued' : cleanLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: AnticColors.textPrimary,
-                          ),
-                        ),
-                      ),
-                    if (progress != null && cleanLabel.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          cleanLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: AnticColors.textSecondary.withValues(
-                              alpha: 0.85,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

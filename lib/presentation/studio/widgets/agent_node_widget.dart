@@ -238,12 +238,19 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Transform.rotate(
-                            angle: widget.pulseProgress * math.pi * 2,
-                            child: Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 10,
-                              color: AnticColors.emerald,
+                          Opacity(
+                            opacity: 0.55 + 0.45 * breath,
+                            child: Transform.scale(
+                              scale: 0.84 + 0.24 * breath,
+                              child: Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 10.5,
+                                color: Color.lerp(
+                                  AnticColors.emerald,
+                                  AnticColors.softEmerald,
+                                  breath,
+                                ),
+                              ),
                             ),
                           ),
                           const SizedBox(width: 4),

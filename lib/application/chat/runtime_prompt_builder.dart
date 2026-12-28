@@ -103,7 +103,11 @@ class AnticRuntimePromptBuilder {
         'Never invent or assume what this platform or workspace contains—call '
         '`antic_discover_platform` (and workspace file tools when applicable) '
         'to inspect live capabilities, APIs, agents, models, and settings, and '
-        'use the `antic_manage_*` tools to configure them directly when asked.';
+        'use the `antic_manage_*` tools to configure them directly when asked. '
+        'Brain & model switching (EXPLICIT ONLY): You CAN update your own or another agent\'s Brain '
+        '(`primaryModelId`, `modelName`, `provider`, `fallbackModel`, `temperature`, `topP`, `maxTokens`, `reasoningMode`, etc.) '
+        'or switch an active Model Playground chat\'s `modelId` ONLY when the user EXPLICITLY asks to change the brain, model, or brain parameters. '
+        'NEVER change your own Brain or primary model implicitly, autonomously, or speculatively when not explicitly asked.';
   }
 
   /// Composes the full Model Playground Agentic Mode system prompt using the

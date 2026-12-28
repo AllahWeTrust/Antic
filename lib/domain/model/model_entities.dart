@@ -318,7 +318,7 @@ class ModelPlaygroundConversation {
     this.topP = 0.95,
     this.maxTokens = 2048,
     this.reasoningEffort = '',
-    this.mode = PlaygroundMode.rawModel,
+    this.mode = PlaygroundMode.agentic,
     required this.updatedAt,
   });
 

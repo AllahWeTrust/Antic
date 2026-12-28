@@ -220,11 +220,46 @@ class HardwareScaleConfig {
 
   factory HardwareScaleConfig.fromJson(Map<String, dynamic> j) =>
       HardwareScaleConfig(
-        extraMemoryGb: (j['extraMemoryGb'] as num?)?.toDouble() ?? 0.0,
-        vramOverrideGb: (j['vramOverrideGb'] as num?)?.toDouble() ?? 0.0,
-        ramBudgetPercent:
-            ((j['ramBudgetPercent'] as num?)?.toInt() ?? 85).clamp(50, 100),
+        extraMemoryGb: ((j['extraMemoryGb'] ??
+                    j['extra_memory_gb'] ??
+                    j['maxRamGb'] ??
+                    j['max_ram_gb']) as num?)
+                ?.toDouble() ??
+            0.0,
+        vramOverrideGb: ((j['vramOverrideGb'] ??
+                    j['vram_override_gb'] ??
+                    j['maxVramGb'] ??
+                    j['max_vram_gb']) as num?)
+                ?.toDouble() ??
+            0.0,
+        ramBudgetPercent: (((j['ramBudgetPercent'] ??
+                        j['ram_budget_percent'] ??
+                        j['memoryLimitPercent']) as num?)
+                    ?.toInt() ??
+                85)
+            .clamp(50, 100),
       );
+
+  /// Merges partial JSON overrides onto this config so unspecified sliders
+  /// keep their current values instead of resetting to defaults.
+  HardwareScaleConfig mergeJson(Map<String, dynamic> j) {
+    final extra = j['extraMemoryGb'] ??
+        j['extra_memory_gb'] ??
+        j['maxRamGb'] ??
+        j['max_ram_gb'];
+    final vram = j['vramOverrideGb'] ??
+        j['vram_override_gb'] ??
+        j['maxVramGb'] ??
+        j['max_vram_gb'];
+    final pct = j['ramBudgetPercent'] ??
+        j['ram_budget_percent'] ??
+        j['memoryLimitPercent'];
+    return copyWith(
+      extraMemoryGb: extra is num ? extra.toDouble() : null,
+      vramOverrideGb: vram is num ? vram.toDouble() : null,
+      ramBudgetPercent: pct is num ? pct.toInt() : null,
+    );
+  }
 }
 
 enum HardwareFitLevel {
@@ -426,11 +461,32 @@ class RuntimeVersionPreferences {
 
   factory RuntimeVersionPreferences.fromJson(Map<String, dynamic> j) =>
       RuntimeVersionPreferences(
-        autoUpdate: j['autoUpdate'] != false,
-        diffusersVersion: j['diffusersVersion']?.toString() ?? 'latest',
-        transformersVersion: j['transformersVersion']?.toString() ?? 'latest',
-        torchVersion: j['torchVersion']?.toString() ?? 'latest',
+        autoUpdate: (j['autoUpdate'] ?? j['auto_update']) != false,
+        diffusersVersion:
+            (j['diffusersVersion'] ?? j['diffusers_version'])?.toString() ??
+            'latest',
+        transformersVersion:
+            (j['transformersVersion'] ?? j['transformers_version'])
+                ?.toString() ??
+            'latest',
+        torchVersion:
+            (j['torchVersion'] ?? j['torch_version'])?.toString() ?? 'latest',
       );
+
+  /// Merges partial JSON overrides onto this preferences object so toggling
+  /// one flag (e.g. `autoUpdate`) never wipes pinned package versions.
+  RuntimeVersionPreferences mergeJson(Map<String, dynamic> j) {
+    final auto = j['autoUpdate'] ?? j['auto_update'];
+    final diff = j['diffusersVersion'] ?? j['diffusers_version'];
+    final trans = j['transformersVersion'] ?? j['transformers_version'];
+    final torch = j['torchVersion'] ?? j['torch_version'];
+    return copyWith(
+      autoUpdate: auto is bool ? auto : null,
+      diffusersVersion: diff?.toString().trim(),
+      transformersVersion: trans?.toString().trim(),
+      torchVersion: torch?.toString().trim(),
+    );
+  }
 }
 
 /// Dependency package plan selected for a specific hardware target.
@@ -485,6 +541,8 @@ class RuntimeDependencyPlan {
       _spec('accelerate', accelerateVersion),
       _spec('safetensors', safetensorsVersion),
       'pillow',
+      'imageio',
+      'imageio-ffmpeg',
       'sentencepiece',
       'protobuf',
       if (backend.isCuda) 'bitsandbytes',

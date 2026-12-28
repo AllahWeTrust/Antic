@@ -10,6 +10,7 @@ import '../infrastructure/network/http_client.dart';
 import '../infrastructure/persistence/app_database.dart';
 import '../infrastructure/persistence/drift_app_prefs_store.dart';
 import '../infrastructure/speech/drift_speech_repository.dart';
+import '../infrastructure/usage/drift_usage_repository.dart';
 import '../infrastructure/workspace/demo_workspace_seeder.dart';
 import '../infrastructure/workspace/drift_workspace_repository.dart';
 import '../infrastructure/workspace/http_remote_workspace_gateway.dart';
@@ -25,6 +26,7 @@ Future<List<Override>> bootstrap() async {
   final agentRepository = SyncingAgentRepository(DriftAgentRepository(db));
   final modelRepository = SyncingModelRepository(DriftModelRepository(db));
   final speechRepository = SyncingSpeechRepository(DriftSpeechRepository(db));
+  final usageRepository = SyncingUsageRepository(DriftUsageRepository(db));
 
   // Never seed mock workspaces by default. Only seed when explicitly opted-in
   // for development/virtualization testing via --dart-define.
@@ -43,6 +45,7 @@ Future<List<Override>> bootstrap() async {
     agentRepositoryProvider.overrideWithValue(agentRepository),
     modelRepositoryProvider.overrideWithValue(modelRepository),
     speechRepositoryProvider.overrideWithValue(speechRepository),
+    usageRepositoryProvider.overrideWithValue(usageRepository),
     localWorkspaceStorageProvider.overrideWithValue(
       createLocalWorkspaceStorage(),
     ),

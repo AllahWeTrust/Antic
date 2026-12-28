@@ -16,12 +16,15 @@ import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
+import '../../../core/widgets/antic_toast.dart';
+import '../../../domain/speech/speech_routing.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../domain/workspace/workspace_manifest.dart';
 import '../../auth/web_auth_gate.dart';
 import 'managed_runtime_section.dart';
+import 'voice_speech_settings_view.dart';
 
 /// Global App Settings screen:
 /// - User Profile (name, default Adam)
@@ -287,7 +290,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                       ),
                       const SizedBox(height: Gap.xs),
                       Text(
-                        'ANTIC manages inference runtimes automatically under the hood. Inspect status, hardware compatibility, logs, repair, or uninstall here.',
+                        'Inspect status, hardware, logs, or repair runtimes.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                       const SizedBox(height: Gap.md),
@@ -304,6 +307,13 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                   ),
                 ),
                 const SizedBox(height: Gap.lg),
+                if (widget.workspace == null) ...[
+                  const VoiceSpeechSettingsView(
+                    workspaceId: kGlobalSpeechScopeId,
+                    mode: SpeechSettingsMode.globalHub,
+                  ),
+                  const SizedBox(height: Gap.lg),
+                ],
               ],
 
               // 6. Settings & Workspace Configuration Export / Import
@@ -410,6 +420,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                       ),
                       const Spacer(),
                       IconButton(
+                        tooltip: 'Close',
                         icon: const Icon(Icons.close_rounded, size: 18),
                         onPressed: () => Navigator.of(ctx).pop(),
                       ),
@@ -995,6 +1006,14 @@ class _RemoteAccessAndTrayCardState
     final host = ref.watch(localHostControllerProvider);
     if (!host.isSupported) return const SizedBox.shrink();
     final ctrl = ref.read(localHostControllerProvider.notifier);
+    ref.listen<String?>(
+      localHostControllerProvider.select((h) => h.lastError),
+      (prev, next) {
+        if (next != null && next.trim().isNotEmpty && next != prev && mounted) {
+          AnticToast.showError(context, next, title: 'Host Server');
+        }
+      },
+    );
 
     return Padding(
       padding: const EdgeInsets.only(bottom: Gap.lg),
@@ -1020,7 +1039,7 @@ class _RemoteAccessAndTrayCardState
             ),
             const SizedBox(height: Gap.xs),
             Text(
-              'Host this ANTIC instance over HTTP or expose it securely to the internet via Cloudflare Tunnel so you can access all your workspaces and local runtimes from Vercel, any browser, or another ANTIC device.',
+              'Serve this ANTIC instance locally or over Cloudflare Tunnel.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: Gap.md),
@@ -1267,7 +1286,7 @@ class _RemoteAccessAndTrayCardState
                                 ),
                               ),
                               Text(
-                                'Free Quick Tunnels (*.trycloudflare.com) rotate URL on every restart. Set up a Cloudflare Named Tunnel here once for a permanent HTTPS URL.',
+                                'Set up a Cloudflare Named Tunnel for a stable HTTPS URL.',
                                 style: TextStyle(
                                   fontSize: 11,
                                   color: AnticColors.textMuted,
@@ -1375,6 +1394,9 @@ class _RemoteAccessAndTrayCardState
                         labelText: 'Cloudflare Tunnel Token',
                         isDense: true,
                         suffixIcon: IconButton(
+                          tooltip: _showCfToken
+                              ? 'Hide tunnel token'
+                              : 'Show tunnel token',
                           icon: Icon(
                             _showCfToken
                                 ? Icons.visibility_off_outlined

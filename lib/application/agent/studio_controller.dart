@@ -401,10 +401,12 @@ class StudioController extends Notifier<StudioState> {
   StreamSubscription<String>? _remoteAppliedSub;
   StreamSubscription<LiveAgentStreamSnapshot>? _localStreamDeltaSub;
   String? _lastRemoteSyncSig;
+  bool _initialRemotePullDone = false;
   bool _remoteSyncInFlight = false;
   bool _pendingRemotePull = false;
   bool _pendingRemotePush = false;
   bool _awaitingWsPong = false;
+  int _localMutationSeq = 0;
   Workspace? _pendingPullWorkspace;
 
   AgentRepository get _repo => ref.read(agentRepositoryProvider);
@@ -412,13 +414,14 @@ class StudioController extends Notifier<StudioState> {
   @override
   StudioState build() {
     _syncBusSub = WorkspaceSyncBus.instance.stream.listen((changedWsId) {
-      if (changedWsId == workspaceId && ref.mounted) {
+      if ((changedWsId == workspaceId || changedWsId == '*') && ref.mounted) {
         _scheduleRemotePush();
       }
     });
     _remoteAppliedSub =
         WorkspaceSyncBus.instance.remoteAppliedStream.listen((changedWsId) {
       if (changedWsId == workspaceId && ref.mounted && !_remoteSyncInFlight) {
+        ref.read(usageRefreshTickProvider.notifier).bump();
         unawaited(_reloadFromLocalRepo());
       }
     });
@@ -493,30 +496,48 @@ class StudioController extends Notifier<StudioState> {
     prefsStore: ref.read(appPrefsStoreProvider),
     speechRepo: ref.read(speechRepositoryProvider),
     workspaceRepo: ref.read(workspaceRepositoryProvider),
+    usageRepo: ref.read(usageRepositoryProvider),
   );
 
   String? _initialRemoteSyncError;
 
   Future<void> _pullRemoteAgentsIfConnected(Workspace? ws) async {
-    if (ws == null) return;
-    final res = await _syncService.pullFromRemoteDetailed(ws);
-    if (res.outcome == RemoteSyncOutcome.notRemote) {
+    if (ws == null ||
+        (ws.deployment != DeploymentType.custom &&
+            ws.deployment != DeploymentType.cloud)) {
       _initialRemoteSyncError = null;
+      _initialRemotePullDone = true;
       return;
     }
-    if (res.isOk && res.signature != null) {
-      _initialRemoteSyncError = null;
-      _lastRemoteSyncSig = res.signature;
-      if (ref.mounted) {
-        state = state.copyWith(remoteSyncError: () => null);
+    _remoteSyncInFlight = true;
+    try {
+      final res = await _syncService.pullFromRemoteDetailed(ws);
+      if (res.outcome == RemoteSyncOutcome.notRemote) {
+        _initialRemoteSyncError = null;
+        _initialRemotePullDone = true;
+        return;
       }
-      unawaited(_connectRemoteWebSocket(ws));
-    } else {
-      _initialRemoteSyncError = res.errorMessage;
-      if (ref.mounted) {
-        state = state.copyWith(remoteSyncError: () => res.errorMessage);
+      if (res.isOk && res.signature != null) {
+        _initialRemoteSyncError = null;
+        _lastRemoteSyncSig = res.signature;
+        _initialRemotePullDone = true;
+        if (ref.mounted) {
+          state = state.copyWith(remoteSyncError: () => null);
+        }
+        unawaited(_connectRemoteWebSocket(ws));
+      } else {
+        _initialRemoteSyncError = res.errorMessage;
+        if (ref.mounted) {
+          state = state.copyWith(remoteSyncError: () => res.errorMessage);
+        }
+        _scheduleWsReconnect(ws);
       }
-      _scheduleWsReconnect(ws);
+    } finally {
+      _remoteSyncInFlight = false;
+      if (!_initialRemotePullDone) {
+        // Never flush pre-pull local edits over an un-pulled remote workspace.
+        _pendingRemotePush = false;
+      }
     }
   }
 
@@ -654,11 +675,24 @@ class StudioController extends Notifier<StudioState> {
         _pendingRemotePull = false;
         final target = _pendingPullWorkspace ?? ws;
         _pendingPullWorkspace = null;
+        final pullStartSeq = _localMutationSeq;
         final res = await _syncService.pullFromRemoteDetailed(
           target,
           previousSignature: _lastRemoteSyncSig,
+          shouldAbortImport: () =>
+              _localMutationSeq != pullStartSeq ||
+              _remotePushDebounce?.isActive == true ||
+              _pendingRemotePush,
         );
         if (!ref.mounted) return;
+        final abortedForLocal =
+            _localMutationSeq != pullStartSeq ||
+            _remotePushDebounce?.isActive == true ||
+            _pendingRemotePush;
+        if (abortedForLocal) {
+          _pendingRemotePush = true;
+          break;
+        }
         if (res.isOk &&
             res.signature != null &&
             res.signature != _lastRemoteSyncSig) {
@@ -701,9 +735,11 @@ class StudioController extends Notifier<StudioState> {
   /// the host Desktop machine so all connected browsers update immediately.
   void _scheduleRemotePush() {
     if (!ref.mounted) return;
+    _localMutationSeq++;
     ref
         .read(localHostControllerProvider.notifier)
         .notifyWorkspaceChanged(workspaceId);
+    if (!_initialRemotePullDone) return;
     _remotePushDebounce?.cancel();
     _remotePushDebounce = Timer(const Duration(milliseconds: 350), () {
       if (ref.mounted) unawaited(_pushRemoteAgentsIfConnected());
@@ -711,6 +747,7 @@ class StudioController extends Notifier<StudioState> {
   }
 
   Future<void> _pushRemoteAgentsIfConnected() async {
+    if (!_initialRemotePullDone) return;
     if (_remoteSyncInFlight) {
       _pendingRemotePush = true;
       return;
@@ -850,12 +887,41 @@ class StudioController extends Notifier<StudioState> {
       );
       final viewRaw = await _repo.readStudioPref(workspaceId, 'view_mode');
       final secRaw = await _repo.readStudioPref(workspaceId, 'active_section');
+      final customPos = <HierarchyViewMode, Map<String, (double, double)>>{};
+      for (final mode in HierarchyViewMode.values) {
+        final rawPos = await _repo.readStudioPref(
+          workspaceId,
+          'node_positions_${mode.wireName}',
+        );
+        if (rawPos != null && rawPos.trim().isNotEmpty) {
+          try {
+            final decoded = jsonDecode(rawPos);
+            if (decoded is Map) {
+              final map = <String, (double, double)>{};
+              for (final e in decoded.entries) {
+                final v = e.value;
+                if (v is List && v.length >= 2 && v[0] is num && v[1] is num) {
+                  map[e.key.toString()] = (
+                    (v[0] as num).toDouble(),
+                    (v[1] as num).toDouble(),
+                  );
+                } else if (v is Map && v['x'] is num && v['y'] is num) {
+                  map[e.key.toString()] = (
+                    (v['x'] as num).toDouble(),
+                    (v['y'] as num).toDouble(),
+                  );
+                }
+              }
+              customPos[mode] = map;
+            }
+          } catch (_) {}
+        } else {
+          customPos[mode] = const {};
+        }
+      }
       if (!ref.mounted) return;
       final delegationThinking = <String>{
-        for (final d in state.activeDelegations) ...[
-          d.sourceAgentId,
-          d.targetAgentId,
-        ],
+        for (final d in state.activeDelegations) d.targetAgentId,
       };
       final syncedThinking = <String>{
         ...delegationThinking,
@@ -873,6 +939,7 @@ class StudioController extends Notifier<StudioState> {
         agents: liveAgents,
         agentModelLabels: modelLabels,
         relationships: rels,
+        customPositions: customPos,
         thinkingAgentIds: syncedThinking,
         sidebarDock: dockRaw != null ? SidebarDockSide.fromWire(dockRaw) : null,
         sidebarEdgeOffset: double.tryParse(edgeOffsetRaw ?? ''),
@@ -1671,12 +1738,23 @@ class StudioController extends Notifier<StudioState> {
       ...state.customPositions,
       mode: const {},
     };
-    state = state.copyWith(customPositions: nextCustom);
+    final nextAgents = mode == HierarchyViewMode.graph
+        ? [
+            for (final a in state.agents)
+              a.copyWith(posX: () => null, posY: () => null),
+          ]
+        : state.agents;
+    state = state.copyWith(customPositions: nextCustom, agents: nextAgents);
     await _repo.writeStudioPref(
       workspaceId,
       'node_positions_${mode.wireName}',
       '{}',
     );
+    if (mode == HierarchyViewMode.graph) {
+      for (final a in nextAgents) {
+        await _repo.saveAgent(a);
+      }
+    }
     _scheduleRemotePush();
   }
 
@@ -1859,13 +1937,20 @@ class StudioController extends Notifier<StudioState> {
         createdAt: now,
       ),
     );
-    // Trigger live delegation energy pulse + thinking rings on canvas IMMEDIATELY
-    // and keep them pulsing across Radial, Tree, and Graph for the entire
-    // duration while the subordinate agent actually runs!
+    // Trigger a brief (~2.8s) delegation handoff pulse across Radial/Tree/Graph,
+    // then clear the beam automatically so ONLY the target agent shows its live
+    // Thinking halo & badge while executing (never animating delegation nonstop
+    // while the subordinate agent is thinking!).
     final pulseId = _uuid.v4();
+    final wasFromExecuting = _locallyExecutingAgentIds.remove(fromAgentId);
+    _locallyExecutingAgentIds.add(toAgentId);
+    Timer? handoffTimer;
     if (ref.mounted) {
+      final nextThinking = {...state.thinkingAgentIds}
+        ..remove(fromAgentId)
+        ..add(toAgentId);
       state = state.copyWith(
-        thinkingAgentIds: {...state.thinkingAgentIds, fromAgentId, toAgentId},
+        thinkingAgentIds: nextThinking,
         activeDelegations: [
           ...state.activeDelegations,
           ActiveDelegation(
@@ -1876,6 +1961,17 @@ class StudioController extends Notifier<StudioState> {
           ),
         ],
       );
+      handoffTimer = Timer(const Duration(milliseconds: 2800), () {
+        _pulseTimers.remove(handoffTimer);
+        if (!ref.mounted) return;
+        final remaining = state.activeDelegations
+            .where((d) => d.id != pulseId)
+            .toList(growable: false);
+        if (remaining.length != state.activeDelegations.length) {
+          state = state.copyWith(activeDelegations: remaining);
+        }
+      });
+      _pulseTimers.add(handoffTimer);
     }
     if (toAgent != null) {
       await _repo.saveAgent(toAgent.copyWith(status: AgentStatus.active));
@@ -1935,6 +2031,7 @@ class StudioController extends Notifier<StudioState> {
             .read(workspaceRepositoryProvider)
             .findById(workspaceId)
             .catchError((_) => null);
+        final usageSvc = ref.read(aiUsageServiceProvider);
         final turn = await execLayer.runTurn(
           agent: toAgent,
           model: matchedModel,
@@ -1945,6 +2042,12 @@ class StudioController extends Notifier<StudioState> {
           stream: true,
           workspaceName: ws?.name ?? '',
           workspaceAgents: state.agents,
+          usageService: usageSvc,
+          taskId: convId,
+          taskTitle: 'Delegated: ${toAgent.name}',
+          taskCategory: 'delegation',
+          availableModels: models,
+          availableProviders: providers,
         );
         final rawText = turn.finalResponse.text.trim();
         final rawReason = turn.finalResponse.reasoningText.trim();
@@ -1954,15 +2057,24 @@ class StudioController extends Notifier<StudioState> {
         childReplyText = rawText.isNotEmpty
             ? rawText
             : 'Delegated task completed by ${toAgent.name}.';
+        final childMsgId = _uuid.v4();
         await _repo.addMessage(
           AgentMessage(
-            id: _uuid.v4(),
+            id: childMsgId,
             conversationId: convId,
             role: 'assistant',
             content: storedReply.isNotEmpty ? storedReply : childReplyText,
             createdAt: DateTime.now(),
           ),
         );
+        if (turn.recordedUsageIds.isNotEmpty) {
+          await usageSvc.linkRecordsToMessage(
+            recordIds: turn.recordedUsageIds,
+            messageId: childMsgId,
+            taskTitle: 'Delegated: ${toAgent.name}',
+          );
+          if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+        }
       } else {
         childReplyText =
             'Delegated task recorded for ${toAgent?.name ?? toAgentId} (no connected model assigned yet).';
@@ -2025,15 +2137,22 @@ class StudioController extends Notifier<StudioState> {
           );
         }
       }
+      handoffTimer?.cancel();
+      if (handoffTimer != null) _pulseTimers.remove(handoffTimer);
+      _locallyExecutingAgentIds.remove(toAgentId);
+      if (wasFromExecuting) {
+        _locallyExecutingAgentIds.add(fromAgentId);
+      }
       if (ref.mounted) {
-        // Stop the live delegation energy beam & subordinate thinking ring the
-        // exact moment delegation completes (strictly active ONLY while running).
+        // Clear any remaining handoff beam and subordinate thinking ring once
+        // the child finishes, returning focus to the orchestrator if it was
+        // mid-turn synthesizing the response.
         final remaining = state.activeDelegations
             .where((d) => d.id != pulseId)
             .toList(growable: false);
         final stillThinking = <String>{
           ..._locallyExecutingAgentIds,
-          for (final d in remaining) ...[d.sourceAgentId, d.targetAgentId],
+          for (final d in remaining) d.targetAgentId,
           for (final a in state.agents)
             if (a.status == AgentStatus.active && a.id != toAgentId) a.id,
         };
@@ -2061,10 +2180,7 @@ class StudioController extends Notifier<StudioState> {
     if (!ref.mounted) return;
     final isRunning = status == AgentStatus.active;
     final stillFromDelegations = <String>{
-      for (final d in state.activeDelegations) ...[
-        d.sourceAgentId,
-        d.targetAgentId,
-      ],
+      for (final d in state.activeDelegations) d.targetAgentId,
     };
     final nextThinking = {...state.thinkingAgentIds};
     if (isRunning) {
@@ -2121,10 +2237,7 @@ class StudioController extends Notifier<StudioState> {
       _pulseTimers.remove(timer);
       if (!ref.mounted) return;
       final stillFromDelegations = <String>{
-        for (final d in state.activeDelegations) ...[
-          d.sourceAgentId,
-          d.targetAgentId,
-        ],
+        for (final d in state.activeDelegations) d.targetAgentId,
         for (final a in state.agents)
           if (a.status == AgentStatus.active) a.id,
       };

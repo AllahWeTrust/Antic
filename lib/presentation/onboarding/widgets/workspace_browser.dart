@@ -297,6 +297,17 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> {
       children: [
         AnticKeyboardScrollScope(
           controller: _scroll,
+          hasMoreForEdge: () =>
+              ref.read(workspaceListControllerProvider).hasMore,
+          onLoadMoreForEdge: () async {
+            final cur = ref.read(workspaceListControllerProvider);
+            if (!cur.hasMore) return false;
+            final prevLen = cur.items.length;
+            await ref.read(workspaceListControllerProvider.notifier).loadMore();
+            if (!mounted) return false;
+            return ref.read(workspaceListControllerProvider).items.length >
+                prevLen;
+          },
           builder: (context, ctrl) => Scrollbar(
             controller: ctrl,
             thumbVisibility: !widget.compact,

@@ -27,6 +27,93 @@ class ResolvedProxyEndpoint {
 /// Direct cloud APIs (OpenAI, Anthropic, Gemini, OpenRouter, custom remote
 /// URLs) and local Desktop workspaces are returned untouched.
 abstract final class RemoteProxyResolver {
+  static const runtimeExecPrefPrefix = 'ws_runtime_exec_target_';
+  static const customRemoteOriginPrefPrefix = 'ws_custom_remote_origin_';
+  static const customRemoteTokenPrefPrefix = 'ws_custom_remote_token_';
+
+  /// Returns true when [workspaceId] should run local model/media runtimes
+  /// (Ollama, Managed Runtime, ComfyUI) directly on **This Device**.
+  /// - Remote workspaces default to `false` (`Remote Host`).
+  /// - Local workspaces default to `true` (`This Device`), returning `false`
+  ///   when the user explicitly switched the workspace to `Remote Host`.
+  /// - Always `false` on Flutter Web.
+  static Future<bool> preferLocalDeviceRuntime({
+    required AppPrefsStore prefsStore,
+    required String workspaceId,
+    bool isRemoteWorkspace = true,
+    bool isWeb = kIsWeb,
+  }) async {
+    if (isWeb || workspaceId.trim().isEmpty) return false;
+    final raw = (await prefsStore.read('$runtimeExecPrefPrefix$workspaceId'))
+        ?.trim()
+        .toLowerCase();
+    if (raw == 'local_device') return true;
+    if (raw == 'workspace_host') return false;
+    return !isRemoteWorkspace;
+  }
+
+  /// Persists the Desktop execution target choice (`Remote Host` vs
+  /// `This Device`) for a workspace's local model/media runtimes.
+  static Future<void> setPreferLocalDeviceRuntime({
+    required AppPrefsStore prefsStore,
+    required String workspaceId,
+    required bool preferLocalDevice,
+  }) async {
+    if (workspaceId.trim().isEmpty) return;
+    await prefsStore.write(
+      '$runtimeExecPrefPrefix$workspaceId',
+      preferLocalDevice ? 'local_device' : 'workspace_host',
+    );
+  }
+
+  /// Reads an optional custom Remote ANTIC Host configured on a Local
+  /// workspace (when offloading runtimes or speech to a remote server).
+  static Future<({String origin, String token})> readCustomRemoteHost({
+    required AppPrefsStore prefsStore,
+    required String workspaceId,
+  }) async {
+    if (workspaceId.trim().isEmpty) return (origin: '', token: '');
+    final rawOrigin =
+        (await prefsStore.read('$customRemoteOriginPrefPrefix$workspaceId'))
+            ?.trim() ??
+        '';
+    final tok =
+        (await prefsStore.read('$customRemoteTokenPrefPrefix$workspaceId'))
+            ?.trim() ??
+        '';
+    if (rawOrigin.isEmpty) return (origin: '', token: tok);
+    try {
+      return (origin: parseServerAddress(rawOrigin).origin, token: tok);
+    } catch (_) {
+      return (origin: rawOrigin.replaceAll(RegExp(r'/+$'), ''), token: tok);
+    }
+  }
+
+  /// Persists the optional Remote ANTIC Host URL & token for a Local workspace.
+  static Future<void> saveCustomRemoteHost({
+    required AppPrefsStore prefsStore,
+    required String workspaceId,
+    required String origin,
+    String token = '',
+  }) async {
+    if (workspaceId.trim().isEmpty) return;
+    final trimmed = origin.trim();
+    var normalized = trimmed;
+    if (trimmed.isNotEmpty) {
+      try {
+        normalized = parseServerAddress(trimmed).origin;
+      } catch (_) {}
+    }
+    await prefsStore.write(
+      '$customRemoteOriginPrefPrefix$workspaceId',
+      normalized,
+    );
+    await prefsStore.write(
+      '$customRemoteTokenPrefPrefix$workspaceId',
+      token.trim(),
+    );
+  }
+
   static bool isLoopbackHost(String host) {
     final h = host.trim().toLowerCase();
     return h == '127.0.0.1' ||
@@ -62,6 +149,8 @@ abstract final class RemoteProxyResolver {
     String authToken = '',
     bool isWeb = kIsWeb,
     String? webBaseOrigin,
+    bool preferLocalDevice = false,
+    String customRemoteOrigin = '',
   }) {
     final trimmed = rawEndpointUrl.trim().replaceAll(RegExp(r'/+$'), '');
     if (trimmed.isEmpty) {
@@ -76,7 +165,11 @@ abstract final class RemoteProxyResolver {
         workspace != null &&
         (workspace.deployment == DeploymentType.custom ||
             workspace.deployment == DeploymentType.cloud);
-    if (!isWeb && !isRemoteWorkspace) {
+    final hasCustomRemote =
+        !isRemoteWorkspace &&
+        !preferLocalDevice &&
+        customRemoteOrigin.trim().isNotEmpty;
+    if (!isWeb && ((!isRemoteWorkspace && !hasCustomRemote) || preferLocalDevice)) {
       return ResolvedProxyEndpoint(
         endpointUrl: trimmed,
         headers: const {},
@@ -93,12 +186,30 @@ abstract final class RemoteProxyResolver {
       );
     }
 
+    // Never double-proxy a URL that is already routed through an ANTIC server
+    // `/api/v1/proxy/...` endpoint (e.g. `http://127.0.0.1:8499/api/v1/proxy/ollama`).
+    if (uri.path.startsWith('/api/v1/proxy/')) {
+      final cleanToken = authToken.trim();
+      return ResolvedProxyEndpoint(
+        endpointUrl: trimmed,
+        headers: {
+          if (cleanToken.isNotEmpty) 'X-Antic-Token': cleanToken,
+        },
+        proxied: true,
+      );
+    }
+
     final String? proxySegment;
-    if (kind == ProviderKind.comfyUi || uri.port == 8188) {
+    if ((kind == ProviderKind.comfyUi && (!uri.hasPort || uri.port == 8188)) ||
+        uri.port == 8188) {
       proxySegment = '/api/v1/proxy/comfyui';
-    } else if (kind == ProviderKind.anticManagedRuntime || uri.port == 18420) {
+    } else if ((kind == ProviderKind.anticManagedRuntime &&
+            (!uri.hasPort || uri.port == 18420)) ||
+        uri.port == 18420) {
       proxySegment = '/api/v1/proxy/diffusers';
-    } else if (kind == ProviderKind.ollama || uri.port == 11434) {
+    } else if ((kind == ProviderKind.ollama &&
+            (!uri.hasPort || uri.port == 11434)) ||
+        uri.port == 11434) {
       proxySegment = '/api/v1/proxy/ollama';
     } else if (uri.hasPort && uri.port >= 1024 && uri.port <= 65535) {
       // Any other host-local service (LM Studio :1234, llama.cpp :8080,
@@ -126,7 +237,11 @@ abstract final class RemoteProxyResolver {
       }
     }
     final webOrigin = rawWebOrigin.replaceAll(RegExp(r'/+$'), '');
-    if (isRemoteWorkspace && workspace.location.trim().isNotEmpty) {
+    if (hasCustomRemote) {
+      try {
+        serverOrigin = parseServerAddress(customRemoteOrigin).origin;
+      } catch (_) {}
+    } else if (isRemoteWorkspace && workspace.location.trim().isNotEmpty) {
       try {
         final parsed = parseServerAddress(workspace.location);
         // If the browser page is served over HTTPS, never downgrade to an HTTP
@@ -176,6 +291,8 @@ abstract final class RemoteProxyResolver {
     String authToken = '',
     bool isWeb = kIsWeb,
     String? webBaseOrigin,
+    bool preferLocalDevice = false,
+    String customRemoteOrigin = '',
   }) {
     final resolved = resolveUrl(
       provider.endpointUrl,
@@ -184,6 +301,8 @@ abstract final class RemoteProxyResolver {
       authToken: authToken,
       isWeb: isWeb,
       webBaseOrigin: webBaseOrigin,
+      preferLocalDevice: preferLocalDevice,
+      customRemoteOrigin: customRemoteOrigin,
     );
     if (!resolved.proxied) {
       return (provider: provider, extraHeaders: const {}, proxied: false);

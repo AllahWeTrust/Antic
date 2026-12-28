@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-
 import '../../domain/runtime/hardware_profile.dart';
+
+const bool _kIsWeb = bool.fromEnvironment('dart.library.js_util');
 
 /// Injectable process execution result for hardware probing & runtime commands.
 class CommandExecResult {
@@ -73,7 +73,7 @@ class HardwareDetector {
   }
 
   Future<HardwareProfile> detect({String? targetDirectoryPath}) async {
-    if (kIsWeb) {
+    if (_kIsWeb) {
       return HardwareProfile(
         osName: 'web',
         osVersion: 'browser',

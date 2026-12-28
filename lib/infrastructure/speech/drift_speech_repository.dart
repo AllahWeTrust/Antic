@@ -66,6 +66,24 @@ class DriftSpeechRepository implements SpeechRepository {
   )..where((t) => t.id.equals(connectionId))).go();
 
   @override
+  Future<List<String>> listWorkspaceIdsUsingKind(
+    SpeechProviderKind kind, {
+    String? excludeWorkspaceId,
+  }) async {
+    final q = _db.select(_db.speechProviderConnections)
+      ..where((t) => t.kind.equals(kind.wireName) & t.enabled.equals(true));
+    final rows = await q.get();
+    final ids = <String>{};
+    for (final r in rows) {
+      if (excludeWorkspaceId != null && r.workspaceId == excludeWorkspaceId) {
+        continue;
+      }
+      ids.add(r.workspaceId);
+    }
+    return ids.toList(growable: false);
+  }
+
+  @override
   Future<WorkspaceSpeechSettings> getSettings(String workspaceId) async {
     final row =
         await (_db.select(_db.workspaceSpeechSettingsTable)

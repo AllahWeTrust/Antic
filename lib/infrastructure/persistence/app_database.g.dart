@@ -15827,6 +15827,3480 @@ class GeneratedMediaItemsCompanion extends UpdateCompanion<GeneratedMediaRow> {
   }
 }
 
+class $AiUsageRecordsTable extends AiUsageRecords
+    with TableInfo<$AiUsageRecordsTable, AiUsageRecordRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $AiUsageRecordsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workspaceIdMeta = const VerificationMeta(
+    'workspaceId',
+  );
+  @override
+  late final GeneratedColumn<String> workspaceId = GeneratedColumn<String>(
+    'workspace_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _agentIdMeta = const VerificationMeta(
+    'agentId',
+  );
+  @override
+  late final GeneratedColumn<String> agentId = GeneratedColumn<String>(
+    'agent_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _agentNameMeta = const VerificationMeta(
+    'agentName',
+  );
+  @override
+  late final GeneratedColumn<String> agentName = GeneratedColumn<String>(
+    'agent_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _taskIdMeta = const VerificationMeta('taskId');
+  @override
+  late final GeneratedColumn<String> taskId = GeneratedColumn<String>(
+    'task_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _taskTitleMeta = const VerificationMeta(
+    'taskTitle',
+  );
+  @override
+  late final GeneratedColumn<String> taskTitle = GeneratedColumn<String>(
+    'task_title',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _taskCategoryMeta = const VerificationMeta(
+    'taskCategory',
+  );
+  @override
+  late final GeneratedColumn<String> taskCategory = GeneratedColumn<String>(
+    'task_category',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('agent_chat'),
+  );
+  static const VerificationMeta _messageIdMeta = const VerificationMeta(
+    'messageId',
+  );
+  @override
+  late final GeneratedColumn<String> messageId = GeneratedColumn<String>(
+    'message_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _modelIdMeta = const VerificationMeta(
+    'modelId',
+  );
+  @override
+  late final GeneratedColumn<String> modelId = GeneratedColumn<String>(
+    'model_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modelNameMeta = const VerificationMeta(
+    'modelName',
+  );
+  @override
+  late final GeneratedColumn<String> modelName = GeneratedColumn<String>(
+    'model_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modelIdentifierMeta = const VerificationMeta(
+    'modelIdentifier',
+  );
+  @override
+  late final GeneratedColumn<String> modelIdentifier = GeneratedColumn<String>(
+    'model_identifier',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _providerIdMeta = const VerificationMeta(
+    'providerId',
+  );
+  @override
+  late final GeneratedColumn<String> providerId = GeneratedColumn<String>(
+    'provider_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _providerNameMeta = const VerificationMeta(
+    'providerName',
+  );
+  @override
+  late final GeneratedColumn<String> providerName = GeneratedColumn<String>(
+    'provider_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _providerKindMeta = const VerificationMeta(
+    'providerKind',
+  );
+  @override
+  late final GeneratedColumn<String> providerKind = GeneratedColumn<String>(
+    'provider_kind',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _isLocalMeta = const VerificationMeta(
+    'isLocal',
+  );
+  @override
+  late final GeneratedColumn<bool> isLocal = GeneratedColumn<bool>(
+    'is_local',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_local" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _iterationNumberMeta = const VerificationMeta(
+    'iterationNumber',
+  );
+  @override
+  late final GeneratedColumn<int> iterationNumber = GeneratedColumn<int>(
+    'iteration_number',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _inputTokensMeta = const VerificationMeta(
+    'inputTokens',
+  );
+  @override
+  late final GeneratedColumn<int> inputTokens = GeneratedColumn<int>(
+    'input_tokens',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _outputTokensMeta = const VerificationMeta(
+    'outputTokens',
+  );
+  @override
+  late final GeneratedColumn<int> outputTokens = GeneratedColumn<int>(
+    'output_tokens',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _reasoningTokensMeta = const VerificationMeta(
+    'reasoningTokens',
+  );
+  @override
+  late final GeneratedColumn<int> reasoningTokens = GeneratedColumn<int>(
+    'reasoning_tokens',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _cachedTokensMeta = const VerificationMeta(
+    'cachedTokens',
+  );
+  @override
+  late final GeneratedColumn<int> cachedTokens = GeneratedColumn<int>(
+    'cached_tokens',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _imageCountMeta = const VerificationMeta(
+    'imageCount',
+  );
+  @override
+  late final GeneratedColumn<int> imageCount = GeneratedColumn<int>(
+    'image_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _audioSecondsMeta = const VerificationMeta(
+    'audioSeconds',
+  );
+  @override
+  late final GeneratedColumn<double> audioSeconds = GeneratedColumn<double>(
+    'audio_seconds',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _videoSecondsMeta = const VerificationMeta(
+    'videoSeconds',
+  );
+  @override
+  late final GeneratedColumn<double> videoSeconds = GeneratedColumn<double>(
+    'video_seconds',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _toolCallsCountMeta = const VerificationMeta(
+    'toolCallsCount',
+  );
+  @override
+  late final GeneratedColumn<int> toolCallsCount = GeneratedColumn<int>(
+    'tool_calls_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _toolNamesJsonMeta = const VerificationMeta(
+    'toolNamesJson',
+  );
+  @override
+  late final GeneratedColumn<String> toolNamesJson = GeneratedColumn<String>(
+    'tool_names_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _toolCostUsdMeta = const VerificationMeta(
+    'toolCostUsd',
+  );
+  @override
+  late final GeneratedColumn<double> toolCostUsd = GeneratedColumn<double>(
+    'tool_cost_usd',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _apiCostUsdMeta = const VerificationMeta(
+    'apiCostUsd',
+  );
+  @override
+  late final GeneratedColumn<double> apiCostUsd = GeneratedColumn<double>(
+    'api_cost_usd',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _totalCostUsdMeta = const VerificationMeta(
+    'totalCostUsd',
+  );
+  @override
+  late final GeneratedColumn<double> totalCostUsd = GeneratedColumn<double>(
+    'total_cost_usd',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _costSourceMeta = const VerificationMeta(
+    'costSource',
+  );
+  @override
+  late final GeneratedColumn<String> costSource = GeneratedColumn<String>(
+    'cost_source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('unknown'),
+  );
+  static const VerificationMeta _usageSourceMeta = const VerificationMeta(
+    'usageSource',
+  );
+  @override
+  late final GeneratedColumn<String> usageSource = GeneratedColumn<String>(
+    'usage_source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('unknown'),
+  );
+  static const VerificationMeta _pricingSnapshotJsonMeta =
+      const VerificationMeta('pricingSnapshotJson');
+  @override
+  late final GeneratedColumn<String> pricingSnapshotJson =
+      GeneratedColumn<String>(
+        'pricing_snapshot_json',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('{}'),
+      );
+  static const VerificationMeta _durationMsMeta = const VerificationMeta(
+    'durationMs',
+  );
+  @override
+  late final GeneratedColumn<int> durationMs = GeneratedColumn<int>(
+    'duration_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('completed'),
+  );
+  static const VerificationMeta _errorMessageMeta = const VerificationMeta(
+    'errorMessage',
+  );
+  @override
+  late final GeneratedColumn<String> errorMessage = GeneratedColumn<String>(
+    'error_message',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<int> createdAt = GeneratedColumn<int>(
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    workspaceId,
+    agentId,
+    agentName,
+    taskId,
+    taskTitle,
+    taskCategory,
+    messageId,
+    modelId,
+    modelName,
+    modelIdentifier,
+    providerId,
+    providerName,
+    providerKind,
+    isLocal,
+    iterationNumber,
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cachedTokens,
+    imageCount,
+    audioSeconds,
+    videoSeconds,
+    toolCallsCount,
+    toolNamesJson,
+    toolCostUsd,
+    apiCostUsd,
+    totalCostUsd,
+    costSource,
+    usageSource,
+    pricingSnapshotJson,
+    durationMs,
+    status,
+    errorMessage,
+    createdAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'ai_usage_records';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<AiUsageRecordRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('workspace_id')) {
+      context.handle(
+        _workspaceIdMeta,
+        workspaceId.isAcceptableOrUnknown(
+          data['workspace_id']!,
+          _workspaceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_workspaceIdMeta);
+    }
+    if (data.containsKey('agent_id')) {
+      context.handle(
+        _agentIdMeta,
+        agentId.isAcceptableOrUnknown(data['agent_id']!, _agentIdMeta),
+      );
+    }
+    if (data.containsKey('agent_name')) {
+      context.handle(
+        _agentNameMeta,
+        agentName.isAcceptableOrUnknown(data['agent_name']!, _agentNameMeta),
+      );
+    }
+    if (data.containsKey('task_id')) {
+      context.handle(
+        _taskIdMeta,
+        taskId.isAcceptableOrUnknown(data['task_id']!, _taskIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_taskIdMeta);
+    }
+    if (data.containsKey('task_title')) {
+      context.handle(
+        _taskTitleMeta,
+        taskTitle.isAcceptableOrUnknown(data['task_title']!, _taskTitleMeta),
+      );
+    }
+    if (data.containsKey('task_category')) {
+      context.handle(
+        _taskCategoryMeta,
+        taskCategory.isAcceptableOrUnknown(
+          data['task_category']!,
+          _taskCategoryMeta,
+        ),
+      );
+    }
+    if (data.containsKey('message_id')) {
+      context.handle(
+        _messageIdMeta,
+        messageId.isAcceptableOrUnknown(data['message_id']!, _messageIdMeta),
+      );
+    }
+    if (data.containsKey('model_id')) {
+      context.handle(
+        _modelIdMeta,
+        modelId.isAcceptableOrUnknown(data['model_id']!, _modelIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modelIdMeta);
+    }
+    if (data.containsKey('model_name')) {
+      context.handle(
+        _modelNameMeta,
+        modelName.isAcceptableOrUnknown(data['model_name']!, _modelNameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modelNameMeta);
+    }
+    if (data.containsKey('model_identifier')) {
+      context.handle(
+        _modelIdentifierMeta,
+        modelIdentifier.isAcceptableOrUnknown(
+          data['model_identifier']!,
+          _modelIdentifierMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_modelIdentifierMeta);
+    }
+    if (data.containsKey('provider_id')) {
+      context.handle(
+        _providerIdMeta,
+        providerId.isAcceptableOrUnknown(data['provider_id']!, _providerIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_providerIdMeta);
+    }
+    if (data.containsKey('provider_name')) {
+      context.handle(
+        _providerNameMeta,
+        providerName.isAcceptableOrUnknown(
+          data['provider_name']!,
+          _providerNameMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_providerNameMeta);
+    }
+    if (data.containsKey('provider_kind')) {
+      context.handle(
+        _providerKindMeta,
+        providerKind.isAcceptableOrUnknown(
+          data['provider_kind']!,
+          _providerKindMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_providerKindMeta);
+    }
+    if (data.containsKey('is_local')) {
+      context.handle(
+        _isLocalMeta,
+        isLocal.isAcceptableOrUnknown(data['is_local']!, _isLocalMeta),
+      );
+    }
+    if (data.containsKey('iteration_number')) {
+      context.handle(
+        _iterationNumberMeta,
+        iterationNumber.isAcceptableOrUnknown(
+          data['iteration_number']!,
+          _iterationNumberMeta,
+        ),
+      );
+    }
+    if (data.containsKey('input_tokens')) {
+      context.handle(
+        _inputTokensMeta,
+        inputTokens.isAcceptableOrUnknown(
+          data['input_tokens']!,
+          _inputTokensMeta,
+        ),
+      );
+    }
+    if (data.containsKey('output_tokens')) {
+      context.handle(
+        _outputTokensMeta,
+        outputTokens.isAcceptableOrUnknown(
+          data['output_tokens']!,
+          _outputTokensMeta,
+        ),
+      );
+    }
+    if (data.containsKey('reasoning_tokens')) {
+      context.handle(
+        _reasoningTokensMeta,
+        reasoningTokens.isAcceptableOrUnknown(
+          data['reasoning_tokens']!,
+          _reasoningTokensMeta,
+        ),
+      );
+    }
+    if (data.containsKey('cached_tokens')) {
+      context.handle(
+        _cachedTokensMeta,
+        cachedTokens.isAcceptableOrUnknown(
+          data['cached_tokens']!,
+          _cachedTokensMeta,
+        ),
+      );
+    }
+    if (data.containsKey('image_count')) {
+      context.handle(
+        _imageCountMeta,
+        imageCount.isAcceptableOrUnknown(data['image_count']!, _imageCountMeta),
+      );
+    }
+    if (data.containsKey('audio_seconds')) {
+      context.handle(
+        _audioSecondsMeta,
+        audioSeconds.isAcceptableOrUnknown(
+          data['audio_seconds']!,
+          _audioSecondsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('video_seconds')) {
+      context.handle(
+        _videoSecondsMeta,
+        videoSeconds.isAcceptableOrUnknown(
+          data['video_seconds']!,
+          _videoSecondsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('tool_calls_count')) {
+      context.handle(
+        _toolCallsCountMeta,
+        toolCallsCount.isAcceptableOrUnknown(
+          data['tool_calls_count']!,
+          _toolCallsCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('tool_names_json')) {
+      context.handle(
+        _toolNamesJsonMeta,
+        toolNamesJson.isAcceptableOrUnknown(
+          data['tool_names_json']!,
+          _toolNamesJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('tool_cost_usd')) {
+      context.handle(
+        _toolCostUsdMeta,
+        toolCostUsd.isAcceptableOrUnknown(
+          data['tool_cost_usd']!,
+          _toolCostUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('api_cost_usd')) {
+      context.handle(
+        _apiCostUsdMeta,
+        apiCostUsd.isAcceptableOrUnknown(
+          data['api_cost_usd']!,
+          _apiCostUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('total_cost_usd')) {
+      context.handle(
+        _totalCostUsdMeta,
+        totalCostUsd.isAcceptableOrUnknown(
+          data['total_cost_usd']!,
+          _totalCostUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('cost_source')) {
+      context.handle(
+        _costSourceMeta,
+        costSource.isAcceptableOrUnknown(data['cost_source']!, _costSourceMeta),
+      );
+    }
+    if (data.containsKey('usage_source')) {
+      context.handle(
+        _usageSourceMeta,
+        usageSource.isAcceptableOrUnknown(
+          data['usage_source']!,
+          _usageSourceMeta,
+        ),
+      );
+    }
+    if (data.containsKey('pricing_snapshot_json')) {
+      context.handle(
+        _pricingSnapshotJsonMeta,
+        pricingSnapshotJson.isAcceptableOrUnknown(
+          data['pricing_snapshot_json']!,
+          _pricingSnapshotJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('duration_ms')) {
+      context.handle(
+        _durationMsMeta,
+        durationMs.isAcceptableOrUnknown(data['duration_ms']!, _durationMsMeta),
+      );
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
+    if (data.containsKey('error_message')) {
+      context.handle(
+        _errorMessageMeta,
+        errorMessage.isAcceptableOrUnknown(
+          data['error_message']!,
+          _errorMessageMeta,
+        ),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_createdAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  AiUsageRecordRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return AiUsageRecordRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      workspaceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}workspace_id'],
+      )!,
+      agentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}agent_id'],
+      ),
+      agentName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}agent_name'],
+      )!,
+      taskId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}task_id'],
+      )!,
+      taskTitle: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}task_title'],
+      )!,
+      taskCategory: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}task_category'],
+      )!,
+      messageId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}message_id'],
+      ),
+      modelId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model_id'],
+      )!,
+      modelName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model_name'],
+      )!,
+      modelIdentifier: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model_identifier'],
+      )!,
+      providerId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}provider_id'],
+      )!,
+      providerName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}provider_name'],
+      )!,
+      providerKind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}provider_kind'],
+      )!,
+      isLocal: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_local'],
+      )!,
+      iterationNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}iteration_number'],
+      )!,
+      inputTokens: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}input_tokens'],
+      )!,
+      outputTokens: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}output_tokens'],
+      )!,
+      reasoningTokens: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}reasoning_tokens'],
+      )!,
+      cachedTokens: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}cached_tokens'],
+      )!,
+      imageCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}image_count'],
+      )!,
+      audioSeconds: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}audio_seconds'],
+      )!,
+      videoSeconds: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}video_seconds'],
+      )!,
+      toolCallsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}tool_calls_count'],
+      )!,
+      toolNamesJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tool_names_json'],
+      )!,
+      toolCostUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}tool_cost_usd'],
+      )!,
+      apiCostUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}api_cost_usd'],
+      )!,
+      totalCostUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}total_cost_usd'],
+      )!,
+      costSource: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cost_source'],
+      )!,
+      usageSource: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}usage_source'],
+      )!,
+      pricingSnapshotJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}pricing_snapshot_json'],
+      )!,
+      durationMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}duration_ms'],
+      )!,
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      errorMessage: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}error_message'],
+      ),
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}created_at'],
+      )!,
+    );
+  }
+
+  @override
+  $AiUsageRecordsTable createAlias(String alias) {
+    return $AiUsageRecordsTable(attachedDatabase, alias);
+  }
+}
+
+class AiUsageRecordRow extends DataClass
+    implements Insertable<AiUsageRecordRow> {
+  final String id;
+  final String workspaceId;
+  final String? agentId;
+  final String agentName;
+  final String taskId;
+  final String taskTitle;
+  final String taskCategory;
+  final String? messageId;
+  final String modelId;
+  final String modelName;
+  final String modelIdentifier;
+  final String providerId;
+  final String providerName;
+  final String providerKind;
+  final bool isLocal;
+  final int iterationNumber;
+  final int inputTokens;
+  final int outputTokens;
+  final int reasoningTokens;
+  final int cachedTokens;
+  final int imageCount;
+  final double audioSeconds;
+  final double videoSeconds;
+  final int toolCallsCount;
+  final String toolNamesJson;
+  final double toolCostUsd;
+  final double apiCostUsd;
+  final double totalCostUsd;
+  final String costSource;
+  final String usageSource;
+  final String pricingSnapshotJson;
+  final int durationMs;
+  final String status;
+  final String? errorMessage;
+  final int createdAt;
+  const AiUsageRecordRow({
+    required this.id,
+    required this.workspaceId,
+    this.agentId,
+    required this.agentName,
+    required this.taskId,
+    required this.taskTitle,
+    required this.taskCategory,
+    this.messageId,
+    required this.modelId,
+    required this.modelName,
+    required this.modelIdentifier,
+    required this.providerId,
+    required this.providerName,
+    required this.providerKind,
+    required this.isLocal,
+    required this.iterationNumber,
+    required this.inputTokens,
+    required this.outputTokens,
+    required this.reasoningTokens,
+    required this.cachedTokens,
+    required this.imageCount,
+    required this.audioSeconds,
+    required this.videoSeconds,
+    required this.toolCallsCount,
+    required this.toolNamesJson,
+    required this.toolCostUsd,
+    required this.apiCostUsd,
+    required this.totalCostUsd,
+    required this.costSource,
+    required this.usageSource,
+    required this.pricingSnapshotJson,
+    required this.durationMs,
+    required this.status,
+    this.errorMessage,
+    required this.createdAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['workspace_id'] = Variable<String>(workspaceId);
+    if (!nullToAbsent || agentId != null) {
+      map['agent_id'] = Variable<String>(agentId);
+    }
+    map['agent_name'] = Variable<String>(agentName);
+    map['task_id'] = Variable<String>(taskId);
+    map['task_title'] = Variable<String>(taskTitle);
+    map['task_category'] = Variable<String>(taskCategory);
+    if (!nullToAbsent || messageId != null) {
+      map['message_id'] = Variable<String>(messageId);
+    }
+    map['model_id'] = Variable<String>(modelId);
+    map['model_name'] = Variable<String>(modelName);
+    map['model_identifier'] = Variable<String>(modelIdentifier);
+    map['provider_id'] = Variable<String>(providerId);
+    map['provider_name'] = Variable<String>(providerName);
+    map['provider_kind'] = Variable<String>(providerKind);
+    map['is_local'] = Variable<bool>(isLocal);
+    map['iteration_number'] = Variable<int>(iterationNumber);
+    map['input_tokens'] = Variable<int>(inputTokens);
+    map['output_tokens'] = Variable<int>(outputTokens);
+    map['reasoning_tokens'] = Variable<int>(reasoningTokens);
+    map['cached_tokens'] = Variable<int>(cachedTokens);
+    map['image_count'] = Variable<int>(imageCount);
+    map['audio_seconds'] = Variable<double>(audioSeconds);
+    map['video_seconds'] = Variable<double>(videoSeconds);
+    map['tool_calls_count'] = Variable<int>(toolCallsCount);
+    map['tool_names_json'] = Variable<String>(toolNamesJson);
+    map['tool_cost_usd'] = Variable<double>(toolCostUsd);
+    map['api_cost_usd'] = Variable<double>(apiCostUsd);
+    map['total_cost_usd'] = Variable<double>(totalCostUsd);
+    map['cost_source'] = Variable<String>(costSource);
+    map['usage_source'] = Variable<String>(usageSource);
+    map['pricing_snapshot_json'] = Variable<String>(pricingSnapshotJson);
+    map['duration_ms'] = Variable<int>(durationMs);
+    map['status'] = Variable<String>(status);
+    if (!nullToAbsent || errorMessage != null) {
+      map['error_message'] = Variable<String>(errorMessage);
+    }
+    map['created_at'] = Variable<int>(createdAt);
+    return map;
+  }
+
+  AiUsageRecordsCompanion toCompanion(bool nullToAbsent) {
+    return AiUsageRecordsCompanion(
+      id: Value(id),
+      workspaceId: Value(workspaceId),
+      agentId: agentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(agentId),
+      agentName: Value(agentName),
+      taskId: Value(taskId),
+      taskTitle: Value(taskTitle),
+      taskCategory: Value(taskCategory),
+      messageId: messageId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(messageId),
+      modelId: Value(modelId),
+      modelName: Value(modelName),
+      modelIdentifier: Value(modelIdentifier),
+      providerId: Value(providerId),
+      providerName: Value(providerName),
+      providerKind: Value(providerKind),
+      isLocal: Value(isLocal),
+      iterationNumber: Value(iterationNumber),
+      inputTokens: Value(inputTokens),
+      outputTokens: Value(outputTokens),
+      reasoningTokens: Value(reasoningTokens),
+      cachedTokens: Value(cachedTokens),
+      imageCount: Value(imageCount),
+      audioSeconds: Value(audioSeconds),
+      videoSeconds: Value(videoSeconds),
+      toolCallsCount: Value(toolCallsCount),
+      toolNamesJson: Value(toolNamesJson),
+      toolCostUsd: Value(toolCostUsd),
+      apiCostUsd: Value(apiCostUsd),
+      totalCostUsd: Value(totalCostUsd),
+      costSource: Value(costSource),
+      usageSource: Value(usageSource),
+      pricingSnapshotJson: Value(pricingSnapshotJson),
+      durationMs: Value(durationMs),
+      status: Value(status),
+      errorMessage: errorMessage == null && nullToAbsent
+          ? const Value.absent()
+          : Value(errorMessage),
+      createdAt: Value(createdAt),
+    );
+  }
+
+  factory AiUsageRecordRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return AiUsageRecordRow(
+      id: serializer.fromJson<String>(json['id']),
+      workspaceId: serializer.fromJson<String>(json['workspaceId']),
+      agentId: serializer.fromJson<String?>(json['agentId']),
+      agentName: serializer.fromJson<String>(json['agentName']),
+      taskId: serializer.fromJson<String>(json['taskId']),
+      taskTitle: serializer.fromJson<String>(json['taskTitle']),
+      taskCategory: serializer.fromJson<String>(json['taskCategory']),
+      messageId: serializer.fromJson<String?>(json['messageId']),
+      modelId: serializer.fromJson<String>(json['modelId']),
+      modelName: serializer.fromJson<String>(json['modelName']),
+      modelIdentifier: serializer.fromJson<String>(json['modelIdentifier']),
+      providerId: serializer.fromJson<String>(json['providerId']),
+      providerName: serializer.fromJson<String>(json['providerName']),
+      providerKind: serializer.fromJson<String>(json['providerKind']),
+      isLocal: serializer.fromJson<bool>(json['isLocal']),
+      iterationNumber: serializer.fromJson<int>(json['iterationNumber']),
+      inputTokens: serializer.fromJson<int>(json['inputTokens']),
+      outputTokens: serializer.fromJson<int>(json['outputTokens']),
+      reasoningTokens: serializer.fromJson<int>(json['reasoningTokens']),
+      cachedTokens: serializer.fromJson<int>(json['cachedTokens']),
+      imageCount: serializer.fromJson<int>(json['imageCount']),
+      audioSeconds: serializer.fromJson<double>(json['audioSeconds']),
+      videoSeconds: serializer.fromJson<double>(json['videoSeconds']),
+      toolCallsCount: serializer.fromJson<int>(json['toolCallsCount']),
+      toolNamesJson: serializer.fromJson<String>(json['toolNamesJson']),
+      toolCostUsd: serializer.fromJson<double>(json['toolCostUsd']),
+      apiCostUsd: serializer.fromJson<double>(json['apiCostUsd']),
+      totalCostUsd: serializer.fromJson<double>(json['totalCostUsd']),
+      costSource: serializer.fromJson<String>(json['costSource']),
+      usageSource: serializer.fromJson<String>(json['usageSource']),
+      pricingSnapshotJson: serializer.fromJson<String>(
+        json['pricingSnapshotJson'],
+      ),
+      durationMs: serializer.fromJson<int>(json['durationMs']),
+      status: serializer.fromJson<String>(json['status']),
+      errorMessage: serializer.fromJson<String?>(json['errorMessage']),
+      createdAt: serializer.fromJson<int>(json['createdAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'workspaceId': serializer.toJson<String>(workspaceId),
+      'agentId': serializer.toJson<String?>(agentId),
+      'agentName': serializer.toJson<String>(agentName),
+      'taskId': serializer.toJson<String>(taskId),
+      'taskTitle': serializer.toJson<String>(taskTitle),
+      'taskCategory': serializer.toJson<String>(taskCategory),
+      'messageId': serializer.toJson<String?>(messageId),
+      'modelId': serializer.toJson<String>(modelId),
+      'modelName': serializer.toJson<String>(modelName),
+      'modelIdentifier': serializer.toJson<String>(modelIdentifier),
+      'providerId': serializer.toJson<String>(providerId),
+      'providerName': serializer.toJson<String>(providerName),
+      'providerKind': serializer.toJson<String>(providerKind),
+      'isLocal': serializer.toJson<bool>(isLocal),
+      'iterationNumber': serializer.toJson<int>(iterationNumber),
+      'inputTokens': serializer.toJson<int>(inputTokens),
+      'outputTokens': serializer.toJson<int>(outputTokens),
+      'reasoningTokens': serializer.toJson<int>(reasoningTokens),
+      'cachedTokens': serializer.toJson<int>(cachedTokens),
+      'imageCount': serializer.toJson<int>(imageCount),
+      'audioSeconds': serializer.toJson<double>(audioSeconds),
+      'videoSeconds': serializer.toJson<double>(videoSeconds),
+      'toolCallsCount': serializer.toJson<int>(toolCallsCount),
+      'toolNamesJson': serializer.toJson<String>(toolNamesJson),
+      'toolCostUsd': serializer.toJson<double>(toolCostUsd),
+      'apiCostUsd': serializer.toJson<double>(apiCostUsd),
+      'totalCostUsd': serializer.toJson<double>(totalCostUsd),
+      'costSource': serializer.toJson<String>(costSource),
+      'usageSource': serializer.toJson<String>(usageSource),
+      'pricingSnapshotJson': serializer.toJson<String>(pricingSnapshotJson),
+      'durationMs': serializer.toJson<int>(durationMs),
+      'status': serializer.toJson<String>(status),
+      'errorMessage': serializer.toJson<String?>(errorMessage),
+      'createdAt': serializer.toJson<int>(createdAt),
+    };
+  }
+
+  AiUsageRecordRow copyWith({
+    String? id,
+    String? workspaceId,
+    Value<String?> agentId = const Value.absent(),
+    String? agentName,
+    String? taskId,
+    String? taskTitle,
+    String? taskCategory,
+    Value<String?> messageId = const Value.absent(),
+    String? modelId,
+    String? modelName,
+    String? modelIdentifier,
+    String? providerId,
+    String? providerName,
+    String? providerKind,
+    bool? isLocal,
+    int? iterationNumber,
+    int? inputTokens,
+    int? outputTokens,
+    int? reasoningTokens,
+    int? cachedTokens,
+    int? imageCount,
+    double? audioSeconds,
+    double? videoSeconds,
+    int? toolCallsCount,
+    String? toolNamesJson,
+    double? toolCostUsd,
+    double? apiCostUsd,
+    double? totalCostUsd,
+    String? costSource,
+    String? usageSource,
+    String? pricingSnapshotJson,
+    int? durationMs,
+    String? status,
+    Value<String?> errorMessage = const Value.absent(),
+    int? createdAt,
+  }) => AiUsageRecordRow(
+    id: id ?? this.id,
+    workspaceId: workspaceId ?? this.workspaceId,
+    agentId: agentId.present ? agentId.value : this.agentId,
+    agentName: agentName ?? this.agentName,
+    taskId: taskId ?? this.taskId,
+    taskTitle: taskTitle ?? this.taskTitle,
+    taskCategory: taskCategory ?? this.taskCategory,
+    messageId: messageId.present ? messageId.value : this.messageId,
+    modelId: modelId ?? this.modelId,
+    modelName: modelName ?? this.modelName,
+    modelIdentifier: modelIdentifier ?? this.modelIdentifier,
+    providerId: providerId ?? this.providerId,
+    providerName: providerName ?? this.providerName,
+    providerKind: providerKind ?? this.providerKind,
+    isLocal: isLocal ?? this.isLocal,
+    iterationNumber: iterationNumber ?? this.iterationNumber,
+    inputTokens: inputTokens ?? this.inputTokens,
+    outputTokens: outputTokens ?? this.outputTokens,
+    reasoningTokens: reasoningTokens ?? this.reasoningTokens,
+    cachedTokens: cachedTokens ?? this.cachedTokens,
+    imageCount: imageCount ?? this.imageCount,
+    audioSeconds: audioSeconds ?? this.audioSeconds,
+    videoSeconds: videoSeconds ?? this.videoSeconds,
+    toolCallsCount: toolCallsCount ?? this.toolCallsCount,
+    toolNamesJson: toolNamesJson ?? this.toolNamesJson,
+    toolCostUsd: toolCostUsd ?? this.toolCostUsd,
+    apiCostUsd: apiCostUsd ?? this.apiCostUsd,
+    totalCostUsd: totalCostUsd ?? this.totalCostUsd,
+    costSource: costSource ?? this.costSource,
+    usageSource: usageSource ?? this.usageSource,
+    pricingSnapshotJson: pricingSnapshotJson ?? this.pricingSnapshotJson,
+    durationMs: durationMs ?? this.durationMs,
+    status: status ?? this.status,
+    errorMessage: errorMessage.present ? errorMessage.value : this.errorMessage,
+    createdAt: createdAt ?? this.createdAt,
+  );
+  AiUsageRecordRow copyWithCompanion(AiUsageRecordsCompanion data) {
+    return AiUsageRecordRow(
+      id: data.id.present ? data.id.value : this.id,
+      workspaceId: data.workspaceId.present
+          ? data.workspaceId.value
+          : this.workspaceId,
+      agentId: data.agentId.present ? data.agentId.value : this.agentId,
+      agentName: data.agentName.present ? data.agentName.value : this.agentName,
+      taskId: data.taskId.present ? data.taskId.value : this.taskId,
+      taskTitle: data.taskTitle.present ? data.taskTitle.value : this.taskTitle,
+      taskCategory: data.taskCategory.present
+          ? data.taskCategory.value
+          : this.taskCategory,
+      messageId: data.messageId.present ? data.messageId.value : this.messageId,
+      modelId: data.modelId.present ? data.modelId.value : this.modelId,
+      modelName: data.modelName.present ? data.modelName.value : this.modelName,
+      modelIdentifier: data.modelIdentifier.present
+          ? data.modelIdentifier.value
+          : this.modelIdentifier,
+      providerId: data.providerId.present
+          ? data.providerId.value
+          : this.providerId,
+      providerName: data.providerName.present
+          ? data.providerName.value
+          : this.providerName,
+      providerKind: data.providerKind.present
+          ? data.providerKind.value
+          : this.providerKind,
+      isLocal: data.isLocal.present ? data.isLocal.value : this.isLocal,
+      iterationNumber: data.iterationNumber.present
+          ? data.iterationNumber.value
+          : this.iterationNumber,
+      inputTokens: data.inputTokens.present
+          ? data.inputTokens.value
+          : this.inputTokens,
+      outputTokens: data.outputTokens.present
+          ? data.outputTokens.value
+          : this.outputTokens,
+      reasoningTokens: data.reasoningTokens.present
+          ? data.reasoningTokens.value
+          : this.reasoningTokens,
+      cachedTokens: data.cachedTokens.present
+          ? data.cachedTokens.value
+          : this.cachedTokens,
+      imageCount: data.imageCount.present
+          ? data.imageCount.value
+          : this.imageCount,
+      audioSeconds: data.audioSeconds.present
+          ? data.audioSeconds.value
+          : this.audioSeconds,
+      videoSeconds: data.videoSeconds.present
+          ? data.videoSeconds.value
+          : this.videoSeconds,
+      toolCallsCount: data.toolCallsCount.present
+          ? data.toolCallsCount.value
+          : this.toolCallsCount,
+      toolNamesJson: data.toolNamesJson.present
+          ? data.toolNamesJson.value
+          : this.toolNamesJson,
+      toolCostUsd: data.toolCostUsd.present
+          ? data.toolCostUsd.value
+          : this.toolCostUsd,
+      apiCostUsd: data.apiCostUsd.present
+          ? data.apiCostUsd.value
+          : this.apiCostUsd,
+      totalCostUsd: data.totalCostUsd.present
+          ? data.totalCostUsd.value
+          : this.totalCostUsd,
+      costSource: data.costSource.present
+          ? data.costSource.value
+          : this.costSource,
+      usageSource: data.usageSource.present
+          ? data.usageSource.value
+          : this.usageSource,
+      pricingSnapshotJson: data.pricingSnapshotJson.present
+          ? data.pricingSnapshotJson.value
+          : this.pricingSnapshotJson,
+      durationMs: data.durationMs.present
+          ? data.durationMs.value
+          : this.durationMs,
+      status: data.status.present ? data.status.value : this.status,
+      errorMessage: data.errorMessage.present
+          ? data.errorMessage.value
+          : this.errorMessage,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('AiUsageRecordRow(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('agentId: $agentId, ')
+          ..write('agentName: $agentName, ')
+          ..write('taskId: $taskId, ')
+          ..write('taskTitle: $taskTitle, ')
+          ..write('taskCategory: $taskCategory, ')
+          ..write('messageId: $messageId, ')
+          ..write('modelId: $modelId, ')
+          ..write('modelName: $modelName, ')
+          ..write('modelIdentifier: $modelIdentifier, ')
+          ..write('providerId: $providerId, ')
+          ..write('providerName: $providerName, ')
+          ..write('providerKind: $providerKind, ')
+          ..write('isLocal: $isLocal, ')
+          ..write('iterationNumber: $iterationNumber, ')
+          ..write('inputTokens: $inputTokens, ')
+          ..write('outputTokens: $outputTokens, ')
+          ..write('reasoningTokens: $reasoningTokens, ')
+          ..write('cachedTokens: $cachedTokens, ')
+          ..write('imageCount: $imageCount, ')
+          ..write('audioSeconds: $audioSeconds, ')
+          ..write('videoSeconds: $videoSeconds, ')
+          ..write('toolCallsCount: $toolCallsCount, ')
+          ..write('toolNamesJson: $toolNamesJson, ')
+          ..write('toolCostUsd: $toolCostUsd, ')
+          ..write('apiCostUsd: $apiCostUsd, ')
+          ..write('totalCostUsd: $totalCostUsd, ')
+          ..write('costSource: $costSource, ')
+          ..write('usageSource: $usageSource, ')
+          ..write('pricingSnapshotJson: $pricingSnapshotJson, ')
+          ..write('durationMs: $durationMs, ')
+          ..write('status: $status, ')
+          ..write('errorMessage: $errorMessage, ')
+          ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+    id,
+    workspaceId,
+    agentId,
+    agentName,
+    taskId,
+    taskTitle,
+    taskCategory,
+    messageId,
+    modelId,
+    modelName,
+    modelIdentifier,
+    providerId,
+    providerName,
+    providerKind,
+    isLocal,
+    iterationNumber,
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cachedTokens,
+    imageCount,
+    audioSeconds,
+    videoSeconds,
+    toolCallsCount,
+    toolNamesJson,
+    toolCostUsd,
+    apiCostUsd,
+    totalCostUsd,
+    costSource,
+    usageSource,
+    pricingSnapshotJson,
+    durationMs,
+    status,
+    errorMessage,
+    createdAt,
+  ]);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is AiUsageRecordRow &&
+          other.id == this.id &&
+          other.workspaceId == this.workspaceId &&
+          other.agentId == this.agentId &&
+          other.agentName == this.agentName &&
+          other.taskId == this.taskId &&
+          other.taskTitle == this.taskTitle &&
+          other.taskCategory == this.taskCategory &&
+          other.messageId == this.messageId &&
+          other.modelId == this.modelId &&
+          other.modelName == this.modelName &&
+          other.modelIdentifier == this.modelIdentifier &&
+          other.providerId == this.providerId &&
+          other.providerName == this.providerName &&
+          other.providerKind == this.providerKind &&
+          other.isLocal == this.isLocal &&
+          other.iterationNumber == this.iterationNumber &&
+          other.inputTokens == this.inputTokens &&
+          other.outputTokens == this.outputTokens &&
+          other.reasoningTokens == this.reasoningTokens &&
+          other.cachedTokens == this.cachedTokens &&
+          other.imageCount == this.imageCount &&
+          other.audioSeconds == this.audioSeconds &&
+          other.videoSeconds == this.videoSeconds &&
+          other.toolCallsCount == this.toolCallsCount &&
+          other.toolNamesJson == this.toolNamesJson &&
+          other.toolCostUsd == this.toolCostUsd &&
+          other.apiCostUsd == this.apiCostUsd &&
+          other.totalCostUsd == this.totalCostUsd &&
+          other.costSource == this.costSource &&
+          other.usageSource == this.usageSource &&
+          other.pricingSnapshotJson == this.pricingSnapshotJson &&
+          other.durationMs == this.durationMs &&
+          other.status == this.status &&
+          other.errorMessage == this.errorMessage &&
+          other.createdAt == this.createdAt);
+}
+
+class AiUsageRecordsCompanion extends UpdateCompanion<AiUsageRecordRow> {
+  final Value<String> id;
+  final Value<String> workspaceId;
+  final Value<String?> agentId;
+  final Value<String> agentName;
+  final Value<String> taskId;
+  final Value<String> taskTitle;
+  final Value<String> taskCategory;
+  final Value<String?> messageId;
+  final Value<String> modelId;
+  final Value<String> modelName;
+  final Value<String> modelIdentifier;
+  final Value<String> providerId;
+  final Value<String> providerName;
+  final Value<String> providerKind;
+  final Value<bool> isLocal;
+  final Value<int> iterationNumber;
+  final Value<int> inputTokens;
+  final Value<int> outputTokens;
+  final Value<int> reasoningTokens;
+  final Value<int> cachedTokens;
+  final Value<int> imageCount;
+  final Value<double> audioSeconds;
+  final Value<double> videoSeconds;
+  final Value<int> toolCallsCount;
+  final Value<String> toolNamesJson;
+  final Value<double> toolCostUsd;
+  final Value<double> apiCostUsd;
+  final Value<double> totalCostUsd;
+  final Value<String> costSource;
+  final Value<String> usageSource;
+  final Value<String> pricingSnapshotJson;
+  final Value<int> durationMs;
+  final Value<String> status;
+  final Value<String?> errorMessage;
+  final Value<int> createdAt;
+  final Value<int> rowid;
+  const AiUsageRecordsCompanion({
+    this.id = const Value.absent(),
+    this.workspaceId = const Value.absent(),
+    this.agentId = const Value.absent(),
+    this.agentName = const Value.absent(),
+    this.taskId = const Value.absent(),
+    this.taskTitle = const Value.absent(),
+    this.taskCategory = const Value.absent(),
+    this.messageId = const Value.absent(),
+    this.modelId = const Value.absent(),
+    this.modelName = const Value.absent(),
+    this.modelIdentifier = const Value.absent(),
+    this.providerId = const Value.absent(),
+    this.providerName = const Value.absent(),
+    this.providerKind = const Value.absent(),
+    this.isLocal = const Value.absent(),
+    this.iterationNumber = const Value.absent(),
+    this.inputTokens = const Value.absent(),
+    this.outputTokens = const Value.absent(),
+    this.reasoningTokens = const Value.absent(),
+    this.cachedTokens = const Value.absent(),
+    this.imageCount = const Value.absent(),
+    this.audioSeconds = const Value.absent(),
+    this.videoSeconds = const Value.absent(),
+    this.toolCallsCount = const Value.absent(),
+    this.toolNamesJson = const Value.absent(),
+    this.toolCostUsd = const Value.absent(),
+    this.apiCostUsd = const Value.absent(),
+    this.totalCostUsd = const Value.absent(),
+    this.costSource = const Value.absent(),
+    this.usageSource = const Value.absent(),
+    this.pricingSnapshotJson = const Value.absent(),
+    this.durationMs = const Value.absent(),
+    this.status = const Value.absent(),
+    this.errorMessage = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  AiUsageRecordsCompanion.insert({
+    required String id,
+    required String workspaceId,
+    this.agentId = const Value.absent(),
+    this.agentName = const Value.absent(),
+    required String taskId,
+    this.taskTitle = const Value.absent(),
+    this.taskCategory = const Value.absent(),
+    this.messageId = const Value.absent(),
+    required String modelId,
+    required String modelName,
+    required String modelIdentifier,
+    required String providerId,
+    required String providerName,
+    required String providerKind,
+    this.isLocal = const Value.absent(),
+    this.iterationNumber = const Value.absent(),
+    this.inputTokens = const Value.absent(),
+    this.outputTokens = const Value.absent(),
+    this.reasoningTokens = const Value.absent(),
+    this.cachedTokens = const Value.absent(),
+    this.imageCount = const Value.absent(),
+    this.audioSeconds = const Value.absent(),
+    this.videoSeconds = const Value.absent(),
+    this.toolCallsCount = const Value.absent(),
+    this.toolNamesJson = const Value.absent(),
+    this.toolCostUsd = const Value.absent(),
+    this.apiCostUsd = const Value.absent(),
+    this.totalCostUsd = const Value.absent(),
+    this.costSource = const Value.absent(),
+    this.usageSource = const Value.absent(),
+    this.pricingSnapshotJson = const Value.absent(),
+    this.durationMs = const Value.absent(),
+    this.status = const Value.absent(),
+    this.errorMessage = const Value.absent(),
+    required int createdAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       workspaceId = Value(workspaceId),
+       taskId = Value(taskId),
+       modelId = Value(modelId),
+       modelName = Value(modelName),
+       modelIdentifier = Value(modelIdentifier),
+       providerId = Value(providerId),
+       providerName = Value(providerName),
+       providerKind = Value(providerKind),
+       createdAt = Value(createdAt);
+  static Insertable<AiUsageRecordRow> custom({
+    Expression<String>? id,
+    Expression<String>? workspaceId,
+    Expression<String>? agentId,
+    Expression<String>? agentName,
+    Expression<String>? taskId,
+    Expression<String>? taskTitle,
+    Expression<String>? taskCategory,
+    Expression<String>? messageId,
+    Expression<String>? modelId,
+    Expression<String>? modelName,
+    Expression<String>? modelIdentifier,
+    Expression<String>? providerId,
+    Expression<String>? providerName,
+    Expression<String>? providerKind,
+    Expression<bool>? isLocal,
+    Expression<int>? iterationNumber,
+    Expression<int>? inputTokens,
+    Expression<int>? outputTokens,
+    Expression<int>? reasoningTokens,
+    Expression<int>? cachedTokens,
+    Expression<int>? imageCount,
+    Expression<double>? audioSeconds,
+    Expression<double>? videoSeconds,
+    Expression<int>? toolCallsCount,
+    Expression<String>? toolNamesJson,
+    Expression<double>? toolCostUsd,
+    Expression<double>? apiCostUsd,
+    Expression<double>? totalCostUsd,
+    Expression<String>? costSource,
+    Expression<String>? usageSource,
+    Expression<String>? pricingSnapshotJson,
+    Expression<int>? durationMs,
+    Expression<String>? status,
+    Expression<String>? errorMessage,
+    Expression<int>? createdAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (workspaceId != null) 'workspace_id': workspaceId,
+      if (agentId != null) 'agent_id': agentId,
+      if (agentName != null) 'agent_name': agentName,
+      if (taskId != null) 'task_id': taskId,
+      if (taskTitle != null) 'task_title': taskTitle,
+      if (taskCategory != null) 'task_category': taskCategory,
+      if (messageId != null) 'message_id': messageId,
+      if (modelId != null) 'model_id': modelId,
+      if (modelName != null) 'model_name': modelName,
+      if (modelIdentifier != null) 'model_identifier': modelIdentifier,
+      if (providerId != null) 'provider_id': providerId,
+      if (providerName != null) 'provider_name': providerName,
+      if (providerKind != null) 'provider_kind': providerKind,
+      if (isLocal != null) 'is_local': isLocal,
+      if (iterationNumber != null) 'iteration_number': iterationNumber,
+      if (inputTokens != null) 'input_tokens': inputTokens,
+      if (outputTokens != null) 'output_tokens': outputTokens,
+      if (reasoningTokens != null) 'reasoning_tokens': reasoningTokens,
+      if (cachedTokens != null) 'cached_tokens': cachedTokens,
+      if (imageCount != null) 'image_count': imageCount,
+      if (audioSeconds != null) 'audio_seconds': audioSeconds,
+      if (videoSeconds != null) 'video_seconds': videoSeconds,
+      if (toolCallsCount != null) 'tool_calls_count': toolCallsCount,
+      if (toolNamesJson != null) 'tool_names_json': toolNamesJson,
+      if (toolCostUsd != null) 'tool_cost_usd': toolCostUsd,
+      if (apiCostUsd != null) 'api_cost_usd': apiCostUsd,
+      if (totalCostUsd != null) 'total_cost_usd': totalCostUsd,
+      if (costSource != null) 'cost_source': costSource,
+      if (usageSource != null) 'usage_source': usageSource,
+      if (pricingSnapshotJson != null)
+        'pricing_snapshot_json': pricingSnapshotJson,
+      if (durationMs != null) 'duration_ms': durationMs,
+      if (status != null) 'status': status,
+      if (errorMessage != null) 'error_message': errorMessage,
+      if (createdAt != null) 'created_at': createdAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  AiUsageRecordsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? workspaceId,
+    Value<String?>? agentId,
+    Value<String>? agentName,
+    Value<String>? taskId,
+    Value<String>? taskTitle,
+    Value<String>? taskCategory,
+    Value<String?>? messageId,
+    Value<String>? modelId,
+    Value<String>? modelName,
+    Value<String>? modelIdentifier,
+    Value<String>? providerId,
+    Value<String>? providerName,
+    Value<String>? providerKind,
+    Value<bool>? isLocal,
+    Value<int>? iterationNumber,
+    Value<int>? inputTokens,
+    Value<int>? outputTokens,
+    Value<int>? reasoningTokens,
+    Value<int>? cachedTokens,
+    Value<int>? imageCount,
+    Value<double>? audioSeconds,
+    Value<double>? videoSeconds,
+    Value<int>? toolCallsCount,
+    Value<String>? toolNamesJson,
+    Value<double>? toolCostUsd,
+    Value<double>? apiCostUsd,
+    Value<double>? totalCostUsd,
+    Value<String>? costSource,
+    Value<String>? usageSource,
+    Value<String>? pricingSnapshotJson,
+    Value<int>? durationMs,
+    Value<String>? status,
+    Value<String?>? errorMessage,
+    Value<int>? createdAt,
+    Value<int>? rowid,
+  }) {
+    return AiUsageRecordsCompanion(
+      id: id ?? this.id,
+      workspaceId: workspaceId ?? this.workspaceId,
+      agentId: agentId ?? this.agentId,
+      agentName: agentName ?? this.agentName,
+      taskId: taskId ?? this.taskId,
+      taskTitle: taskTitle ?? this.taskTitle,
+      taskCategory: taskCategory ?? this.taskCategory,
+      messageId: messageId ?? this.messageId,
+      modelId: modelId ?? this.modelId,
+      modelName: modelName ?? this.modelName,
+      modelIdentifier: modelIdentifier ?? this.modelIdentifier,
+      providerId: providerId ?? this.providerId,
+      providerName: providerName ?? this.providerName,
+      providerKind: providerKind ?? this.providerKind,
+      isLocal: isLocal ?? this.isLocal,
+      iterationNumber: iterationNumber ?? this.iterationNumber,
+      inputTokens: inputTokens ?? this.inputTokens,
+      outputTokens: outputTokens ?? this.outputTokens,
+      reasoningTokens: reasoningTokens ?? this.reasoningTokens,
+      cachedTokens: cachedTokens ?? this.cachedTokens,
+      imageCount: imageCount ?? this.imageCount,
+      audioSeconds: audioSeconds ?? this.audioSeconds,
+      videoSeconds: videoSeconds ?? this.videoSeconds,
+      toolCallsCount: toolCallsCount ?? this.toolCallsCount,
+      toolNamesJson: toolNamesJson ?? this.toolNamesJson,
+      toolCostUsd: toolCostUsd ?? this.toolCostUsd,
+      apiCostUsd: apiCostUsd ?? this.apiCostUsd,
+      totalCostUsd: totalCostUsd ?? this.totalCostUsd,
+      costSource: costSource ?? this.costSource,
+      usageSource: usageSource ?? this.usageSource,
+      pricingSnapshotJson: pricingSnapshotJson ?? this.pricingSnapshotJson,
+      durationMs: durationMs ?? this.durationMs,
+      status: status ?? this.status,
+      errorMessage: errorMessage ?? this.errorMessage,
+      createdAt: createdAt ?? this.createdAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (workspaceId.present) {
+      map['workspace_id'] = Variable<String>(workspaceId.value);
+    }
+    if (agentId.present) {
+      map['agent_id'] = Variable<String>(agentId.value);
+    }
+    if (agentName.present) {
+      map['agent_name'] = Variable<String>(agentName.value);
+    }
+    if (taskId.present) {
+      map['task_id'] = Variable<String>(taskId.value);
+    }
+    if (taskTitle.present) {
+      map['task_title'] = Variable<String>(taskTitle.value);
+    }
+    if (taskCategory.present) {
+      map['task_category'] = Variable<String>(taskCategory.value);
+    }
+    if (messageId.present) {
+      map['message_id'] = Variable<String>(messageId.value);
+    }
+    if (modelId.present) {
+      map['model_id'] = Variable<String>(modelId.value);
+    }
+    if (modelName.present) {
+      map['model_name'] = Variable<String>(modelName.value);
+    }
+    if (modelIdentifier.present) {
+      map['model_identifier'] = Variable<String>(modelIdentifier.value);
+    }
+    if (providerId.present) {
+      map['provider_id'] = Variable<String>(providerId.value);
+    }
+    if (providerName.present) {
+      map['provider_name'] = Variable<String>(providerName.value);
+    }
+    if (providerKind.present) {
+      map['provider_kind'] = Variable<String>(providerKind.value);
+    }
+    if (isLocal.present) {
+      map['is_local'] = Variable<bool>(isLocal.value);
+    }
+    if (iterationNumber.present) {
+      map['iteration_number'] = Variable<int>(iterationNumber.value);
+    }
+    if (inputTokens.present) {
+      map['input_tokens'] = Variable<int>(inputTokens.value);
+    }
+    if (outputTokens.present) {
+      map['output_tokens'] = Variable<int>(outputTokens.value);
+    }
+    if (reasoningTokens.present) {
+      map['reasoning_tokens'] = Variable<int>(reasoningTokens.value);
+    }
+    if (cachedTokens.present) {
+      map['cached_tokens'] = Variable<int>(cachedTokens.value);
+    }
+    if (imageCount.present) {
+      map['image_count'] = Variable<int>(imageCount.value);
+    }
+    if (audioSeconds.present) {
+      map['audio_seconds'] = Variable<double>(audioSeconds.value);
+    }
+    if (videoSeconds.present) {
+      map['video_seconds'] = Variable<double>(videoSeconds.value);
+    }
+    if (toolCallsCount.present) {
+      map['tool_calls_count'] = Variable<int>(toolCallsCount.value);
+    }
+    if (toolNamesJson.present) {
+      map['tool_names_json'] = Variable<String>(toolNamesJson.value);
+    }
+    if (toolCostUsd.present) {
+      map['tool_cost_usd'] = Variable<double>(toolCostUsd.value);
+    }
+    if (apiCostUsd.present) {
+      map['api_cost_usd'] = Variable<double>(apiCostUsd.value);
+    }
+    if (totalCostUsd.present) {
+      map['total_cost_usd'] = Variable<double>(totalCostUsd.value);
+    }
+    if (costSource.present) {
+      map['cost_source'] = Variable<String>(costSource.value);
+    }
+    if (usageSource.present) {
+      map['usage_source'] = Variable<String>(usageSource.value);
+    }
+    if (pricingSnapshotJson.present) {
+      map['pricing_snapshot_json'] = Variable<String>(
+        pricingSnapshotJson.value,
+      );
+    }
+    if (durationMs.present) {
+      map['duration_ms'] = Variable<int>(durationMs.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (errorMessage.present) {
+      map['error_message'] = Variable<String>(errorMessage.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<int>(createdAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('AiUsageRecordsCompanion(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('agentId: $agentId, ')
+          ..write('agentName: $agentName, ')
+          ..write('taskId: $taskId, ')
+          ..write('taskTitle: $taskTitle, ')
+          ..write('taskCategory: $taskCategory, ')
+          ..write('messageId: $messageId, ')
+          ..write('modelId: $modelId, ')
+          ..write('modelName: $modelName, ')
+          ..write('modelIdentifier: $modelIdentifier, ')
+          ..write('providerId: $providerId, ')
+          ..write('providerName: $providerName, ')
+          ..write('providerKind: $providerKind, ')
+          ..write('isLocal: $isLocal, ')
+          ..write('iterationNumber: $iterationNumber, ')
+          ..write('inputTokens: $inputTokens, ')
+          ..write('outputTokens: $outputTokens, ')
+          ..write('reasoningTokens: $reasoningTokens, ')
+          ..write('cachedTokens: $cachedTokens, ')
+          ..write('imageCount: $imageCount, ')
+          ..write('audioSeconds: $audioSeconds, ')
+          ..write('videoSeconds: $videoSeconds, ')
+          ..write('toolCallsCount: $toolCallsCount, ')
+          ..write('toolNamesJson: $toolNamesJson, ')
+          ..write('toolCostUsd: $toolCostUsd, ')
+          ..write('apiCostUsd: $apiCostUsd, ')
+          ..write('totalCostUsd: $totalCostUsd, ')
+          ..write('costSource: $costSource, ')
+          ..write('usageSource: $usageSource, ')
+          ..write('pricingSnapshotJson: $pricingSnapshotJson, ')
+          ..write('durationMs: $durationMs, ')
+          ..write('status: $status, ')
+          ..write('errorMessage: $errorMessage, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $ModelPricingRatesTable extends ModelPricingRates
+    with TableInfo<$ModelPricingRatesTable, ModelPricingRateRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ModelPricingRatesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _providerKindMeta = const VerificationMeta(
+    'providerKind',
+  );
+  @override
+  late final GeneratedColumn<String> providerKind = GeneratedColumn<String>(
+    'provider_kind',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modelPatternMeta = const VerificationMeta(
+    'modelPattern',
+  );
+  @override
+  late final GeneratedColumn<String> modelPattern = GeneratedColumn<String>(
+    'model_pattern',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _inputPer1MTokensUsdMeta =
+      const VerificationMeta('inputPer1MTokensUsd');
+  @override
+  late final GeneratedColumn<double> inputPer1MTokensUsd =
+      GeneratedColumn<double>(
+        'input_per1_m_tokens_usd',
+        aliasedName,
+        false,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(0.0),
+      );
+  static const VerificationMeta _outputPer1MTokensUsdMeta =
+      const VerificationMeta('outputPer1MTokensUsd');
+  @override
+  late final GeneratedColumn<double> outputPer1MTokensUsd =
+      GeneratedColumn<double>(
+        'output_per1_m_tokens_usd',
+        aliasedName,
+        false,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(0.0),
+      );
+  static const VerificationMeta _cachedInputPer1MTokensUsdMeta =
+      const VerificationMeta('cachedInputPer1MTokensUsd');
+  @override
+  late final GeneratedColumn<double> cachedInputPer1MTokensUsd =
+      GeneratedColumn<double>(
+        'cached_input_per1_m_tokens_usd',
+        aliasedName,
+        false,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(0.0),
+      );
+  static const VerificationMeta _reasoningPer1MTokensUsdMeta =
+      const VerificationMeta('reasoningPer1MTokensUsd');
+  @override
+  late final GeneratedColumn<double> reasoningPer1MTokensUsd =
+      GeneratedColumn<double>(
+        'reasoning_per1_m_tokens_usd',
+        aliasedName,
+        false,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(0.0),
+      );
+  static const VerificationMeta _imageCostUsdMeta = const VerificationMeta(
+    'imageCostUsd',
+  );
+  @override
+  late final GeneratedColumn<double> imageCostUsd = GeneratedColumn<double>(
+    'image_cost_usd',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _audioPerMinuteUsdMeta = const VerificationMeta(
+    'audioPerMinuteUsd',
+  );
+  @override
+  late final GeneratedColumn<double> audioPerMinuteUsd =
+      GeneratedColumn<double>(
+        'audio_per_minute_usd',
+        aliasedName,
+        false,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(0.0),
+      );
+  static const VerificationMeta _videoPerSecondUsdMeta = const VerificationMeta(
+    'videoPerSecondUsd',
+  );
+  @override
+  late final GeneratedColumn<double> videoPerSecondUsd =
+      GeneratedColumn<double>(
+        'video_per_second_usd',
+        aliasedName,
+        false,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(0.0),
+      );
+  static const VerificationMeta _toolCallCostUsdMeta = const VerificationMeta(
+    'toolCallCostUsd',
+  );
+  @override
+  late final GeneratedColumn<double> toolCallCostUsd = GeneratedColumn<double>(
+    'tool_call_cost_usd',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _localComputePer1MTokensUsdMeta =
+      const VerificationMeta('localComputePer1MTokensUsd');
+  @override
+  late final GeneratedColumn<double> localComputePer1MTokensUsd =
+      GeneratedColumn<double>(
+        'local_compute_per1_m_tokens_usd',
+        aliasedName,
+        false,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(0.0),
+      );
+  static const VerificationMeta _effectiveFromMeta = const VerificationMeta(
+    'effectiveFrom',
+  );
+  @override
+  late final GeneratedColumn<int> effectiveFrom = GeneratedColumn<int>(
+    'effective_from',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _notesMeta = const VerificationMeta('notes');
+  @override
+  late final GeneratedColumn<String> notes = GeneratedColumn<String>(
+    'notes',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    providerKind,
+    modelPattern,
+    inputPer1MTokensUsd,
+    outputPer1MTokensUsd,
+    cachedInputPer1MTokensUsd,
+    reasoningPer1MTokensUsd,
+    imageCostUsd,
+    audioPerMinuteUsd,
+    videoPerSecondUsd,
+    toolCallCostUsd,
+    localComputePer1MTokensUsd,
+    effectiveFrom,
+    notes,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'model_pricing_rates';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<ModelPricingRateRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('provider_kind')) {
+      context.handle(
+        _providerKindMeta,
+        providerKind.isAcceptableOrUnknown(
+          data['provider_kind']!,
+          _providerKindMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_providerKindMeta);
+    }
+    if (data.containsKey('model_pattern')) {
+      context.handle(
+        _modelPatternMeta,
+        modelPattern.isAcceptableOrUnknown(
+          data['model_pattern']!,
+          _modelPatternMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_modelPatternMeta);
+    }
+    if (data.containsKey('input_per1_m_tokens_usd')) {
+      context.handle(
+        _inputPer1MTokensUsdMeta,
+        inputPer1MTokensUsd.isAcceptableOrUnknown(
+          data['input_per1_m_tokens_usd']!,
+          _inputPer1MTokensUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('output_per1_m_tokens_usd')) {
+      context.handle(
+        _outputPer1MTokensUsdMeta,
+        outputPer1MTokensUsd.isAcceptableOrUnknown(
+          data['output_per1_m_tokens_usd']!,
+          _outputPer1MTokensUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('cached_input_per1_m_tokens_usd')) {
+      context.handle(
+        _cachedInputPer1MTokensUsdMeta,
+        cachedInputPer1MTokensUsd.isAcceptableOrUnknown(
+          data['cached_input_per1_m_tokens_usd']!,
+          _cachedInputPer1MTokensUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('reasoning_per1_m_tokens_usd')) {
+      context.handle(
+        _reasoningPer1MTokensUsdMeta,
+        reasoningPer1MTokensUsd.isAcceptableOrUnknown(
+          data['reasoning_per1_m_tokens_usd']!,
+          _reasoningPer1MTokensUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('image_cost_usd')) {
+      context.handle(
+        _imageCostUsdMeta,
+        imageCostUsd.isAcceptableOrUnknown(
+          data['image_cost_usd']!,
+          _imageCostUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('audio_per_minute_usd')) {
+      context.handle(
+        _audioPerMinuteUsdMeta,
+        audioPerMinuteUsd.isAcceptableOrUnknown(
+          data['audio_per_minute_usd']!,
+          _audioPerMinuteUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('video_per_second_usd')) {
+      context.handle(
+        _videoPerSecondUsdMeta,
+        videoPerSecondUsd.isAcceptableOrUnknown(
+          data['video_per_second_usd']!,
+          _videoPerSecondUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('tool_call_cost_usd')) {
+      context.handle(
+        _toolCallCostUsdMeta,
+        toolCallCostUsd.isAcceptableOrUnknown(
+          data['tool_call_cost_usd']!,
+          _toolCallCostUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('local_compute_per1_m_tokens_usd')) {
+      context.handle(
+        _localComputePer1MTokensUsdMeta,
+        localComputePer1MTokensUsd.isAcceptableOrUnknown(
+          data['local_compute_per1_m_tokens_usd']!,
+          _localComputePer1MTokensUsdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('effective_from')) {
+      context.handle(
+        _effectiveFromMeta,
+        effectiveFrom.isAcceptableOrUnknown(
+          data['effective_from']!,
+          _effectiveFromMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_effectiveFromMeta);
+    }
+    if (data.containsKey('notes')) {
+      context.handle(
+        _notesMeta,
+        notes.isAcceptableOrUnknown(data['notes']!, _notesMeta),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  ModelPricingRateRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ModelPricingRateRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      providerKind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}provider_kind'],
+      )!,
+      modelPattern: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model_pattern'],
+      )!,
+      inputPer1MTokensUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}input_per1_m_tokens_usd'],
+      )!,
+      outputPer1MTokensUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}output_per1_m_tokens_usd'],
+      )!,
+      cachedInputPer1MTokensUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}cached_input_per1_m_tokens_usd'],
+      )!,
+      reasoningPer1MTokensUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}reasoning_per1_m_tokens_usd'],
+      )!,
+      imageCostUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}image_cost_usd'],
+      )!,
+      audioPerMinuteUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}audio_per_minute_usd'],
+      )!,
+      videoPerSecondUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}video_per_second_usd'],
+      )!,
+      toolCallCostUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}tool_call_cost_usd'],
+      )!,
+      localComputePer1MTokensUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}local_compute_per1_m_tokens_usd'],
+      )!,
+      effectiveFrom: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}effective_from'],
+      )!,
+      notes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}notes'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $ModelPricingRatesTable createAlias(String alias) {
+    return $ModelPricingRatesTable(attachedDatabase, alias);
+  }
+}
+
+class ModelPricingRateRow extends DataClass
+    implements Insertable<ModelPricingRateRow> {
+  final String id;
+  final String providerKind;
+  final String modelPattern;
+  final double inputPer1MTokensUsd;
+  final double outputPer1MTokensUsd;
+  final double cachedInputPer1MTokensUsd;
+  final double reasoningPer1MTokensUsd;
+  final double imageCostUsd;
+  final double audioPerMinuteUsd;
+  final double videoPerSecondUsd;
+  final double toolCallCostUsd;
+  final double localComputePer1MTokensUsd;
+  final int effectiveFrom;
+  final String notes;
+  final int updatedAt;
+  const ModelPricingRateRow({
+    required this.id,
+    required this.providerKind,
+    required this.modelPattern,
+    required this.inputPer1MTokensUsd,
+    required this.outputPer1MTokensUsd,
+    required this.cachedInputPer1MTokensUsd,
+    required this.reasoningPer1MTokensUsd,
+    required this.imageCostUsd,
+    required this.audioPerMinuteUsd,
+    required this.videoPerSecondUsd,
+    required this.toolCallCostUsd,
+    required this.localComputePer1MTokensUsd,
+    required this.effectiveFrom,
+    required this.notes,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['provider_kind'] = Variable<String>(providerKind);
+    map['model_pattern'] = Variable<String>(modelPattern);
+    map['input_per1_m_tokens_usd'] = Variable<double>(inputPer1MTokensUsd);
+    map['output_per1_m_tokens_usd'] = Variable<double>(outputPer1MTokensUsd);
+    map['cached_input_per1_m_tokens_usd'] = Variable<double>(
+      cachedInputPer1MTokensUsd,
+    );
+    map['reasoning_per1_m_tokens_usd'] = Variable<double>(
+      reasoningPer1MTokensUsd,
+    );
+    map['image_cost_usd'] = Variable<double>(imageCostUsd);
+    map['audio_per_minute_usd'] = Variable<double>(audioPerMinuteUsd);
+    map['video_per_second_usd'] = Variable<double>(videoPerSecondUsd);
+    map['tool_call_cost_usd'] = Variable<double>(toolCallCostUsd);
+    map['local_compute_per1_m_tokens_usd'] = Variable<double>(
+      localComputePer1MTokensUsd,
+    );
+    map['effective_from'] = Variable<int>(effectiveFrom);
+    map['notes'] = Variable<String>(notes);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  ModelPricingRatesCompanion toCompanion(bool nullToAbsent) {
+    return ModelPricingRatesCompanion(
+      id: Value(id),
+      providerKind: Value(providerKind),
+      modelPattern: Value(modelPattern),
+      inputPer1MTokensUsd: Value(inputPer1MTokensUsd),
+      outputPer1MTokensUsd: Value(outputPer1MTokensUsd),
+      cachedInputPer1MTokensUsd: Value(cachedInputPer1MTokensUsd),
+      reasoningPer1MTokensUsd: Value(reasoningPer1MTokensUsd),
+      imageCostUsd: Value(imageCostUsd),
+      audioPerMinuteUsd: Value(audioPerMinuteUsd),
+      videoPerSecondUsd: Value(videoPerSecondUsd),
+      toolCallCostUsd: Value(toolCallCostUsd),
+      localComputePer1MTokensUsd: Value(localComputePer1MTokensUsd),
+      effectiveFrom: Value(effectiveFrom),
+      notes: Value(notes),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory ModelPricingRateRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ModelPricingRateRow(
+      id: serializer.fromJson<String>(json['id']),
+      providerKind: serializer.fromJson<String>(json['providerKind']),
+      modelPattern: serializer.fromJson<String>(json['modelPattern']),
+      inputPer1MTokensUsd: serializer.fromJson<double>(
+        json['inputPer1MTokensUsd'],
+      ),
+      outputPer1MTokensUsd: serializer.fromJson<double>(
+        json['outputPer1MTokensUsd'],
+      ),
+      cachedInputPer1MTokensUsd: serializer.fromJson<double>(
+        json['cachedInputPer1MTokensUsd'],
+      ),
+      reasoningPer1MTokensUsd: serializer.fromJson<double>(
+        json['reasoningPer1MTokensUsd'],
+      ),
+      imageCostUsd: serializer.fromJson<double>(json['imageCostUsd']),
+      audioPerMinuteUsd: serializer.fromJson<double>(json['audioPerMinuteUsd']),
+      videoPerSecondUsd: serializer.fromJson<double>(json['videoPerSecondUsd']),
+      toolCallCostUsd: serializer.fromJson<double>(json['toolCallCostUsd']),
+      localComputePer1MTokensUsd: serializer.fromJson<double>(
+        json['localComputePer1MTokensUsd'],
+      ),
+      effectiveFrom: serializer.fromJson<int>(json['effectiveFrom']),
+      notes: serializer.fromJson<String>(json['notes']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'providerKind': serializer.toJson<String>(providerKind),
+      'modelPattern': serializer.toJson<String>(modelPattern),
+      'inputPer1MTokensUsd': serializer.toJson<double>(inputPer1MTokensUsd),
+      'outputPer1MTokensUsd': serializer.toJson<double>(outputPer1MTokensUsd),
+      'cachedInputPer1MTokensUsd': serializer.toJson<double>(
+        cachedInputPer1MTokensUsd,
+      ),
+      'reasoningPer1MTokensUsd': serializer.toJson<double>(
+        reasoningPer1MTokensUsd,
+      ),
+      'imageCostUsd': serializer.toJson<double>(imageCostUsd),
+      'audioPerMinuteUsd': serializer.toJson<double>(audioPerMinuteUsd),
+      'videoPerSecondUsd': serializer.toJson<double>(videoPerSecondUsd),
+      'toolCallCostUsd': serializer.toJson<double>(toolCallCostUsd),
+      'localComputePer1MTokensUsd': serializer.toJson<double>(
+        localComputePer1MTokensUsd,
+      ),
+      'effectiveFrom': serializer.toJson<int>(effectiveFrom),
+      'notes': serializer.toJson<String>(notes),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  ModelPricingRateRow copyWith({
+    String? id,
+    String? providerKind,
+    String? modelPattern,
+    double? inputPer1MTokensUsd,
+    double? outputPer1MTokensUsd,
+    double? cachedInputPer1MTokensUsd,
+    double? reasoningPer1MTokensUsd,
+    double? imageCostUsd,
+    double? audioPerMinuteUsd,
+    double? videoPerSecondUsd,
+    double? toolCallCostUsd,
+    double? localComputePer1MTokensUsd,
+    int? effectiveFrom,
+    String? notes,
+    int? updatedAt,
+  }) => ModelPricingRateRow(
+    id: id ?? this.id,
+    providerKind: providerKind ?? this.providerKind,
+    modelPattern: modelPattern ?? this.modelPattern,
+    inputPer1MTokensUsd: inputPer1MTokensUsd ?? this.inputPer1MTokensUsd,
+    outputPer1MTokensUsd: outputPer1MTokensUsd ?? this.outputPer1MTokensUsd,
+    cachedInputPer1MTokensUsd:
+        cachedInputPer1MTokensUsd ?? this.cachedInputPer1MTokensUsd,
+    reasoningPer1MTokensUsd:
+        reasoningPer1MTokensUsd ?? this.reasoningPer1MTokensUsd,
+    imageCostUsd: imageCostUsd ?? this.imageCostUsd,
+    audioPerMinuteUsd: audioPerMinuteUsd ?? this.audioPerMinuteUsd,
+    videoPerSecondUsd: videoPerSecondUsd ?? this.videoPerSecondUsd,
+    toolCallCostUsd: toolCallCostUsd ?? this.toolCallCostUsd,
+    localComputePer1MTokensUsd:
+        localComputePer1MTokensUsd ?? this.localComputePer1MTokensUsd,
+    effectiveFrom: effectiveFrom ?? this.effectiveFrom,
+    notes: notes ?? this.notes,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  ModelPricingRateRow copyWithCompanion(ModelPricingRatesCompanion data) {
+    return ModelPricingRateRow(
+      id: data.id.present ? data.id.value : this.id,
+      providerKind: data.providerKind.present
+          ? data.providerKind.value
+          : this.providerKind,
+      modelPattern: data.modelPattern.present
+          ? data.modelPattern.value
+          : this.modelPattern,
+      inputPer1MTokensUsd: data.inputPer1MTokensUsd.present
+          ? data.inputPer1MTokensUsd.value
+          : this.inputPer1MTokensUsd,
+      outputPer1MTokensUsd: data.outputPer1MTokensUsd.present
+          ? data.outputPer1MTokensUsd.value
+          : this.outputPer1MTokensUsd,
+      cachedInputPer1MTokensUsd: data.cachedInputPer1MTokensUsd.present
+          ? data.cachedInputPer1MTokensUsd.value
+          : this.cachedInputPer1MTokensUsd,
+      reasoningPer1MTokensUsd: data.reasoningPer1MTokensUsd.present
+          ? data.reasoningPer1MTokensUsd.value
+          : this.reasoningPer1MTokensUsd,
+      imageCostUsd: data.imageCostUsd.present
+          ? data.imageCostUsd.value
+          : this.imageCostUsd,
+      audioPerMinuteUsd: data.audioPerMinuteUsd.present
+          ? data.audioPerMinuteUsd.value
+          : this.audioPerMinuteUsd,
+      videoPerSecondUsd: data.videoPerSecondUsd.present
+          ? data.videoPerSecondUsd.value
+          : this.videoPerSecondUsd,
+      toolCallCostUsd: data.toolCallCostUsd.present
+          ? data.toolCallCostUsd.value
+          : this.toolCallCostUsd,
+      localComputePer1MTokensUsd: data.localComputePer1MTokensUsd.present
+          ? data.localComputePer1MTokensUsd.value
+          : this.localComputePer1MTokensUsd,
+      effectiveFrom: data.effectiveFrom.present
+          ? data.effectiveFrom.value
+          : this.effectiveFrom,
+      notes: data.notes.present ? data.notes.value : this.notes,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ModelPricingRateRow(')
+          ..write('id: $id, ')
+          ..write('providerKind: $providerKind, ')
+          ..write('modelPattern: $modelPattern, ')
+          ..write('inputPer1MTokensUsd: $inputPer1MTokensUsd, ')
+          ..write('outputPer1MTokensUsd: $outputPer1MTokensUsd, ')
+          ..write('cachedInputPer1MTokensUsd: $cachedInputPer1MTokensUsd, ')
+          ..write('reasoningPer1MTokensUsd: $reasoningPer1MTokensUsd, ')
+          ..write('imageCostUsd: $imageCostUsd, ')
+          ..write('audioPerMinuteUsd: $audioPerMinuteUsd, ')
+          ..write('videoPerSecondUsd: $videoPerSecondUsd, ')
+          ..write('toolCallCostUsd: $toolCallCostUsd, ')
+          ..write('localComputePer1MTokensUsd: $localComputePer1MTokensUsd, ')
+          ..write('effectiveFrom: $effectiveFrom, ')
+          ..write('notes: $notes, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    providerKind,
+    modelPattern,
+    inputPer1MTokensUsd,
+    outputPer1MTokensUsd,
+    cachedInputPer1MTokensUsd,
+    reasoningPer1MTokensUsd,
+    imageCostUsd,
+    audioPerMinuteUsd,
+    videoPerSecondUsd,
+    toolCallCostUsd,
+    localComputePer1MTokensUsd,
+    effectiveFrom,
+    notes,
+    updatedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ModelPricingRateRow &&
+          other.id == this.id &&
+          other.providerKind == this.providerKind &&
+          other.modelPattern == this.modelPattern &&
+          other.inputPer1MTokensUsd == this.inputPer1MTokensUsd &&
+          other.outputPer1MTokensUsd == this.outputPer1MTokensUsd &&
+          other.cachedInputPer1MTokensUsd == this.cachedInputPer1MTokensUsd &&
+          other.reasoningPer1MTokensUsd == this.reasoningPer1MTokensUsd &&
+          other.imageCostUsd == this.imageCostUsd &&
+          other.audioPerMinuteUsd == this.audioPerMinuteUsd &&
+          other.videoPerSecondUsd == this.videoPerSecondUsd &&
+          other.toolCallCostUsd == this.toolCallCostUsd &&
+          other.localComputePer1MTokensUsd == this.localComputePer1MTokensUsd &&
+          other.effectiveFrom == this.effectiveFrom &&
+          other.notes == this.notes &&
+          other.updatedAt == this.updatedAt);
+}
+
+class ModelPricingRatesCompanion extends UpdateCompanion<ModelPricingRateRow> {
+  final Value<String> id;
+  final Value<String> providerKind;
+  final Value<String> modelPattern;
+  final Value<double> inputPer1MTokensUsd;
+  final Value<double> outputPer1MTokensUsd;
+  final Value<double> cachedInputPer1MTokensUsd;
+  final Value<double> reasoningPer1MTokensUsd;
+  final Value<double> imageCostUsd;
+  final Value<double> audioPerMinuteUsd;
+  final Value<double> videoPerSecondUsd;
+  final Value<double> toolCallCostUsd;
+  final Value<double> localComputePer1MTokensUsd;
+  final Value<int> effectiveFrom;
+  final Value<String> notes;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const ModelPricingRatesCompanion({
+    this.id = const Value.absent(),
+    this.providerKind = const Value.absent(),
+    this.modelPattern = const Value.absent(),
+    this.inputPer1MTokensUsd = const Value.absent(),
+    this.outputPer1MTokensUsd = const Value.absent(),
+    this.cachedInputPer1MTokensUsd = const Value.absent(),
+    this.reasoningPer1MTokensUsd = const Value.absent(),
+    this.imageCostUsd = const Value.absent(),
+    this.audioPerMinuteUsd = const Value.absent(),
+    this.videoPerSecondUsd = const Value.absent(),
+    this.toolCallCostUsd = const Value.absent(),
+    this.localComputePer1MTokensUsd = const Value.absent(),
+    this.effectiveFrom = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ModelPricingRatesCompanion.insert({
+    required String id,
+    required String providerKind,
+    required String modelPattern,
+    this.inputPer1MTokensUsd = const Value.absent(),
+    this.outputPer1MTokensUsd = const Value.absent(),
+    this.cachedInputPer1MTokensUsd = const Value.absent(),
+    this.reasoningPer1MTokensUsd = const Value.absent(),
+    this.imageCostUsd = const Value.absent(),
+    this.audioPerMinuteUsd = const Value.absent(),
+    this.videoPerSecondUsd = const Value.absent(),
+    this.toolCallCostUsd = const Value.absent(),
+    this.localComputePer1MTokensUsd = const Value.absent(),
+    required int effectiveFrom,
+    this.notes = const Value.absent(),
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       providerKind = Value(providerKind),
+       modelPattern = Value(modelPattern),
+       effectiveFrom = Value(effectiveFrom),
+       updatedAt = Value(updatedAt);
+  static Insertable<ModelPricingRateRow> custom({
+    Expression<String>? id,
+    Expression<String>? providerKind,
+    Expression<String>? modelPattern,
+    Expression<double>? inputPer1MTokensUsd,
+    Expression<double>? outputPer1MTokensUsd,
+    Expression<double>? cachedInputPer1MTokensUsd,
+    Expression<double>? reasoningPer1MTokensUsd,
+    Expression<double>? imageCostUsd,
+    Expression<double>? audioPerMinuteUsd,
+    Expression<double>? videoPerSecondUsd,
+    Expression<double>? toolCallCostUsd,
+    Expression<double>? localComputePer1MTokensUsd,
+    Expression<int>? effectiveFrom,
+    Expression<String>? notes,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (providerKind != null) 'provider_kind': providerKind,
+      if (modelPattern != null) 'model_pattern': modelPattern,
+      if (inputPer1MTokensUsd != null)
+        'input_per1_m_tokens_usd': inputPer1MTokensUsd,
+      if (outputPer1MTokensUsd != null)
+        'output_per1_m_tokens_usd': outputPer1MTokensUsd,
+      if (cachedInputPer1MTokensUsd != null)
+        'cached_input_per1_m_tokens_usd': cachedInputPer1MTokensUsd,
+      if (reasoningPer1MTokensUsd != null)
+        'reasoning_per1_m_tokens_usd': reasoningPer1MTokensUsd,
+      if (imageCostUsd != null) 'image_cost_usd': imageCostUsd,
+      if (audioPerMinuteUsd != null) 'audio_per_minute_usd': audioPerMinuteUsd,
+      if (videoPerSecondUsd != null) 'video_per_second_usd': videoPerSecondUsd,
+      if (toolCallCostUsd != null) 'tool_call_cost_usd': toolCallCostUsd,
+      if (localComputePer1MTokensUsd != null)
+        'local_compute_per1_m_tokens_usd': localComputePer1MTokensUsd,
+      if (effectiveFrom != null) 'effective_from': effectiveFrom,
+      if (notes != null) 'notes': notes,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ModelPricingRatesCompanion copyWith({
+    Value<String>? id,
+    Value<String>? providerKind,
+    Value<String>? modelPattern,
+    Value<double>? inputPer1MTokensUsd,
+    Value<double>? outputPer1MTokensUsd,
+    Value<double>? cachedInputPer1MTokensUsd,
+    Value<double>? reasoningPer1MTokensUsd,
+    Value<double>? imageCostUsd,
+    Value<double>? audioPerMinuteUsd,
+    Value<double>? videoPerSecondUsd,
+    Value<double>? toolCallCostUsd,
+    Value<double>? localComputePer1MTokensUsd,
+    Value<int>? effectiveFrom,
+    Value<String>? notes,
+    Value<int>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return ModelPricingRatesCompanion(
+      id: id ?? this.id,
+      providerKind: providerKind ?? this.providerKind,
+      modelPattern: modelPattern ?? this.modelPattern,
+      inputPer1MTokensUsd: inputPer1MTokensUsd ?? this.inputPer1MTokensUsd,
+      outputPer1MTokensUsd: outputPer1MTokensUsd ?? this.outputPer1MTokensUsd,
+      cachedInputPer1MTokensUsd:
+          cachedInputPer1MTokensUsd ?? this.cachedInputPer1MTokensUsd,
+      reasoningPer1MTokensUsd:
+          reasoningPer1MTokensUsd ?? this.reasoningPer1MTokensUsd,
+      imageCostUsd: imageCostUsd ?? this.imageCostUsd,
+      audioPerMinuteUsd: audioPerMinuteUsd ?? this.audioPerMinuteUsd,
+      videoPerSecondUsd: videoPerSecondUsd ?? this.videoPerSecondUsd,
+      toolCallCostUsd: toolCallCostUsd ?? this.toolCallCostUsd,
+      localComputePer1MTokensUsd:
+          localComputePer1MTokensUsd ?? this.localComputePer1MTokensUsd,
+      effectiveFrom: effectiveFrom ?? this.effectiveFrom,
+      notes: notes ?? this.notes,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (providerKind.present) {
+      map['provider_kind'] = Variable<String>(providerKind.value);
+    }
+    if (modelPattern.present) {
+      map['model_pattern'] = Variable<String>(modelPattern.value);
+    }
+    if (inputPer1MTokensUsd.present) {
+      map['input_per1_m_tokens_usd'] = Variable<double>(
+        inputPer1MTokensUsd.value,
+      );
+    }
+    if (outputPer1MTokensUsd.present) {
+      map['output_per1_m_tokens_usd'] = Variable<double>(
+        outputPer1MTokensUsd.value,
+      );
+    }
+    if (cachedInputPer1MTokensUsd.present) {
+      map['cached_input_per1_m_tokens_usd'] = Variable<double>(
+        cachedInputPer1MTokensUsd.value,
+      );
+    }
+    if (reasoningPer1MTokensUsd.present) {
+      map['reasoning_per1_m_tokens_usd'] = Variable<double>(
+        reasoningPer1MTokensUsd.value,
+      );
+    }
+    if (imageCostUsd.present) {
+      map['image_cost_usd'] = Variable<double>(imageCostUsd.value);
+    }
+    if (audioPerMinuteUsd.present) {
+      map['audio_per_minute_usd'] = Variable<double>(audioPerMinuteUsd.value);
+    }
+    if (videoPerSecondUsd.present) {
+      map['video_per_second_usd'] = Variable<double>(videoPerSecondUsd.value);
+    }
+    if (toolCallCostUsd.present) {
+      map['tool_call_cost_usd'] = Variable<double>(toolCallCostUsd.value);
+    }
+    if (localComputePer1MTokensUsd.present) {
+      map['local_compute_per1_m_tokens_usd'] = Variable<double>(
+        localComputePer1MTokensUsd.value,
+      );
+    }
+    if (effectiveFrom.present) {
+      map['effective_from'] = Variable<int>(effectiveFrom.value);
+    }
+    if (notes.present) {
+      map['notes'] = Variable<String>(notes.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ModelPricingRatesCompanion(')
+          ..write('id: $id, ')
+          ..write('providerKind: $providerKind, ')
+          ..write('modelPattern: $modelPattern, ')
+          ..write('inputPer1MTokensUsd: $inputPer1MTokensUsd, ')
+          ..write('outputPer1MTokensUsd: $outputPer1MTokensUsd, ')
+          ..write('cachedInputPer1MTokensUsd: $cachedInputPer1MTokensUsd, ')
+          ..write('reasoningPer1MTokensUsd: $reasoningPer1MTokensUsd, ')
+          ..write('imageCostUsd: $imageCostUsd, ')
+          ..write('audioPerMinuteUsd: $audioPerMinuteUsd, ')
+          ..write('videoPerSecondUsd: $videoPerSecondUsd, ')
+          ..write('toolCallCostUsd: $toolCallCostUsd, ')
+          ..write('localComputePer1MTokensUsd: $localComputePer1MTokensUsd, ')
+          ..write('effectiveFrom: $effectiveFrom, ')
+          ..write('notes: $notes, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $UsageBudgetRulesTable extends UsageBudgetRules
+    with TableInfo<$UsageBudgetRulesTable, UsageBudgetRuleRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $UsageBudgetRulesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workspaceIdMeta = const VerificationMeta(
+    'workspaceId',
+  );
+  @override
+  late final GeneratedColumn<String> workspaceId = GeneratedColumn<String>(
+    'workspace_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _scopeMeta = const VerificationMeta('scope');
+  @override
+  late final GeneratedColumn<String> scope = GeneratedColumn<String>(
+    'scope',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _targetIdMeta = const VerificationMeta(
+    'targetId',
+  );
+  @override
+  late final GeneratedColumn<String> targetId = GeneratedColumn<String>(
+    'target_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('*'),
+  );
+  static const VerificationMeta _targetLabelMeta = const VerificationMeta(
+    'targetLabel',
+  );
+  @override
+  late final GeneratedColumn<String> targetLabel = GeneratedColumn<String>(
+    'target_label',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('All'),
+  );
+  static const VerificationMeta _periodMeta = const VerificationMeta('period');
+  @override
+  late final GeneratedColumn<String> period = GeneratedColumn<String>(
+    'period',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('monthly'),
+  );
+  static const VerificationMeta _limitUsdMeta = const VerificationMeta(
+    'limitUsd',
+  );
+  @override
+  late final GeneratedColumn<double> limitUsd = GeneratedColumn<double>(
+    'limit_usd',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _policyMeta = const VerificationMeta('policy');
+  @override
+  late final GeneratedColumn<String> policy = GeneratedColumn<String>(
+    'policy',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('pause_and_notify'),
+  );
+  static const VerificationMeta _fallbackModelIdMeta = const VerificationMeta(
+    'fallbackModelId',
+  );
+  @override
+  late final GeneratedColumn<String> fallbackModelId = GeneratedColumn<String>(
+    'fallback_model_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _enabledMeta = const VerificationMeta(
+    'enabled',
+  );
+  @override
+  late final GeneratedColumn<bool> enabled = GeneratedColumn<bool>(
+    'enabled',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("enabled" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    workspaceId,
+    scope,
+    targetId,
+    targetLabel,
+    period,
+    limitUsd,
+    policy,
+    fallbackModelId,
+    enabled,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'usage_budget_rules';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<UsageBudgetRuleRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('workspace_id')) {
+      context.handle(
+        _workspaceIdMeta,
+        workspaceId.isAcceptableOrUnknown(
+          data['workspace_id']!,
+          _workspaceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_workspaceIdMeta);
+    }
+    if (data.containsKey('scope')) {
+      context.handle(
+        _scopeMeta,
+        scope.isAcceptableOrUnknown(data['scope']!, _scopeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_scopeMeta);
+    }
+    if (data.containsKey('target_id')) {
+      context.handle(
+        _targetIdMeta,
+        targetId.isAcceptableOrUnknown(data['target_id']!, _targetIdMeta),
+      );
+    }
+    if (data.containsKey('target_label')) {
+      context.handle(
+        _targetLabelMeta,
+        targetLabel.isAcceptableOrUnknown(
+          data['target_label']!,
+          _targetLabelMeta,
+        ),
+      );
+    }
+    if (data.containsKey('period')) {
+      context.handle(
+        _periodMeta,
+        period.isAcceptableOrUnknown(data['period']!, _periodMeta),
+      );
+    }
+    if (data.containsKey('limit_usd')) {
+      context.handle(
+        _limitUsdMeta,
+        limitUsd.isAcceptableOrUnknown(data['limit_usd']!, _limitUsdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_limitUsdMeta);
+    }
+    if (data.containsKey('policy')) {
+      context.handle(
+        _policyMeta,
+        policy.isAcceptableOrUnknown(data['policy']!, _policyMeta),
+      );
+    }
+    if (data.containsKey('fallback_model_id')) {
+      context.handle(
+        _fallbackModelIdMeta,
+        fallbackModelId.isAcceptableOrUnknown(
+          data['fallback_model_id']!,
+          _fallbackModelIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('enabled')) {
+      context.handle(
+        _enabledMeta,
+        enabled.isAcceptableOrUnknown(data['enabled']!, _enabledMeta),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  UsageBudgetRuleRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return UsageBudgetRuleRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      workspaceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}workspace_id'],
+      )!,
+      scope: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}scope'],
+      )!,
+      targetId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}target_id'],
+      )!,
+      targetLabel: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}target_label'],
+      )!,
+      period: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}period'],
+      )!,
+      limitUsd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}limit_usd'],
+      )!,
+      policy: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}policy'],
+      )!,
+      fallbackModelId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}fallback_model_id'],
+      ),
+      enabled: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}enabled'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $UsageBudgetRulesTable createAlias(String alias) {
+    return $UsageBudgetRulesTable(attachedDatabase, alias);
+  }
+}
+
+class UsageBudgetRuleRow extends DataClass
+    implements Insertable<UsageBudgetRuleRow> {
+  final String id;
+  final String workspaceId;
+  final String scope;
+  final String targetId;
+  final String targetLabel;
+  final String period;
+  final double limitUsd;
+  final String policy;
+  final String? fallbackModelId;
+  final bool enabled;
+  final int updatedAt;
+  const UsageBudgetRuleRow({
+    required this.id,
+    required this.workspaceId,
+    required this.scope,
+    required this.targetId,
+    required this.targetLabel,
+    required this.period,
+    required this.limitUsd,
+    required this.policy,
+    this.fallbackModelId,
+    required this.enabled,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['workspace_id'] = Variable<String>(workspaceId);
+    map['scope'] = Variable<String>(scope);
+    map['target_id'] = Variable<String>(targetId);
+    map['target_label'] = Variable<String>(targetLabel);
+    map['period'] = Variable<String>(period);
+    map['limit_usd'] = Variable<double>(limitUsd);
+    map['policy'] = Variable<String>(policy);
+    if (!nullToAbsent || fallbackModelId != null) {
+      map['fallback_model_id'] = Variable<String>(fallbackModelId);
+    }
+    map['enabled'] = Variable<bool>(enabled);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  UsageBudgetRulesCompanion toCompanion(bool nullToAbsent) {
+    return UsageBudgetRulesCompanion(
+      id: Value(id),
+      workspaceId: Value(workspaceId),
+      scope: Value(scope),
+      targetId: Value(targetId),
+      targetLabel: Value(targetLabel),
+      period: Value(period),
+      limitUsd: Value(limitUsd),
+      policy: Value(policy),
+      fallbackModelId: fallbackModelId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(fallbackModelId),
+      enabled: Value(enabled),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory UsageBudgetRuleRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return UsageBudgetRuleRow(
+      id: serializer.fromJson<String>(json['id']),
+      workspaceId: serializer.fromJson<String>(json['workspaceId']),
+      scope: serializer.fromJson<String>(json['scope']),
+      targetId: serializer.fromJson<String>(json['targetId']),
+      targetLabel: serializer.fromJson<String>(json['targetLabel']),
+      period: serializer.fromJson<String>(json['period']),
+      limitUsd: serializer.fromJson<double>(json['limitUsd']),
+      policy: serializer.fromJson<String>(json['policy']),
+      fallbackModelId: serializer.fromJson<String?>(json['fallbackModelId']),
+      enabled: serializer.fromJson<bool>(json['enabled']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'workspaceId': serializer.toJson<String>(workspaceId),
+      'scope': serializer.toJson<String>(scope),
+      'targetId': serializer.toJson<String>(targetId),
+      'targetLabel': serializer.toJson<String>(targetLabel),
+      'period': serializer.toJson<String>(period),
+      'limitUsd': serializer.toJson<double>(limitUsd),
+      'policy': serializer.toJson<String>(policy),
+      'fallbackModelId': serializer.toJson<String?>(fallbackModelId),
+      'enabled': serializer.toJson<bool>(enabled),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  UsageBudgetRuleRow copyWith({
+    String? id,
+    String? workspaceId,
+    String? scope,
+    String? targetId,
+    String? targetLabel,
+    String? period,
+    double? limitUsd,
+    String? policy,
+    Value<String?> fallbackModelId = const Value.absent(),
+    bool? enabled,
+    int? updatedAt,
+  }) => UsageBudgetRuleRow(
+    id: id ?? this.id,
+    workspaceId: workspaceId ?? this.workspaceId,
+    scope: scope ?? this.scope,
+    targetId: targetId ?? this.targetId,
+    targetLabel: targetLabel ?? this.targetLabel,
+    period: period ?? this.period,
+    limitUsd: limitUsd ?? this.limitUsd,
+    policy: policy ?? this.policy,
+    fallbackModelId: fallbackModelId.present
+        ? fallbackModelId.value
+        : this.fallbackModelId,
+    enabled: enabled ?? this.enabled,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  UsageBudgetRuleRow copyWithCompanion(UsageBudgetRulesCompanion data) {
+    return UsageBudgetRuleRow(
+      id: data.id.present ? data.id.value : this.id,
+      workspaceId: data.workspaceId.present
+          ? data.workspaceId.value
+          : this.workspaceId,
+      scope: data.scope.present ? data.scope.value : this.scope,
+      targetId: data.targetId.present ? data.targetId.value : this.targetId,
+      targetLabel: data.targetLabel.present
+          ? data.targetLabel.value
+          : this.targetLabel,
+      period: data.period.present ? data.period.value : this.period,
+      limitUsd: data.limitUsd.present ? data.limitUsd.value : this.limitUsd,
+      policy: data.policy.present ? data.policy.value : this.policy,
+      fallbackModelId: data.fallbackModelId.present
+          ? data.fallbackModelId.value
+          : this.fallbackModelId,
+      enabled: data.enabled.present ? data.enabled.value : this.enabled,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('UsageBudgetRuleRow(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('scope: $scope, ')
+          ..write('targetId: $targetId, ')
+          ..write('targetLabel: $targetLabel, ')
+          ..write('period: $period, ')
+          ..write('limitUsd: $limitUsd, ')
+          ..write('policy: $policy, ')
+          ..write('fallbackModelId: $fallbackModelId, ')
+          ..write('enabled: $enabled, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    workspaceId,
+    scope,
+    targetId,
+    targetLabel,
+    period,
+    limitUsd,
+    policy,
+    fallbackModelId,
+    enabled,
+    updatedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is UsageBudgetRuleRow &&
+          other.id == this.id &&
+          other.workspaceId == this.workspaceId &&
+          other.scope == this.scope &&
+          other.targetId == this.targetId &&
+          other.targetLabel == this.targetLabel &&
+          other.period == this.period &&
+          other.limitUsd == this.limitUsd &&
+          other.policy == this.policy &&
+          other.fallbackModelId == this.fallbackModelId &&
+          other.enabled == this.enabled &&
+          other.updatedAt == this.updatedAt);
+}
+
+class UsageBudgetRulesCompanion extends UpdateCompanion<UsageBudgetRuleRow> {
+  final Value<String> id;
+  final Value<String> workspaceId;
+  final Value<String> scope;
+  final Value<String> targetId;
+  final Value<String> targetLabel;
+  final Value<String> period;
+  final Value<double> limitUsd;
+  final Value<String> policy;
+  final Value<String?> fallbackModelId;
+  final Value<bool> enabled;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const UsageBudgetRulesCompanion({
+    this.id = const Value.absent(),
+    this.workspaceId = const Value.absent(),
+    this.scope = const Value.absent(),
+    this.targetId = const Value.absent(),
+    this.targetLabel = const Value.absent(),
+    this.period = const Value.absent(),
+    this.limitUsd = const Value.absent(),
+    this.policy = const Value.absent(),
+    this.fallbackModelId = const Value.absent(),
+    this.enabled = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  UsageBudgetRulesCompanion.insert({
+    required String id,
+    required String workspaceId,
+    required String scope,
+    this.targetId = const Value.absent(),
+    this.targetLabel = const Value.absent(),
+    this.period = const Value.absent(),
+    required double limitUsd,
+    this.policy = const Value.absent(),
+    this.fallbackModelId = const Value.absent(),
+    this.enabled = const Value.absent(),
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       workspaceId = Value(workspaceId),
+       scope = Value(scope),
+       limitUsd = Value(limitUsd),
+       updatedAt = Value(updatedAt);
+  static Insertable<UsageBudgetRuleRow> custom({
+    Expression<String>? id,
+    Expression<String>? workspaceId,
+    Expression<String>? scope,
+    Expression<String>? targetId,
+    Expression<String>? targetLabel,
+    Expression<String>? period,
+    Expression<double>? limitUsd,
+    Expression<String>? policy,
+    Expression<String>? fallbackModelId,
+    Expression<bool>? enabled,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (workspaceId != null) 'workspace_id': workspaceId,
+      if (scope != null) 'scope': scope,
+      if (targetId != null) 'target_id': targetId,
+      if (targetLabel != null) 'target_label': targetLabel,
+      if (period != null) 'period': period,
+      if (limitUsd != null) 'limit_usd': limitUsd,
+      if (policy != null) 'policy': policy,
+      if (fallbackModelId != null) 'fallback_model_id': fallbackModelId,
+      if (enabled != null) 'enabled': enabled,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  UsageBudgetRulesCompanion copyWith({
+    Value<String>? id,
+    Value<String>? workspaceId,
+    Value<String>? scope,
+    Value<String>? targetId,
+    Value<String>? targetLabel,
+    Value<String>? period,
+    Value<double>? limitUsd,
+    Value<String>? policy,
+    Value<String?>? fallbackModelId,
+    Value<bool>? enabled,
+    Value<int>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return UsageBudgetRulesCompanion(
+      id: id ?? this.id,
+      workspaceId: workspaceId ?? this.workspaceId,
+      scope: scope ?? this.scope,
+      targetId: targetId ?? this.targetId,
+      targetLabel: targetLabel ?? this.targetLabel,
+      period: period ?? this.period,
+      limitUsd: limitUsd ?? this.limitUsd,
+      policy: policy ?? this.policy,
+      fallbackModelId: fallbackModelId ?? this.fallbackModelId,
+      enabled: enabled ?? this.enabled,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (workspaceId.present) {
+      map['workspace_id'] = Variable<String>(workspaceId.value);
+    }
+    if (scope.present) {
+      map['scope'] = Variable<String>(scope.value);
+    }
+    if (targetId.present) {
+      map['target_id'] = Variable<String>(targetId.value);
+    }
+    if (targetLabel.present) {
+      map['target_label'] = Variable<String>(targetLabel.value);
+    }
+    if (period.present) {
+      map['period'] = Variable<String>(period.value);
+    }
+    if (limitUsd.present) {
+      map['limit_usd'] = Variable<double>(limitUsd.value);
+    }
+    if (policy.present) {
+      map['policy'] = Variable<String>(policy.value);
+    }
+    if (fallbackModelId.present) {
+      map['fallback_model_id'] = Variable<String>(fallbackModelId.value);
+    }
+    if (enabled.present) {
+      map['enabled'] = Variable<bool>(enabled.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('UsageBudgetRulesCompanion(')
+          ..write('id: $id, ')
+          ..write('workspaceId: $workspaceId, ')
+          ..write('scope: $scope, ')
+          ..write('targetId: $targetId, ')
+          ..write('targetLabel: $targetLabel, ')
+          ..write('period: $period, ')
+          ..write('limitUsd: $limitUsd, ')
+          ..write('policy: $policy, ')
+          ..write('fallbackModelId: $fallbackModelId, ')
+          ..write('enabled: $enabled, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -15868,6 +19342,12 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $WorkspaceSpeechSettingsTableTable(this);
   late final $GeneratedMediaItemsTable generatedMediaItems =
       $GeneratedMediaItemsTable(this);
+  late final $AiUsageRecordsTable aiUsageRecords = $AiUsageRecordsTable(this);
+  late final $ModelPricingRatesTable modelPricingRates =
+      $ModelPricingRatesTable(this);
+  late final $UsageBudgetRulesTable usageBudgetRules = $UsageBudgetRulesTable(
+    this,
+  );
   late final Index idxWorkspacesRecency = Index(
     'idx_workspaces_recency',
     'CREATE INDEX idx_workspaces_recency ON workspaces (last_used_at, id)',
@@ -15936,6 +19416,30 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'idx_media_ws',
     'CREATE INDEX idx_media_ws ON generated_media_items (workspace_id, created_at)',
   );
+  late final Index idxUsageWsTime = Index(
+    'idx_usage_ws_time',
+    'CREATE INDEX idx_usage_ws_time ON ai_usage_records (workspace_id, created_at)',
+  );
+  late final Index idxUsageTask = Index(
+    'idx_usage_task',
+    'CREATE INDEX idx_usage_task ON ai_usage_records (task_id, created_at)',
+  );
+  late final Index idxUsageMessage = Index(
+    'idx_usage_message',
+    'CREATE INDEX idx_usage_message ON ai_usage_records (message_id)',
+  );
+  late final Index idxUsageModel = Index(
+    'idx_usage_model',
+    'CREATE INDEX idx_usage_model ON ai_usage_records (model_id, created_at)',
+  );
+  late final Index idxPricingProvider = Index(
+    'idx_pricing_provider',
+    'CREATE INDEX idx_pricing_provider ON model_pricing_rates (provider_kind, effective_from)',
+  );
+  late final Index idxBudgetWsScope = Index(
+    'idx_budget_ws_scope',
+    'CREATE INDEX idx_budget_ws_scope ON usage_budget_rules (workspace_id, scope)',
+  );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -15964,6 +19468,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     speechProviderConnections,
     workspaceSpeechSettingsTable,
     generatedMediaItems,
+    aiUsageRecords,
+    modelPricingRates,
+    usageBudgetRules,
     idxWorkspacesRecency,
     idxAgentsWorkspace,
     idxRelWorkspace,
@@ -15981,6 +19488,12 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     idxPgMsgConv,
     idxSpeechConnWs,
     idxMediaWs,
+    idxUsageWsTime,
+    idxUsageTask,
+    idxUsageMessage,
+    idxUsageModel,
+    idxPricingProvider,
+    idxBudgetWsScope,
   ];
 }
 
@@ -23936,6 +27449,1618 @@ typedef $$GeneratedMediaItemsTableProcessedTableManager =
       GeneratedMediaRow,
       PrefetchHooks Function()
     >;
+typedef $$AiUsageRecordsTableCreateCompanionBuilder =
+    AiUsageRecordsCompanion Function({
+      required String id,
+      required String workspaceId,
+      Value<String?> agentId,
+      Value<String> agentName,
+      required String taskId,
+      Value<String> taskTitle,
+      Value<String> taskCategory,
+      Value<String?> messageId,
+      required String modelId,
+      required String modelName,
+      required String modelIdentifier,
+      required String providerId,
+      required String providerName,
+      required String providerKind,
+      Value<bool> isLocal,
+      Value<int> iterationNumber,
+      Value<int> inputTokens,
+      Value<int> outputTokens,
+      Value<int> reasoningTokens,
+      Value<int> cachedTokens,
+      Value<int> imageCount,
+      Value<double> audioSeconds,
+      Value<double> videoSeconds,
+      Value<int> toolCallsCount,
+      Value<String> toolNamesJson,
+      Value<double> toolCostUsd,
+      Value<double> apiCostUsd,
+      Value<double> totalCostUsd,
+      Value<String> costSource,
+      Value<String> usageSource,
+      Value<String> pricingSnapshotJson,
+      Value<int> durationMs,
+      Value<String> status,
+      Value<String?> errorMessage,
+      required int createdAt,
+      Value<int> rowid,
+    });
+typedef $$AiUsageRecordsTableUpdateCompanionBuilder =
+    AiUsageRecordsCompanion Function({
+      Value<String> id,
+      Value<String> workspaceId,
+      Value<String?> agentId,
+      Value<String> agentName,
+      Value<String> taskId,
+      Value<String> taskTitle,
+      Value<String> taskCategory,
+      Value<String?> messageId,
+      Value<String> modelId,
+      Value<String> modelName,
+      Value<String> modelIdentifier,
+      Value<String> providerId,
+      Value<String> providerName,
+      Value<String> providerKind,
+      Value<bool> isLocal,
+      Value<int> iterationNumber,
+      Value<int> inputTokens,
+      Value<int> outputTokens,
+      Value<int> reasoningTokens,
+      Value<int> cachedTokens,
+      Value<int> imageCount,
+      Value<double> audioSeconds,
+      Value<double> videoSeconds,
+      Value<int> toolCallsCount,
+      Value<String> toolNamesJson,
+      Value<double> toolCostUsd,
+      Value<double> apiCostUsd,
+      Value<double> totalCostUsd,
+      Value<String> costSource,
+      Value<String> usageSource,
+      Value<String> pricingSnapshotJson,
+      Value<int> durationMs,
+      Value<String> status,
+      Value<String?> errorMessage,
+      Value<int> createdAt,
+      Value<int> rowid,
+    });
+
+class $$AiUsageRecordsTableFilterComposer
+    extends Composer<_$AppDatabase, $AiUsageRecordsTable> {
+  $$AiUsageRecordsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get agentId => $composableBuilder(
+    column: $table.agentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get agentName => $composableBuilder(
+    column: $table.agentName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get taskId => $composableBuilder(
+    column: $table.taskId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get taskTitle => $composableBuilder(
+    column: $table.taskTitle,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get taskCategory => $composableBuilder(
+    column: $table.taskCategory,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get modelId => $composableBuilder(
+    column: $table.modelId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get modelName => $composableBuilder(
+    column: $table.modelName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get modelIdentifier => $composableBuilder(
+    column: $table.modelIdentifier,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get providerId => $composableBuilder(
+    column: $table.providerId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get providerName => $composableBuilder(
+    column: $table.providerName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get providerKind => $composableBuilder(
+    column: $table.providerKind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isLocal => $composableBuilder(
+    column: $table.isLocal,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get iterationNumber => $composableBuilder(
+    column: $table.iterationNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get inputTokens => $composableBuilder(
+    column: $table.inputTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get outputTokens => $composableBuilder(
+    column: $table.outputTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get reasoningTokens => $composableBuilder(
+    column: $table.reasoningTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get cachedTokens => $composableBuilder(
+    column: $table.cachedTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get imageCount => $composableBuilder(
+    column: $table.imageCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get audioSeconds => $composableBuilder(
+    column: $table.audioSeconds,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get videoSeconds => $composableBuilder(
+    column: $table.videoSeconds,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get toolCallsCount => $composableBuilder(
+    column: $table.toolCallsCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get toolNamesJson => $composableBuilder(
+    column: $table.toolNamesJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get toolCostUsd => $composableBuilder(
+    column: $table.toolCostUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get apiCostUsd => $composableBuilder(
+    column: $table.apiCostUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get totalCostUsd => $composableBuilder(
+    column: $table.totalCostUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get costSource => $composableBuilder(
+    column: $table.costSource,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get usageSource => $composableBuilder(
+    column: $table.usageSource,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get pricingSnapshotJson => $composableBuilder(
+    column: $table.pricingSnapshotJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get errorMessage => $composableBuilder(
+    column: $table.errorMessage,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$AiUsageRecordsTableOrderingComposer
+    extends Composer<_$AppDatabase, $AiUsageRecordsTable> {
+  $$AiUsageRecordsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get agentId => $composableBuilder(
+    column: $table.agentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get agentName => $composableBuilder(
+    column: $table.agentName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get taskId => $composableBuilder(
+    column: $table.taskId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get taskTitle => $composableBuilder(
+    column: $table.taskTitle,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get taskCategory => $composableBuilder(
+    column: $table.taskCategory,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get modelId => $composableBuilder(
+    column: $table.modelId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get modelName => $composableBuilder(
+    column: $table.modelName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get modelIdentifier => $composableBuilder(
+    column: $table.modelIdentifier,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get providerId => $composableBuilder(
+    column: $table.providerId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get providerName => $composableBuilder(
+    column: $table.providerName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get providerKind => $composableBuilder(
+    column: $table.providerKind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get isLocal => $composableBuilder(
+    column: $table.isLocal,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get iterationNumber => $composableBuilder(
+    column: $table.iterationNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get inputTokens => $composableBuilder(
+    column: $table.inputTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get outputTokens => $composableBuilder(
+    column: $table.outputTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get reasoningTokens => $composableBuilder(
+    column: $table.reasoningTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get cachedTokens => $composableBuilder(
+    column: $table.cachedTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get imageCount => $composableBuilder(
+    column: $table.imageCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get audioSeconds => $composableBuilder(
+    column: $table.audioSeconds,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get videoSeconds => $composableBuilder(
+    column: $table.videoSeconds,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get toolCallsCount => $composableBuilder(
+    column: $table.toolCallsCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get toolNamesJson => $composableBuilder(
+    column: $table.toolNamesJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get toolCostUsd => $composableBuilder(
+    column: $table.toolCostUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get apiCostUsd => $composableBuilder(
+    column: $table.apiCostUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get totalCostUsd => $composableBuilder(
+    column: $table.totalCostUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get costSource => $composableBuilder(
+    column: $table.costSource,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get usageSource => $composableBuilder(
+    column: $table.usageSource,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get pricingSnapshotJson => $composableBuilder(
+    column: $table.pricingSnapshotJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get errorMessage => $composableBuilder(
+    column: $table.errorMessage,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$AiUsageRecordsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $AiUsageRecordsTable> {
+  $$AiUsageRecordsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get agentId =>
+      $composableBuilder(column: $table.agentId, builder: (column) => column);
+
+  GeneratedColumn<String> get agentName =>
+      $composableBuilder(column: $table.agentName, builder: (column) => column);
+
+  GeneratedColumn<String> get taskId =>
+      $composableBuilder(column: $table.taskId, builder: (column) => column);
+
+  GeneratedColumn<String> get taskTitle =>
+      $composableBuilder(column: $table.taskTitle, builder: (column) => column);
+
+  GeneratedColumn<String> get taskCategory => $composableBuilder(
+    column: $table.taskCategory,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get messageId =>
+      $composableBuilder(column: $table.messageId, builder: (column) => column);
+
+  GeneratedColumn<String> get modelId =>
+      $composableBuilder(column: $table.modelId, builder: (column) => column);
+
+  GeneratedColumn<String> get modelName =>
+      $composableBuilder(column: $table.modelName, builder: (column) => column);
+
+  GeneratedColumn<String> get modelIdentifier => $composableBuilder(
+    column: $table.modelIdentifier,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get providerId => $composableBuilder(
+    column: $table.providerId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get providerName => $composableBuilder(
+    column: $table.providerName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get providerKind => $composableBuilder(
+    column: $table.providerKind,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get isLocal =>
+      $composableBuilder(column: $table.isLocal, builder: (column) => column);
+
+  GeneratedColumn<int> get iterationNumber => $composableBuilder(
+    column: $table.iterationNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get inputTokens => $composableBuilder(
+    column: $table.inputTokens,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get outputTokens => $composableBuilder(
+    column: $table.outputTokens,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get reasoningTokens => $composableBuilder(
+    column: $table.reasoningTokens,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get cachedTokens => $composableBuilder(
+    column: $table.cachedTokens,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get imageCount => $composableBuilder(
+    column: $table.imageCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get audioSeconds => $composableBuilder(
+    column: $table.audioSeconds,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get videoSeconds => $composableBuilder(
+    column: $table.videoSeconds,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get toolCallsCount => $composableBuilder(
+    column: $table.toolCallsCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get toolNamesJson => $composableBuilder(
+    column: $table.toolNamesJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get toolCostUsd => $composableBuilder(
+    column: $table.toolCostUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get apiCostUsd => $composableBuilder(
+    column: $table.apiCostUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get totalCostUsd => $composableBuilder(
+    column: $table.totalCostUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get costSource => $composableBuilder(
+    column: $table.costSource,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get usageSource => $composableBuilder(
+    column: $table.usageSource,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get pricingSnapshotJson => $composableBuilder(
+    column: $table.pricingSnapshotJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<String> get errorMessage => $composableBuilder(
+    column: $table.errorMessage,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+}
+
+class $$AiUsageRecordsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $AiUsageRecordsTable,
+          AiUsageRecordRow,
+          $$AiUsageRecordsTableFilterComposer,
+          $$AiUsageRecordsTableOrderingComposer,
+          $$AiUsageRecordsTableAnnotationComposer,
+          $$AiUsageRecordsTableCreateCompanionBuilder,
+          $$AiUsageRecordsTableUpdateCompanionBuilder,
+          (
+            AiUsageRecordRow,
+            BaseReferences<
+              _$AppDatabase,
+              $AiUsageRecordsTable,
+              AiUsageRecordRow
+            >,
+          ),
+          AiUsageRecordRow,
+          PrefetchHooks Function()
+        > {
+  $$AiUsageRecordsTableTableManager(
+    _$AppDatabase db,
+    $AiUsageRecordsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$AiUsageRecordsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$AiUsageRecordsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$AiUsageRecordsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> workspaceId = const Value.absent(),
+                Value<String?> agentId = const Value.absent(),
+                Value<String> agentName = const Value.absent(),
+                Value<String> taskId = const Value.absent(),
+                Value<String> taskTitle = const Value.absent(),
+                Value<String> taskCategory = const Value.absent(),
+                Value<String?> messageId = const Value.absent(),
+                Value<String> modelId = const Value.absent(),
+                Value<String> modelName = const Value.absent(),
+                Value<String> modelIdentifier = const Value.absent(),
+                Value<String> providerId = const Value.absent(),
+                Value<String> providerName = const Value.absent(),
+                Value<String> providerKind = const Value.absent(),
+                Value<bool> isLocal = const Value.absent(),
+                Value<int> iterationNumber = const Value.absent(),
+                Value<int> inputTokens = const Value.absent(),
+                Value<int> outputTokens = const Value.absent(),
+                Value<int> reasoningTokens = const Value.absent(),
+                Value<int> cachedTokens = const Value.absent(),
+                Value<int> imageCount = const Value.absent(),
+                Value<double> audioSeconds = const Value.absent(),
+                Value<double> videoSeconds = const Value.absent(),
+                Value<int> toolCallsCount = const Value.absent(),
+                Value<String> toolNamesJson = const Value.absent(),
+                Value<double> toolCostUsd = const Value.absent(),
+                Value<double> apiCostUsd = const Value.absent(),
+                Value<double> totalCostUsd = const Value.absent(),
+                Value<String> costSource = const Value.absent(),
+                Value<String> usageSource = const Value.absent(),
+                Value<String> pricingSnapshotJson = const Value.absent(),
+                Value<int> durationMs = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<String?> errorMessage = const Value.absent(),
+                Value<int> createdAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => AiUsageRecordsCompanion(
+                id: id,
+                workspaceId: workspaceId,
+                agentId: agentId,
+                agentName: agentName,
+                taskId: taskId,
+                taskTitle: taskTitle,
+                taskCategory: taskCategory,
+                messageId: messageId,
+                modelId: modelId,
+                modelName: modelName,
+                modelIdentifier: modelIdentifier,
+                providerId: providerId,
+                providerName: providerName,
+                providerKind: providerKind,
+                isLocal: isLocal,
+                iterationNumber: iterationNumber,
+                inputTokens: inputTokens,
+                outputTokens: outputTokens,
+                reasoningTokens: reasoningTokens,
+                cachedTokens: cachedTokens,
+                imageCount: imageCount,
+                audioSeconds: audioSeconds,
+                videoSeconds: videoSeconds,
+                toolCallsCount: toolCallsCount,
+                toolNamesJson: toolNamesJson,
+                toolCostUsd: toolCostUsd,
+                apiCostUsd: apiCostUsd,
+                totalCostUsd: totalCostUsd,
+                costSource: costSource,
+                usageSource: usageSource,
+                pricingSnapshotJson: pricingSnapshotJson,
+                durationMs: durationMs,
+                status: status,
+                errorMessage: errorMessage,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String workspaceId,
+                Value<String?> agentId = const Value.absent(),
+                Value<String> agentName = const Value.absent(),
+                required String taskId,
+                Value<String> taskTitle = const Value.absent(),
+                Value<String> taskCategory = const Value.absent(),
+                Value<String?> messageId = const Value.absent(),
+                required String modelId,
+                required String modelName,
+                required String modelIdentifier,
+                required String providerId,
+                required String providerName,
+                required String providerKind,
+                Value<bool> isLocal = const Value.absent(),
+                Value<int> iterationNumber = const Value.absent(),
+                Value<int> inputTokens = const Value.absent(),
+                Value<int> outputTokens = const Value.absent(),
+                Value<int> reasoningTokens = const Value.absent(),
+                Value<int> cachedTokens = const Value.absent(),
+                Value<int> imageCount = const Value.absent(),
+                Value<double> audioSeconds = const Value.absent(),
+                Value<double> videoSeconds = const Value.absent(),
+                Value<int> toolCallsCount = const Value.absent(),
+                Value<String> toolNamesJson = const Value.absent(),
+                Value<double> toolCostUsd = const Value.absent(),
+                Value<double> apiCostUsd = const Value.absent(),
+                Value<double> totalCostUsd = const Value.absent(),
+                Value<String> costSource = const Value.absent(),
+                Value<String> usageSource = const Value.absent(),
+                Value<String> pricingSnapshotJson = const Value.absent(),
+                Value<int> durationMs = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<String?> errorMessage = const Value.absent(),
+                required int createdAt,
+                Value<int> rowid = const Value.absent(),
+              }) => AiUsageRecordsCompanion.insert(
+                id: id,
+                workspaceId: workspaceId,
+                agentId: agentId,
+                agentName: agentName,
+                taskId: taskId,
+                taskTitle: taskTitle,
+                taskCategory: taskCategory,
+                messageId: messageId,
+                modelId: modelId,
+                modelName: modelName,
+                modelIdentifier: modelIdentifier,
+                providerId: providerId,
+                providerName: providerName,
+                providerKind: providerKind,
+                isLocal: isLocal,
+                iterationNumber: iterationNumber,
+                inputTokens: inputTokens,
+                outputTokens: outputTokens,
+                reasoningTokens: reasoningTokens,
+                cachedTokens: cachedTokens,
+                imageCount: imageCount,
+                audioSeconds: audioSeconds,
+                videoSeconds: videoSeconds,
+                toolCallsCount: toolCallsCount,
+                toolNamesJson: toolNamesJson,
+                toolCostUsd: toolCostUsd,
+                apiCostUsd: apiCostUsd,
+                totalCostUsd: totalCostUsd,
+                costSource: costSource,
+                usageSource: usageSource,
+                pricingSnapshotJson: pricingSnapshotJson,
+                durationMs: durationMs,
+                status: status,
+                errorMessage: errorMessage,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$AiUsageRecordsTable, AiUsageRecordRow>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $AiUsageRecordsTable,
+                    AiUsageRecordRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$AiUsageRecordsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $AiUsageRecordsTable,
+      AiUsageRecordRow,
+      $$AiUsageRecordsTableFilterComposer,
+      $$AiUsageRecordsTableOrderingComposer,
+      $$AiUsageRecordsTableAnnotationComposer,
+      $$AiUsageRecordsTableCreateCompanionBuilder,
+      $$AiUsageRecordsTableUpdateCompanionBuilder,
+      (
+        AiUsageRecordRow,
+        BaseReferences<_$AppDatabase, $AiUsageRecordsTable, AiUsageRecordRow>,
+      ),
+      AiUsageRecordRow,
+      PrefetchHooks Function()
+    >;
+typedef $$ModelPricingRatesTableCreateCompanionBuilder =
+    ModelPricingRatesCompanion Function({
+      required String id,
+      required String providerKind,
+      required String modelPattern,
+      Value<double> inputPer1MTokensUsd,
+      Value<double> outputPer1MTokensUsd,
+      Value<double> cachedInputPer1MTokensUsd,
+      Value<double> reasoningPer1MTokensUsd,
+      Value<double> imageCostUsd,
+      Value<double> audioPerMinuteUsd,
+      Value<double> videoPerSecondUsd,
+      Value<double> toolCallCostUsd,
+      Value<double> localComputePer1MTokensUsd,
+      required int effectiveFrom,
+      Value<String> notes,
+      required int updatedAt,
+      Value<int> rowid,
+    });
+typedef $$ModelPricingRatesTableUpdateCompanionBuilder =
+    ModelPricingRatesCompanion Function({
+      Value<String> id,
+      Value<String> providerKind,
+      Value<String> modelPattern,
+      Value<double> inputPer1MTokensUsd,
+      Value<double> outputPer1MTokensUsd,
+      Value<double> cachedInputPer1MTokensUsd,
+      Value<double> reasoningPer1MTokensUsd,
+      Value<double> imageCostUsd,
+      Value<double> audioPerMinuteUsd,
+      Value<double> videoPerSecondUsd,
+      Value<double> toolCallCostUsd,
+      Value<double> localComputePer1MTokensUsd,
+      Value<int> effectiveFrom,
+      Value<String> notes,
+      Value<int> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$ModelPricingRatesTableFilterComposer
+    extends Composer<_$AppDatabase, $ModelPricingRatesTable> {
+  $$ModelPricingRatesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get providerKind => $composableBuilder(
+    column: $table.providerKind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get modelPattern => $composableBuilder(
+    column: $table.modelPattern,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get inputPer1MTokensUsd => $composableBuilder(
+    column: $table.inputPer1MTokensUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get outputPer1MTokensUsd => $composableBuilder(
+    column: $table.outputPer1MTokensUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get cachedInputPer1MTokensUsd => $composableBuilder(
+    column: $table.cachedInputPer1MTokensUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get reasoningPer1MTokensUsd => $composableBuilder(
+    column: $table.reasoningPer1MTokensUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get imageCostUsd => $composableBuilder(
+    column: $table.imageCostUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get audioPerMinuteUsd => $composableBuilder(
+    column: $table.audioPerMinuteUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get videoPerSecondUsd => $composableBuilder(
+    column: $table.videoPerSecondUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get toolCallCostUsd => $composableBuilder(
+    column: $table.toolCallCostUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get localComputePer1MTokensUsd => $composableBuilder(
+    column: $table.localComputePer1MTokensUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get effectiveFrom => $composableBuilder(
+    column: $table.effectiveFrom,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$ModelPricingRatesTableOrderingComposer
+    extends Composer<_$AppDatabase, $ModelPricingRatesTable> {
+  $$ModelPricingRatesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get providerKind => $composableBuilder(
+    column: $table.providerKind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get modelPattern => $composableBuilder(
+    column: $table.modelPattern,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get inputPer1MTokensUsd => $composableBuilder(
+    column: $table.inputPer1MTokensUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get outputPer1MTokensUsd => $composableBuilder(
+    column: $table.outputPer1MTokensUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get cachedInputPer1MTokensUsd => $composableBuilder(
+    column: $table.cachedInputPer1MTokensUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get reasoningPer1MTokensUsd => $composableBuilder(
+    column: $table.reasoningPer1MTokensUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get imageCostUsd => $composableBuilder(
+    column: $table.imageCostUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get audioPerMinuteUsd => $composableBuilder(
+    column: $table.audioPerMinuteUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get videoPerSecondUsd => $composableBuilder(
+    column: $table.videoPerSecondUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get toolCallCostUsd => $composableBuilder(
+    column: $table.toolCallCostUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get localComputePer1MTokensUsd => $composableBuilder(
+    column: $table.localComputePer1MTokensUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get effectiveFrom => $composableBuilder(
+    column: $table.effectiveFrom,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$ModelPricingRatesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $ModelPricingRatesTable> {
+  $$ModelPricingRatesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get providerKind => $composableBuilder(
+    column: $table.providerKind,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get modelPattern => $composableBuilder(
+    column: $table.modelPattern,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get inputPer1MTokensUsd => $composableBuilder(
+    column: $table.inputPer1MTokensUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get outputPer1MTokensUsd => $composableBuilder(
+    column: $table.outputPer1MTokensUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get cachedInputPer1MTokensUsd => $composableBuilder(
+    column: $table.cachedInputPer1MTokensUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get reasoningPer1MTokensUsd => $composableBuilder(
+    column: $table.reasoningPer1MTokensUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get imageCostUsd => $composableBuilder(
+    column: $table.imageCostUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get audioPerMinuteUsd => $composableBuilder(
+    column: $table.audioPerMinuteUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get videoPerSecondUsd => $composableBuilder(
+    column: $table.videoPerSecondUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get toolCallCostUsd => $composableBuilder(
+    column: $table.toolCallCostUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get localComputePer1MTokensUsd => $composableBuilder(
+    column: $table.localComputePer1MTokensUsd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get effectiveFrom => $composableBuilder(
+    column: $table.effectiveFrom,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get notes =>
+      $composableBuilder(column: $table.notes, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$ModelPricingRatesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $ModelPricingRatesTable,
+          ModelPricingRateRow,
+          $$ModelPricingRatesTableFilterComposer,
+          $$ModelPricingRatesTableOrderingComposer,
+          $$ModelPricingRatesTableAnnotationComposer,
+          $$ModelPricingRatesTableCreateCompanionBuilder,
+          $$ModelPricingRatesTableUpdateCompanionBuilder,
+          (
+            ModelPricingRateRow,
+            BaseReferences<
+              _$AppDatabase,
+              $ModelPricingRatesTable,
+              ModelPricingRateRow
+            >,
+          ),
+          ModelPricingRateRow,
+          PrefetchHooks Function()
+        > {
+  $$ModelPricingRatesTableTableManager(
+    _$AppDatabase db,
+    $ModelPricingRatesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ModelPricingRatesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ModelPricingRatesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ModelPricingRatesTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> providerKind = const Value.absent(),
+                Value<String> modelPattern = const Value.absent(),
+                Value<double> inputPer1MTokensUsd = const Value.absent(),
+                Value<double> outputPer1MTokensUsd = const Value.absent(),
+                Value<double> cachedInputPer1MTokensUsd = const Value.absent(),
+                Value<double> reasoningPer1MTokensUsd = const Value.absent(),
+                Value<double> imageCostUsd = const Value.absent(),
+                Value<double> audioPerMinuteUsd = const Value.absent(),
+                Value<double> videoPerSecondUsd = const Value.absent(),
+                Value<double> toolCallCostUsd = const Value.absent(),
+                Value<double> localComputePer1MTokensUsd = const Value.absent(),
+                Value<int> effectiveFrom = const Value.absent(),
+                Value<String> notes = const Value.absent(),
+                Value<int> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ModelPricingRatesCompanion(
+                id: id,
+                providerKind: providerKind,
+                modelPattern: modelPattern,
+                inputPer1MTokensUsd: inputPer1MTokensUsd,
+                outputPer1MTokensUsd: outputPer1MTokensUsd,
+                cachedInputPer1MTokensUsd: cachedInputPer1MTokensUsd,
+                reasoningPer1MTokensUsd: reasoningPer1MTokensUsd,
+                imageCostUsd: imageCostUsd,
+                audioPerMinuteUsd: audioPerMinuteUsd,
+                videoPerSecondUsd: videoPerSecondUsd,
+                toolCallCostUsd: toolCallCostUsd,
+                localComputePer1MTokensUsd: localComputePer1MTokensUsd,
+                effectiveFrom: effectiveFrom,
+                notes: notes,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String providerKind,
+                required String modelPattern,
+                Value<double> inputPer1MTokensUsd = const Value.absent(),
+                Value<double> outputPer1MTokensUsd = const Value.absent(),
+                Value<double> cachedInputPer1MTokensUsd = const Value.absent(),
+                Value<double> reasoningPer1MTokensUsd = const Value.absent(),
+                Value<double> imageCostUsd = const Value.absent(),
+                Value<double> audioPerMinuteUsd = const Value.absent(),
+                Value<double> videoPerSecondUsd = const Value.absent(),
+                Value<double> toolCallCostUsd = const Value.absent(),
+                Value<double> localComputePer1MTokensUsd = const Value.absent(),
+                required int effectiveFrom,
+                Value<String> notes = const Value.absent(),
+                required int updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => ModelPricingRatesCompanion.insert(
+                id: id,
+                providerKind: providerKind,
+                modelPattern: modelPattern,
+                inputPer1MTokensUsd: inputPer1MTokensUsd,
+                outputPer1MTokensUsd: outputPer1MTokensUsd,
+                cachedInputPer1MTokensUsd: cachedInputPer1MTokensUsd,
+                reasoningPer1MTokensUsd: reasoningPer1MTokensUsd,
+                imageCostUsd: imageCostUsd,
+                audioPerMinuteUsd: audioPerMinuteUsd,
+                videoPerSecondUsd: videoPerSecondUsd,
+                toolCallCostUsd: toolCallCostUsd,
+                localComputePer1MTokensUsd: localComputePer1MTokensUsd,
+                effectiveFrom: effectiveFrom,
+                notes: notes,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$ModelPricingRatesTable, ModelPricingRateRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $ModelPricingRatesTable,
+                    ModelPricingRateRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$ModelPricingRatesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $ModelPricingRatesTable,
+      ModelPricingRateRow,
+      $$ModelPricingRatesTableFilterComposer,
+      $$ModelPricingRatesTableOrderingComposer,
+      $$ModelPricingRatesTableAnnotationComposer,
+      $$ModelPricingRatesTableCreateCompanionBuilder,
+      $$ModelPricingRatesTableUpdateCompanionBuilder,
+      (
+        ModelPricingRateRow,
+        BaseReferences<
+          _$AppDatabase,
+          $ModelPricingRatesTable,
+          ModelPricingRateRow
+        >,
+      ),
+      ModelPricingRateRow,
+      PrefetchHooks Function()
+    >;
+typedef $$UsageBudgetRulesTableCreateCompanionBuilder =
+    UsageBudgetRulesCompanion Function({
+      required String id,
+      required String workspaceId,
+      required String scope,
+      Value<String> targetId,
+      Value<String> targetLabel,
+      Value<String> period,
+      required double limitUsd,
+      Value<String> policy,
+      Value<String?> fallbackModelId,
+      Value<bool> enabled,
+      required int updatedAt,
+      Value<int> rowid,
+    });
+typedef $$UsageBudgetRulesTableUpdateCompanionBuilder =
+    UsageBudgetRulesCompanion Function({
+      Value<String> id,
+      Value<String> workspaceId,
+      Value<String> scope,
+      Value<String> targetId,
+      Value<String> targetLabel,
+      Value<String> period,
+      Value<double> limitUsd,
+      Value<String> policy,
+      Value<String?> fallbackModelId,
+      Value<bool> enabled,
+      Value<int> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$UsageBudgetRulesTableFilterComposer
+    extends Composer<_$AppDatabase, $UsageBudgetRulesTable> {
+  $$UsageBudgetRulesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get scope => $composableBuilder(
+    column: $table.scope,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get targetId => $composableBuilder(
+    column: $table.targetId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get targetLabel => $composableBuilder(
+    column: $table.targetLabel,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get period => $composableBuilder(
+    column: $table.period,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get limitUsd => $composableBuilder(
+    column: $table.limitUsd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get policy => $composableBuilder(
+    column: $table.policy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get fallbackModelId => $composableBuilder(
+    column: $table.fallbackModelId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get enabled => $composableBuilder(
+    column: $table.enabled,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$UsageBudgetRulesTableOrderingComposer
+    extends Composer<_$AppDatabase, $UsageBudgetRulesTable> {
+  $$UsageBudgetRulesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get scope => $composableBuilder(
+    column: $table.scope,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get targetId => $composableBuilder(
+    column: $table.targetId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get targetLabel => $composableBuilder(
+    column: $table.targetLabel,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get period => $composableBuilder(
+    column: $table.period,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get limitUsd => $composableBuilder(
+    column: $table.limitUsd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get policy => $composableBuilder(
+    column: $table.policy,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get fallbackModelId => $composableBuilder(
+    column: $table.fallbackModelId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get enabled => $composableBuilder(
+    column: $table.enabled,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$UsageBudgetRulesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $UsageBudgetRulesTable> {
+  $$UsageBudgetRulesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get workspaceId => $composableBuilder(
+    column: $table.workspaceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get scope =>
+      $composableBuilder(column: $table.scope, builder: (column) => column);
+
+  GeneratedColumn<String> get targetId =>
+      $composableBuilder(column: $table.targetId, builder: (column) => column);
+
+  GeneratedColumn<String> get targetLabel => $composableBuilder(
+    column: $table.targetLabel,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get period =>
+      $composableBuilder(column: $table.period, builder: (column) => column);
+
+  GeneratedColumn<double> get limitUsd =>
+      $composableBuilder(column: $table.limitUsd, builder: (column) => column);
+
+  GeneratedColumn<String> get policy =>
+      $composableBuilder(column: $table.policy, builder: (column) => column);
+
+  GeneratedColumn<String> get fallbackModelId => $composableBuilder(
+    column: $table.fallbackModelId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get enabled =>
+      $composableBuilder(column: $table.enabled, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$UsageBudgetRulesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $UsageBudgetRulesTable,
+          UsageBudgetRuleRow,
+          $$UsageBudgetRulesTableFilterComposer,
+          $$UsageBudgetRulesTableOrderingComposer,
+          $$UsageBudgetRulesTableAnnotationComposer,
+          $$UsageBudgetRulesTableCreateCompanionBuilder,
+          $$UsageBudgetRulesTableUpdateCompanionBuilder,
+          (
+            UsageBudgetRuleRow,
+            BaseReferences<
+              _$AppDatabase,
+              $UsageBudgetRulesTable,
+              UsageBudgetRuleRow
+            >,
+          ),
+          UsageBudgetRuleRow,
+          PrefetchHooks Function()
+        > {
+  $$UsageBudgetRulesTableTableManager(
+    _$AppDatabase db,
+    $UsageBudgetRulesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$UsageBudgetRulesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$UsageBudgetRulesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$UsageBudgetRulesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> workspaceId = const Value.absent(),
+                Value<String> scope = const Value.absent(),
+                Value<String> targetId = const Value.absent(),
+                Value<String> targetLabel = const Value.absent(),
+                Value<String> period = const Value.absent(),
+                Value<double> limitUsd = const Value.absent(),
+                Value<String> policy = const Value.absent(),
+                Value<String?> fallbackModelId = const Value.absent(),
+                Value<bool> enabled = const Value.absent(),
+                Value<int> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => UsageBudgetRulesCompanion(
+                id: id,
+                workspaceId: workspaceId,
+                scope: scope,
+                targetId: targetId,
+                targetLabel: targetLabel,
+                period: period,
+                limitUsd: limitUsd,
+                policy: policy,
+                fallbackModelId: fallbackModelId,
+                enabled: enabled,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String workspaceId,
+                required String scope,
+                Value<String> targetId = const Value.absent(),
+                Value<String> targetLabel = const Value.absent(),
+                Value<String> period = const Value.absent(),
+                required double limitUsd,
+                Value<String> policy = const Value.absent(),
+                Value<String?> fallbackModelId = const Value.absent(),
+                Value<bool> enabled = const Value.absent(),
+                required int updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => UsageBudgetRulesCompanion.insert(
+                id: id,
+                workspaceId: workspaceId,
+                scope: scope,
+                targetId: targetId,
+                targetLabel: targetLabel,
+                period: period,
+                limitUsd: limitUsd,
+                policy: policy,
+                fallbackModelId: fallbackModelId,
+                enabled: enabled,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$UsageBudgetRulesTable, UsageBudgetRuleRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $UsageBudgetRulesTable,
+                    UsageBudgetRuleRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$UsageBudgetRulesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $UsageBudgetRulesTable,
+      UsageBudgetRuleRow,
+      $$UsageBudgetRulesTableFilterComposer,
+      $$UsageBudgetRulesTableOrderingComposer,
+      $$UsageBudgetRulesTableAnnotationComposer,
+      $$UsageBudgetRulesTableCreateCompanionBuilder,
+      $$UsageBudgetRulesTableUpdateCompanionBuilder,
+      (
+        UsageBudgetRuleRow,
+        BaseReferences<
+          _$AppDatabase,
+          $UsageBudgetRulesTable,
+          UsageBudgetRuleRow
+        >,
+      ),
+      UsageBudgetRuleRow,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -24000,4 +29125,10 @@ class $AppDatabaseManager {
       );
   $$GeneratedMediaItemsTableTableManager get generatedMediaItems =>
       $$GeneratedMediaItemsTableTableManager(_db, _db.generatedMediaItems);
+  $$AiUsageRecordsTableTableManager get aiUsageRecords =>
+      $$AiUsageRecordsTableTableManager(_db, _db.aiUsageRecords);
+  $$ModelPricingRatesTableTableManager get modelPricingRates =>
+      $$ModelPricingRatesTableTableManager(_db, _db.modelPricingRates);
+  $$UsageBudgetRulesTableTableManager get usageBudgetRules =>
+      $$UsageBudgetRulesTableTableManager(_db, _db.usageBudgetRules);
 }

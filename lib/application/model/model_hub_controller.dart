@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../../domain/agent/agent.dart';
+import '../../domain/agent/agent_repository.dart';
+import '../../domain/agent/agent_types.dart';
 import '../../domain/media/media_generation.dart';
 import '../../domain/model/canonical_model.dart';
 import '../../domain/model/inference_compatibility.dart';
@@ -22,8 +24,10 @@ import '../../domain/model/model_types.dart';
 import '../../domain/model/universal_connector.dart';
 import '../../domain/platform/native_file_picker.dart';
 import '../../domain/playground/playground_tools.dart';
+import '../../domain/runtime/host_runtime_suite.dart';
 import '../../domain/runtime/managed_runtime.dart';
 import '../../domain/runtime/model_compatibility_registry.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
@@ -36,6 +40,7 @@ import '../agent/studio_controller.dart';
 import '../app_prefs_provider.dart';
 import '../chat/antic_platform_tools.dart';
 import '../chat/chat_title_generator.dart';
+import '../chat/context_compactor.dart';
 import '../chat/runtime_prompt_builder.dart';
 import '../chat/slash_command_expander.dart';
 import '../providers.dart';
@@ -45,6 +50,7 @@ import '../server/local_host_controller.dart';
 import '../server/remote_proxy_resolver.dart';
 import '../server/workspace_sync_bus.dart';
 import '../speech/workspace_speech_controller.dart';
+import '../usage/ai_usage_service.dart';
 import '../workspace/opened_workspace.dart';
 import '../workspace/workspace_list_controller.dart';
 
@@ -89,7 +95,7 @@ class QueuedPlaygroundMessage {
     required this.maxTokens,
     this.reasoningEffort = '',
     this.attachments = const [],
-    this.mode = PlaygroundMode.rawModel,
+    this.mode = PlaygroundMode.agentic,
     this.workspaceRootPath = '',
     this.imageParams,
     required this.createdAt,
@@ -141,6 +147,8 @@ class ModelHubState {
     this.unreadPlaygroundConvIds = const {},
     this.streamingTextByConv = const {},
     this.streamingReasoningByConv = const {},
+    this.streamingMediaStatusByConv = const {},
+    this.streamingMediaPartialByConv = const {},
     this.thinkingStartedAtByConv = const {},
     this.liveToolTimelineByConv = const {},
     this.queuedMessagesByConv = const {},
@@ -166,6 +174,8 @@ class ModelHubState {
   final Set<String> unreadPlaygroundConvIds;
   final Map<String, String> streamingTextByConv;
   final Map<String, String> streamingReasoningByConv;
+  final Map<String, String> streamingMediaStatusByConv;
+  final Map<String, String> streamingMediaPartialByConv;
   final Map<String, DateTime> thinkingStartedAtByConv;
   final Map<String, List<PlaygroundToolExecutionRecord>> liveToolTimelineByConv;
   final Map<String, List<QueuedPlaygroundMessage>> queuedMessagesByConv;
@@ -190,6 +200,14 @@ class ModelHubState {
   String get streamingPlaygroundReasoning => activePlaygroundConvId == null
       ? ''
       : (streamingReasoningByConv[activePlaygroundConvId] ?? '');
+
+  String? get streamingMediaStatus => activePlaygroundConvId == null
+      ? null
+      : streamingMediaStatusByConv[activePlaygroundConvId];
+
+  String? get streamingMediaPartialBase64 => activePlaygroundConvId == null
+      ? null
+      : streamingMediaPartialByConv[activePlaygroundConvId];
 
   DateTime? get activeThinkingStartedAt => activePlaygroundConvId == null
       ? null
@@ -216,6 +234,8 @@ class ModelHubState {
     Set<String>? unreadPlaygroundConvIds,
     Map<String, String>? streamingTextByConv,
     Map<String, String>? streamingReasoningByConv,
+    Map<String, String>? streamingMediaStatusByConv,
+    Map<String, String>? streamingMediaPartialByConv,
     Map<String, DateTime>? thinkingStartedAtByConv,
     Map<String, List<PlaygroundToolExecutionRecord>>? liveToolTimelineByConv,
     Map<String, List<QueuedPlaygroundMessage>>? queuedMessagesByConv,
@@ -247,6 +267,10 @@ class ModelHubState {
     streamingTextByConv: streamingTextByConv ?? this.streamingTextByConv,
     streamingReasoningByConv:
         streamingReasoningByConv ?? this.streamingReasoningByConv,
+    streamingMediaStatusByConv:
+        streamingMediaStatusByConv ?? this.streamingMediaStatusByConv,
+    streamingMediaPartialByConv:
+        streamingMediaPartialByConv ?? this.streamingMediaPartialByConv,
     thinkingStartedAtByConv:
         thinkingStartedAtByConv ?? this.thinkingStartedAtByConv,
     liveToolTimelineByConv:
@@ -310,18 +334,44 @@ class ModelHubController extends Notifier<ModelHubState> {
       } catch (_) {}
     }
     var token = '';
+    var preferLocal = false;
+    var customRemoteOrigin = '';
     try {
-      token = await RemoteProxyResolver.resolveAuthToken(
-        prefsStore: ref.read(appPrefsStoreProvider),
-        workspace: ws,
-        serverOrigin: origin,
+      final prefsStore = ref.read(appPrefsStoreProvider);
+      final isRemoteWs = ws != null && ws.isRemote;
+      preferLocal = await RemoteProxyResolver.preferLocalDeviceRuntime(
+        prefsStore: prefsStore,
+        workspaceId: workspaceId,
+        isRemoteWorkspace: isRemoteWs,
       );
+      if (!isRemoteWs && !preferLocal) {
+        final custom = await RemoteProxyResolver.readCustomRemoteHost(
+          prefsStore: prefsStore,
+          workspaceId: workspaceId,
+        );
+        customRemoteOrigin = custom.origin;
+        token = custom.token.isNotEmpty
+            ? custom.token
+            : await RemoteProxyResolver.resolveAuthToken(
+                prefsStore: prefsStore,
+                workspace: ws,
+                serverOrigin: customRemoteOrigin,
+              );
+      } else {
+        token = await RemoteProxyResolver.resolveAuthToken(
+          prefsStore: prefsStore,
+          workspace: ws,
+          serverOrigin: origin,
+        );
+      }
     } catch (_) {}
     return RemoteProxyResolver.resolveUrl(
       rawEndpoint,
       kind: kind,
       workspace: ws,
       authToken: token,
+      preferLocalDevice: preferLocal,
+      customRemoteOrigin: customRemoteOrigin,
     );
   }
 
@@ -1945,6 +1995,49 @@ class ModelHubController extends Notifier<ModelHubState> {
     );
     state = state.copyWith(downloads: [task, ...state.downloads]);
 
+    // Zero-external-setup: on local desktop targeting the standard local
+    // Ollama daemon (port 11434), automatically install and/or start Ollama
+    // before pulling so the user never hits a "Start Ollama manually" error wall.
+    final epUri = Uri.tryParse(endpointUrl.trim());
+    final epHost = epUri?.host.toLowerCase() ?? '';
+    final isDefaultOllamaPort =
+        epUri != null && (!epUri.hasPort || epUri.port == 11434);
+    final isLoopback =
+        epHost == '127.0.0.1' || epHost == 'localhost' || epHost == '::1';
+    final inFlutterTest = !kIsWeb && Platform.environment['FLUTTER_TEST'] == 'true';
+    if (!kIsWeb &&
+        !inFlutterTest &&
+        workspace.deployment == DeploymentType.local &&
+        isLoopback &&
+        isDefaultOllamaPort) {
+      try {
+        final prov = ref.read(hostRuntimeProvisionerProvider);
+        final olState = await prov.refresh(HostRuntimeKind.ollama);
+        if (olState.status == HostRuntimeStatus.notInstalled) {
+          _updateTask(
+            taskId,
+            (t) => t.copyWith(
+              status: DownloadStatus.downloading,
+              errorMessage: () => null,
+            ),
+          );
+          await prov.install(HostRuntimeKind.ollama, autoStart: true);
+        } else if (olState.status == HostRuntimeStatus.installedStopped) {
+          await prov.start(HostRuntimeKind.ollama);
+        }
+      } catch (e) {
+        _updateTask(
+          taskId,
+          (t) => t.copyWith(
+            status: DownloadStatus.failed,
+            errorMessage: () =>
+                'Failed to auto-start Ollama: ${e.toString().replaceFirst("Exception: ", "")}',
+          ),
+        );
+        return;
+      }
+    }
+
     final resolvedPull = await _resolveProxyEndpoint(
       endpointUrl,
       kind: ProviderKind.ollama,
@@ -2703,6 +2796,15 @@ class ModelHubController extends Notifier<ModelHubState> {
 
   // ── Model Playground (strictly separate from Agent Conversations) ─────────
 
+  Future<void> clearActivePlaygroundConversation() async {
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      activePlaygroundConvId: () => null,
+      activePlaygroundMessages: const [],
+      playgroundError: () => null,
+    );
+  }
+
   Future<void> selectPlaygroundConversation(String convId) async {
     final msgs = await _repo.listPlaygroundMessages(convId);
     if (!ref.mounted) return;
@@ -2747,7 +2849,7 @@ class ModelHubController extends Notifier<ModelHubState> {
     double topP = 0.95,
     int maxTokens = 2048,
     String reasoningEffort = '',
-    PlaygroundMode mode = PlaygroundMode.rawModel,
+    PlaygroundMode mode = PlaygroundMode.agentic,
   }) async {
     final id = _uuid.v4();
     await _repo.savePlaygroundConversation(
@@ -2852,6 +2954,8 @@ class ModelHubController extends Notifier<ModelHubState> {
     String convId, {
     String? text,
     String? reasoning,
+    String? Function()? mediaStatus,
+    String? Function()? mediaPartial,
     List<PlaygroundToolExecutionRecord>? tools,
     bool? sending,
     DateTime? startedAt,
@@ -2872,10 +2976,32 @@ class ModelHubController extends Notifier<ModelHubState> {
     final nextStarted = startedAt != null
         ? {...state.thinkingStartedAtByConv, convId: startedAt}
         : null;
+    Map<String, String>? nextMediaStatus;
+    if (mediaStatus != null) {
+      final v = mediaStatus();
+      nextMediaStatus = {...state.streamingMediaStatusByConv};
+      if (v == null || v.isEmpty) {
+        nextMediaStatus.remove(convId);
+      } else {
+        nextMediaStatus[convId] = v;
+      }
+    }
+    Map<String, String>? nextMediaPartial;
+    if (mediaPartial != null) {
+      final v = mediaPartial();
+      nextMediaPartial = {...state.streamingMediaPartialByConv};
+      if (v == null || v.isEmpty) {
+        nextMediaPartial.remove(convId);
+      } else {
+        nextMediaPartial[convId] = v;
+      }
+    }
     state = state.copyWith(
       sendingPlaygroundConvIds: nextSending,
       streamingTextByConv: nextText,
       streamingReasoningByConv: nextReason,
+      streamingMediaStatusByConv: nextMediaStatus,
+      streamingMediaPartialByConv: nextMediaPartial,
       thinkingStartedAtByConv: nextStarted,
       liveToolTimelineByConv: tools != null
           ? {...state.liveToolTimelineByConv, convId: tools}
@@ -2918,6 +3044,8 @@ class ModelHubController extends Notifier<ModelHubState> {
     final nextSending = {...state.sendingPlaygroundConvIds}..remove(convId);
     final nextText = {...state.streamingTextByConv}..remove(convId);
     final nextReason = {...state.streamingReasoningByConv}..remove(convId);
+    final nextMediaStatus = {...state.streamingMediaStatusByConv}..remove(convId);
+    final nextMediaPartial = {...state.streamingMediaPartialByConv}..remove(convId);
     final nextStarted = {...state.thinkingStartedAtByConv}..remove(convId);
     final nextTools = {...state.liveToolTimelineByConv}..remove(convId);
     final isViewing = state.activePlaygroundConvId == convId;
@@ -2931,6 +3059,8 @@ class ModelHubController extends Notifier<ModelHubState> {
       unreadPlaygroundConvIds: nextUnread,
       streamingTextByConv: nextText,
       streamingReasoningByConv: nextReason,
+      streamingMediaStatusByConv: nextMediaStatus,
+      streamingMediaPartialByConv: nextMediaPartial,
       thinkingStartedAtByConv: nextStarted,
       liveToolTimelineByConv: nextTools,
       pendingApproval: () => null,
@@ -2984,12 +3114,13 @@ class ModelHubController extends Notifier<ModelHubState> {
     int maxTokens = 2048,
     String reasoningEffort = '',
     List<PlaygroundAttachment> attachments = const [],
-    PlaygroundMode mode = PlaygroundMode.rawModel,
+    PlaygroundMode mode = PlaygroundMode.agentic,
     String? workspaceRootPath,
     String? userName,
     String? workspaceName,
     PlaygroundImageParams? imageParams,
     String? conversationIdOverride,
+    String? openingGreeting,
   }) async {
     final text = prompt.trim();
     if (text.isEmpty && attachments.isEmpty) return;
@@ -3373,9 +3504,10 @@ class ModelHubController extends Notifier<ModelHubState> {
               'Text-to-Image · Generated $countLabel ($dimsLabel, ${params.steps} steps$seedPart).';
         }
 
+        final mediaMsgId = _uuid.v4();
         await _repo.addPlaygroundMessage(
           ModelPlaygroundMessage(
-            id: _uuid.v4(),
+            id: mediaMsgId,
             conversationId: convId,
             role: 'assistant',
             content: summaryLine,
@@ -3384,6 +3516,32 @@ class ModelHubController extends Notifier<ModelHubState> {
             createdAt: DateTime.now(),
           ),
         );
+        if (provider != null) {
+          try {
+            final usageSvc = ref.read(aiUsageServiceProvider);
+            final convTitle = state.playgroundConversations
+                    .where((c) => c.id == convId)
+                    .firstOrNull
+                    ?.title ??
+                'Image Generation';
+            await usageSvc.recordRequestUsage(
+              workspaceId: workspaceId,
+              taskId: convId,
+              taskTitle: convTitle,
+              taskCategory: 'media_generation',
+              messageId: mediaMsgId,
+              model: model,
+              provider: provider,
+              iterationNumber: 1,
+              rawUsage: AnticTokenUsage(
+                imageCount: outputs.length,
+                providerReported: true,
+              ),
+              durationMs: 0,
+            );
+            if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+          } catch (_) {}
+        }
 
         if (model.inferenceStatus != InferenceConfigStatus.ready) {
           await _repo.saveModel(
@@ -3489,12 +3647,29 @@ class ModelHubController extends Notifier<ModelHubState> {
     try {
       // Build actual multimodal + extracted-document messages from history
       // (skip error bubbles from prior failed turns).
-      final wsAgents = mode == PlaygroundMode.agentic
-          ? await ref
-              .read(agentRepositoryProvider)
-              .listByWorkspace(workspaceId)
-              .catchError((_) => const <AgentEntity>[])
-          : const <AgentEntity>[];
+      AgentRepository? agentRepo;
+      var wsAgents = const <AgentEntity>[];
+      AgentResourcesBundle? rootRes;
+      if (mode == PlaygroundMode.agentic) {
+        final repo = ref.read(agentRepositoryProvider);
+        agentRepo = repo;
+        wsAgents = await repo
+            .listByWorkspace(workspaceId)
+            .catchError((_) => const <AgentEntity>[]);
+        final rootAgent = wsAgents
+                .where(
+                  (a) =>
+                      a.type == AgentType.rootOrchestrator ||
+                      a.parentId == null,
+                )
+                .firstOrNull ??
+            wsAgents.firstOrNull;
+        if (rootAgent != null) {
+          try {
+            rootRes = await repo.loadResources(rootAgent.id);
+          } catch (_) {}
+        }
+      }
       final mentionRefs = mode == PlaygroundMode.agentic
           ? <AnticChatMentionRef>[
               for (final a in wsAgents)
@@ -3512,9 +3687,33 @@ class ModelHubController extends Notifier<ModelHubState> {
                   label: m.name,
                   summary: '${m.modelIdentifier} (${m.category.wireName})',
                 ),
+              if (rootRes != null) ...[
+                for (final k in rootRes.knowledgeFiles)
+                  AnticChatMentionRef(
+                    slug: AnticSlashCommandExpander.slugify(k.name),
+                    kind: 'Knowledge',
+                    label: k.name,
+                    summary: k.contentExcerpt.length > 400
+                        ? '${k.contentExcerpt.substring(0, 400)}…'
+                        : k.contentExcerpt,
+                  ),
+                for (final mcp in rootRes.mcpServers)
+                  AnticChatMentionRef(
+                    slug: AnticSlashCommandExpander.slugify(mcp.name),
+                    kind: 'MCP',
+                    label: mcp.name,
+                    summary:
+                        '${mcp.endpoint} (${mcp.transport}, enabled=${mcp.enabled})',
+                  ),
+              ],
             ]
           : const <AnticChatMentionRef>[];
-      final outgoingMessages = <AnticInteractionMessage>[];
+      final outgoingMessages = <AnticInteractionMessage>[
+        if (updatedHistory.where((m) => m.role != 'error').length == 1 &&
+            openingGreeting != null &&
+            openingGreeting.trim().isNotEmpty)
+          AnticInteractionMessage.agent(openingGreeting.trim()),
+      ];
       for (final m in updatedHistory) {
         if (m.role == 'error') continue;
         if (m.role == 'assistant') {
@@ -3533,6 +3732,7 @@ class ModelHubController extends Notifier<ModelHubState> {
           final promptForModel = mode == PlaygroundMode.agentic
               ? AnticSlashCommandExpander.expandForModel(
                   m.content,
+                  skills: rootRes?.skills ?? const [],
                   mentions: mentionRefs,
                 )
               : m.content;
@@ -3554,6 +3754,13 @@ class ModelHubController extends Notifier<ModelHubState> {
       String finalText = '';
       String finalReasoning = '';
       List<PlaygroundToolExecutionRecord> executedTools = const [];
+      final recordedUsageIds = <String>[];
+      final usageService = ref.read(aiUsageServiceProvider);
+      final convTitle = state.playgroundConversations
+              .where((c) => c.id == convId)
+              .firstOrNull
+              ?.title ??
+          model.name;
 
       if (mode == PlaygroundMode.agentic) {
         _setConvStreamState(convId, tools: const []);
@@ -3567,13 +3774,14 @@ class ModelHubController extends Notifier<ModelHubState> {
             .catchError((_) => null);
         final platformBridge = AnticPlatformToolBridge(
           workspaceId: workspaceId,
-          agentRepo: ref.read(agentRepositoryProvider),
+          agentRepo: agentRepo ?? ref.read(agentRepositoryProvider),
           modelRepo: _repo,
           speechRepo: ref.read(speechRepositoryProvider),
           workspaceRepo: ref.read(workspaceRepositoryProvider),
           prefsStore: ref.read(appPrefsStoreProvider),
           triggerStore: ref.read(agentTriggerStoreProvider),
           runtimeManager: ref.read(managedRuntimeManagerProvider),
+          runtimeProvisioner: ref.read(hostRuntimeProvisionerProvider),
           modelGateway: _gateway,
           modelAcquisition: _acq,
           mcpClient: ref.read(mcpClientServiceProvider),
@@ -3582,6 +3790,8 @@ class ModelHubController extends Notifier<ModelHubState> {
           localHostController: ref.read(localHostControllerProvider.notifier),
           speechController:
               ref.read(workspaceSpeechControllerProvider(workspaceId).notifier),
+          usageRepo: ref.read(usageRepositoryProvider),
+          usageService: usageService,
           onGenerateMedia: wsObj == null
               ? null
               : ({
@@ -3591,30 +3801,63 @@ class ModelHubController extends Notifier<ModelHubState> {
                   width,
                   height,
                   task = MediaGenerationTask.textToImage,
+                  steps,
+                  cfgScale,
+                  seed,
+                  batchSize,
+                  denoiseStrength,
+                  durationSeconds,
+                  fps,
+                  inputImagePath,
+                  backend,
+                  endpointUrl,
+                  checkpointName,
                 }) {
                   final targetM = state.models
                       .where((m) => m.id == modelId)
                       .firstOrNull;
-                  final endpoint = targetM?.providerConnectionId != null
-                      ? (state.providers
-                                .where((p) => p.id == targetM!.providerConnectionId)
-                                .firstOrNull
-                                ?.endpointUrl ??
-                            'http://127.0.0.1:18420')
-                      : 'http://127.0.0.1:18420';
+                  final resolvedEndpoint =
+                      (endpointUrl != null && endpointUrl.trim().isNotEmpty)
+                          ? endpointUrl.trim()
+                          : (targetM?.providerConnectionId != null
+                                ? (state.providers
+                                          .where(
+                                            (p) =>
+                                                p.id ==
+                                                targetM!.providerConnectionId,
+                                          )
+                                          .firstOrNull
+                                          ?.endpointUrl ??
+                                      'http://127.0.0.1:18420')
+                                : 'http://127.0.0.1:18420');
                   return generateMedia(
                     workspace: wsObj,
                     modelId: modelId,
                     request: MediaGenerationRequest(
-                      endpointUrl: endpoint,
-                      checkpointName: targetM?.localPath.isNotEmpty == true
-                          ? targetM!.localPath
-                          : (targetM?.modelIdentifier ?? modelId),
+                      endpointUrl: resolvedEndpoint,
+                      checkpointName:
+                          (checkpointName != null &&
+                              checkpointName.trim().isNotEmpty)
+                          ? checkpointName.trim()
+                          : (targetM?.localPath.isNotEmpty == true
+                                ? targetM!.localPath
+                                : (targetM?.modelIdentifier ?? modelId)),
                       prompt: prompt,
                       negativePrompt: negativePrompt ?? '',
                       task: task,
+                      backend:
+                          backend ??
+                          MediaGenerationBackendKind.anticManagedDiffusers,
                       width: width ?? 1024,
                       height: height ?? 1024,
+                      steps: steps ?? 20,
+                      cfgScale: cfgScale ?? 7.0,
+                      seed: seed,
+                      batchSize: batchSize ?? 1,
+                      denoiseStrength: denoiseStrength ?? 0.75,
+                      durationSeconds: durationSeconds ?? 2,
+                      fps: fps ?? 8,
+                      inputImagePath: inputImagePath,
                     ),
                   );
                 },
@@ -3635,6 +3878,11 @@ class ModelHubController extends Notifier<ModelHubState> {
               WorkspaceSyncBus.instance.notifyRemoteApplied(workspaceId);
             } else if (area == 'speech') {
               WorkspaceSyncBus.instance.notifyRemoteApplied(workspaceId);
+            } else if (area == 'usage') {
+              if (ref.mounted) {
+                ref.read(usageRefreshTickProvider.notifier).bump();
+              }
+              WorkspaceSyncBus.instance.notifyRemoteApplied(workspaceId);
             } else if (area == 'app_prefs') {
               WorkspaceSyncBus.instance.emitHostPrefsChanged();
               WorkspaceSyncBus.instance.notifyRemoteHostPrefsApplied();
@@ -3647,6 +3895,12 @@ class ModelHubController extends Notifier<ModelHubState> {
             }
           },
         );
+        final hostSync = ref.read(hostPanelSyncProvider);
+        final prefsStore = ref.read(appPrefsStoreProvider);
+        final wsSnap = await ref
+            .read(workspaceRepositoryProvider)
+            .findById(workspaceId)
+            .catchError((_) => null);
         final executor = PlaygroundToolExecutor(
           workspaceId: workspaceId,
           workspaceRootPath: rootPath,
@@ -3654,6 +3908,22 @@ class ModelHubController extends Notifier<ModelHubState> {
           platformBridge: platformBridge,
           onSetConversationTitle: (newTitle) =>
               renamePlaygroundConversation(convId!, newTitle),
+          remoteHostResolver: kIsWeb
+              ? () async {
+                  final origin = hostSync.isActive
+                      ? hostSync.serverRoot
+                      : (wsSnap != null && wsSnap.location.trim().isNotEmpty
+                          ? (Uri.tryParse(wsSnap.location.trim())?.origin ?? '')
+                          : '');
+                  if (origin.isEmpty) return null;
+                  final tok = await RemoteProxyResolver.resolveAuthToken(
+                    prefsStore: prefsStore,
+                    workspace: wsSnap,
+                    serverOrigin: origin,
+                  );
+                  return (origin: origin, token: tok);
+                }
+              : null,
         );
         final runner = PlaygroundAgenticRunner(
           gateway: _gateway,
@@ -3676,6 +3946,7 @@ class ModelHubController extends Notifier<ModelHubState> {
               temperature: temperature,
               topP: caps.supportsTopP ? topP : null,
               maxTokens: maxTokens,
+              maxContextTokens: caps.maxContextTokens,
               reasoning: reasoningCfg,
               stream: true,
               messages: outgoingMessages,
@@ -3683,6 +3954,14 @@ class ModelHubController extends Notifier<ModelHubState> {
             supportsNativeTools: caps.supportsNativeTools,
             policy: state.toolPolicy,
             cancelToken: cancelToken,
+            maxContextTokens: caps.maxContextTokens,
+            usageService: usageService,
+            workspaceId: workspaceId,
+            taskId: convId,
+            taskTitle: convTitle,
+            model: model,
+            availableModels: state.models,
+            availableProviders: state.providers,
             drainSteeredMessages: () async {
               final pending = _pendingSteersByConv.remove(convId);
               if (pending == null || pending.isEmpty) return const <String>[];
@@ -3708,6 +3987,13 @@ class ModelHubController extends Notifier<ModelHubState> {
             onTextDelta: (delta) {
               _setConvStreamState(convId!, text: delta);
             },
+            onMediaGenerating: (status, partialB64) {
+              _setConvStreamState(
+                convId!,
+                mediaStatus: () => status,
+                mediaPartial: () => partialB64,
+              );
+            },
             onApprovalRequired: (approvalReq) async {
               if (!ref.mounted) return false;
               state = state.copyWith(pendingApproval: () => approvalReq);
@@ -3727,57 +4013,176 @@ class ModelHubController extends Notifier<ModelHubState> {
             if (split.thinking.isNotEmpty) split.thinking,
           ].join('\n\n').trim();
           executedTools = runResult.toolRecords;
+          recordedUsageIds.addAll(runResult.recordedUsageIds);
         } finally {
           _activeAgenticConvs.remove(convId);
           _pendingSteersByConv.remove(convId);
           executor.disposeAllProcesses();
         }
       } else {
+        // Backend budget enforcement BEFORE Raw Model execution
+        var effectiveModel = model;
+        var effectiveProvider = provider;
+        var budgetRerouted = false;
+        final budgetDecision = await usageService.evaluateBudgetBeforeRequest(
+          workspaceId: workspaceId,
+          modelId: effectiveModel.id,
+          taskId: convId,
+          isCurrentlyLocal:
+              AiUsageService.isProviderLocal(effectiveProvider.kind),
+        );
+        if (budgetDecision.isBlocked) {
+          await usageService.recordRequestUsage(
+            workspaceId: workspaceId,
+            taskId: convId,
+            taskTitle: convTitle,
+            taskCategory: 'playground',
+            model: effectiveModel,
+            provider: effectiveProvider,
+            iterationNumber: 1,
+            rawUsage: const AnticTokenUsage(),
+            durationMs: 0,
+            status: UsageRequestStatus.budgetBlocked,
+            errorMessage: budgetDecision.reason,
+          );
+          if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+          throw Exception(
+            budgetDecision.reason.isNotEmpty
+                ? budgetDecision.reason
+                : 'Request blocked by AI spending budget policy.',
+          );
+        } else if (budgetDecision.isRerouted &&
+            budgetDecision.fallbackModelId != null) {
+          final altModel = state.models
+              .where((m) => m.id == budgetDecision.fallbackModelId)
+              .firstOrNull;
+          final altProv = altModel?.providerConnectionId == null
+              ? null
+              : state.providers
+                  .where((p) => p.id == altModel!.providerConnectionId)
+                  .firstOrNull;
+          if (altModel != null && altProv != null) {
+            effectiveModel = altModel;
+            effectiveProvider = altProv;
+            budgetRerouted = true;
+          }
+        }
+        final rawStartedAt = DateTime.now();
         final streamBuf = StringBuffer();
         final reasoningBuf = StringBuffer();
-        // Raw Model mode stays 100% unopinionated (no hidden user/workspace prompt injection).
-        final composedRawSys = systemPrompt.trim();
-        final response = await _gateway.executeInteraction(
-          provider: provider,
-          cancelToken: cancelToken,
-          request: AnticInteractionRequest(
-            modelIdentifier: model.modelIdentifier,
-            systemInstructions: composedRawSys,
-            temperature: temperature,
-            topP: caps.supportsTopP ? topP : null,
-            maxTokens: maxTokens,
-            reasoning: reasoningCfg,
-            stream: true,
-            messages: outgoingMessages,
-          ),
-          onStreamEvent: (ev) {
-            if (ev.type == AnticStreamEventType.textDelta &&
-                ev.text.isNotEmpty) {
-              streamBuf.write(ev.text);
-              if (ref.mounted) {
-                final liveSplit = _extractThinkTags(streamBuf.toString());
-                final combinedThink = [
-                  if (reasoningBuf.isNotEmpty) reasoningBuf.toString(),
-                  if (liveSplit.thinking.isNotEmpty) liveSplit.thinking,
-                ].join('\n').trim();
-                _setConvStreamState(
-                  convId!,
-                  text: liveSplit.body,
-                  reasoning: combinedThink,
-                );
-              }
-            } else if (ev.type == AnticStreamEventType.reasoningDelta &&
-                ev.text.isNotEmpty) {
-              reasoningBuf.write(ev.text);
-              _setConvStreamState(convId!, reasoning: reasoningBuf.toString());
-            }
-          },
+        // Raw Model mode stays 100% unopinionated (no hidden user/workspace prompt injection),
+        // while compacting overflowing history safely for small-context models.
+        final effectiveCaps = ModelCapabilitiesResolver.resolve(
+          effectiveModel,
+          connection: effectiveProvider,
         );
+        final rawMaxTokens =
+            maxTokens > effectiveCaps.maxContextTokens ~/ 2
+            ? (effectiveCaps.maxContextTokens ~/ 3).clamp(256, maxTokens)
+            : maxTokens;
+        final composedRawSys = AnticContextCompactor.compactSystemInstructions(
+          systemPrompt.trim(),
+          maxContextTokens: effectiveCaps.maxContextTokens,
+        );
+        var rawCompact = AnticContextCompactor.compact(
+          outgoingMessages,
+          policy: 'Adaptive',
+          maxContextTokens: effectiveCaps.maxContextTokens,
+          systemPromptChars: composedRawSys.length,
+          maxOutputTokens: rawMaxTokens,
+        );
+        void handleRawStream(AnticStreamEvent ev) {
+          if (ev.type == AnticStreamEventType.mediaGenerating) {
+            _setConvStreamState(
+              convId!,
+              mediaStatus: () =>
+                  ev.text.isNotEmpty ? ev.text : 'Generating image…',
+              mediaPartial: () => ev.mediaImage?.base64Data,
+            );
+          } else if (ev.type == AnticStreamEventType.mediaGenerated) {
+            _setConvStreamState(
+              convId!,
+              mediaStatus: () => null,
+              mediaPartial: () => null,
+            );
+          } else if (ev.type == AnticStreamEventType.textDelta &&
+              ev.text.isNotEmpty) {
+            streamBuf.write(ev.text);
+            if (ref.mounted) {
+              final liveSplit = _extractThinkTags(streamBuf.toString());
+              final combinedThink = [
+                if (reasoningBuf.isNotEmpty) reasoningBuf.toString(),
+                if (liveSplit.thinking.isNotEmpty) liveSplit.thinking,
+              ].join('\n').trim();
+              _setConvStreamState(
+                convId!,
+                text: liveSplit.body,
+                reasoning: combinedThink,
+              );
+            }
+          } else if (ev.type == AnticStreamEventType.reasoningDelta &&
+              ev.text.isNotEmpty) {
+            reasoningBuf.write(ev.text);
+            _setConvStreamState(convId!, reasoning: reasoningBuf.toString());
+          }
+        }
+
+        final rawReq = AnticInteractionRequest(
+          modelIdentifier: effectiveModel.modelIdentifier,
+          systemInstructions: composedRawSys,
+          temperature: temperature,
+          topP: effectiveCaps.supportsTopP ? topP : null,
+          maxTokens: rawMaxTokens,
+          maxContextTokens: effectiveCaps.maxContextTokens,
+          stream: true,
+          reasoning: reasoningCfg,
+          messages: rawCompact.messages,
+        );
+        AnticInteractionResponse response;
+        try {
+          response = await _gateway.executeInteraction(
+            provider: effectiveProvider,
+            cancelToken: cancelToken,
+            request: rawReq,
+            onStreamEvent: handleRawStream,
+          );
+        } catch (e) {
+          if (cancelToken.isCancelled ||
+              streamBuf.isNotEmpty ||
+              !AnticContextCompactor.isContextOverflowError(e)) {
+            rethrow;
+          }
+          final aggrSys = AnticContextCompactor.compactSystemInstructions(
+            systemPrompt.trim(),
+            maxContextTokens: effectiveCaps.maxContextTokens,
+            aggressive: true,
+          );
+          rawCompact = AnticContextCompactor.compact(
+            outgoingMessages,
+            policy: 'Adaptive',
+            maxContextTokens: effectiveCaps.maxContextTokens,
+            systemPromptChars: aggrSys.length,
+            maxOutputTokens: rawMaxTokens,
+            aggressive: true,
+          );
+          response = await _gateway.executeInteraction(
+            provider: effectiveProvider,
+            cancelToken: cancelToken,
+            request: rawReq.copyWith(
+              systemInstructions: aggrSys,
+              messages: rawCompact.messages,
+            ),
+            onStreamEvent: handleRawStream,
+          );
+        }
         final rawText = response.text.isNotEmpty
             ? response.text
             : streamBuf.toString().trim();
         final split = _extractThinkTags(rawText);
-        finalText = split.body;
+        finalText = AnticGeneratedImage.appendBlocks(
+          split.body,
+          response.generatedImages,
+        );
         final rawReason = response.reasoningText.isNotEmpty
             ? response.reasoningText
             : reasoningBuf.toString().trim();
@@ -3785,22 +4190,64 @@ class ModelHubController extends Notifier<ModelHubState> {
           if (rawReason.isNotEmpty) rawReason,
           if (split.thinking.isNotEmpty) split.thinking,
         ].join('\n\n').trim();
+        try {
+          final fallbackIn =
+              '$composedRawSys\n${outgoingMessages.map((m) => m.plainText).join('\n')}';
+          final rec = await usageService.recordRequestUsage(
+            workspaceId: workspaceId,
+            taskId: convId,
+            taskTitle: convTitle,
+            taskCategory: 'playground',
+            model: effectiveModel,
+            provider: effectiveProvider,
+            iterationNumber: 1,
+            rawUsage: response.usage,
+            fallbackPromptText: fallbackIn,
+            fallbackOutputText: '$finalReasoning\n$finalText',
+            durationMs: DateTime.now().difference(rawStartedAt).inMilliseconds,
+            status: budgetRerouted
+                ? UsageRequestStatus.budgetRerouted
+                : UsageRequestStatus.completed,
+          );
+          recordedUsageIds.add(rec.id);
+        } catch (_) {}
       }
       if (finalText.isNotEmpty || executedTools.isNotEmpty) {
+        final assistantMsgId = _uuid.v4();
+        final replyBody = finalText.isNotEmpty
+            ? finalText
+            : 'Completed ${executedTools.length} tool operation(s).';
         await _repo.addPlaygroundMessage(
           ModelPlaygroundMessage(
-            id: _uuid.v4(),
+            id: assistantMsgId,
             conversationId: convId,
             role: 'assistant',
-            content: finalText.isNotEmpty
-                ? finalText
-                : 'Completed ${executedTools.length} tool operation(s).',
+            content: replyBody,
             modelRef: model.name,
             reasoningText: finalReasoning,
             toolEvents: executedTools,
             createdAt: DateTime.now(),
           ),
         );
+        if (recordedUsageIds.isNotEmpty) {
+          await usageService.linkRecordsToMessage(
+            recordIds: recordedUsageIds,
+            messageId: assistantMsgId,
+            taskTitle: convTitle,
+          );
+          if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+        }
+        if (ref.mounted) {
+          unawaited(
+            ref
+                .read(workspaceSpeechControllerProvider(workspaceId).notifier)
+                .notifyVoiceAssistantTurnComplete(
+                  targetKey: 'playground',
+                  messageId: assistantMsgId,
+                  text: replyBody,
+                ),
+          );
+        }
       }
       if (model.inferenceStatus != InferenceConfigStatus.ready) {
         final verifiedProvider = provider;
@@ -3931,7 +4378,7 @@ class ModelHubController extends Notifier<ModelHubState> {
     required int maxTokens,
     String reasoningEffort = '',
     List<PlaygroundAttachment> attachments = const [],
-    PlaygroundMode mode = PlaygroundMode.rawModel,
+    PlaygroundMode mode = PlaygroundMode.agentic,
     String workspaceRootPath = '',
     PlaygroundImageParams? imageParams,
   }) {
@@ -4480,9 +4927,29 @@ class ModelHubController extends Notifier<ModelHubState> {
     }
   }
 
+  static const _recentGreetingsPrefKey = 'recent_welcome_greetings_v1';
+  static const int _recentGreetingHistoryLimit = 11;
+  static final List<String> _sessionRecentGreetings = [];
+  static int _greetingStyleCursor = 0;
+  static const _greetingStyleAngles = [
+    'brief and direct (ask what the user wants to work on right now)',
+    'open-ended and practical (invite a question, task, or file)',
+    'minimalist and punchy (very short, plain wording)',
+    'calm and straightforward (ready to assist with whatever comes next)',
+    'friendly peer tone (natural and relaxed, never dramatic or cheesy)',
+    'hands-on helper (ready to research, draft, organize, or run tools)',
+    'curious and concise (invite the first topic clearly)',
+    'focused and uncluttered (one clean prompt to get started)',
+    'light and conversational (simple, grounded phrasing)',
+    'action-ready (short invitation to share the next task)',
+    'quiet confidence (helpful partner without hype or buzzwords)',
+  ];
+
   /// Generates a fresh 2-line pre-chat welcome greeting (Line 1: headline,
   /// Line 2: contextual subtitle) streamed LIVE from the active text model
-  /// (with reasoning disabled & tight token cap so it stays fast).
+  /// (with reasoning disabled & tight token cap so it stays fast), explicitly
+  /// diversifying away from the last 11 previously shown init greetings and
+  /// never defaulting to weather, time-of-day, or quoting old chat titles.
   Future<({String headline, String subtitle})?> generateWelcomeGreeting({
     WorkspaceModel? preferredModel,
     required String userName,
@@ -4491,33 +4958,91 @@ class ModelHubController extends Notifier<ModelHubState> {
     CancelToken? cancelToken,
     void Function(String headline, String subtitle)? onStreamUpdate,
   }) async {
-    final targetModel = preferredModel ??
-        state.models
-            .where((m) => m.inferenceStatus == InferenceConfigStatus.ready)
-            .firstOrNull ??
-        state.models.firstOrNull;
-    if (targetModel == null) return null;
-    final provider = targetModel.providerConnectionId == null
-        ? null
-        : state.providers
-            .where((p) => p.id == targetModel.providerConnectionId)
-            .firstOrNull;
-    if (provider == null) return null;
-    final caps = ModelCapabilitiesResolver.resolve(
-      targetModel,
-      connection: provider,
-    );
-    if (caps.supports(ModelModalityCapability.imageGeneration) &&
-        !caps.supports(ModelModalityCapability.textGeneration)) {
-      return null;
+    ProviderConnection? providerFor(WorkspaceModel m) {
+      if (m.providerConnectionId == null) return null;
+      return state.providers
+          .where((p) => p.id == m.providerConnectionId)
+          .firstOrNull;
     }
+
+    bool isUsableTextModel(WorkspaceModel m) {
+      final p = providerFor(m);
+      if (p == null) return false;
+      final caps = ModelCapabilitiesResolver.resolve(m, connection: p);
+      return !(caps.supports(ModelModalityCapability.imageGeneration) &&
+          !caps.supports(ModelModalityCapability.textGeneration));
+    }
+
+    final targetModel = (preferredModel != null && isUsableTextModel(preferredModel))
+        ? preferredModel
+        : (state.models
+                .where(
+                  (m) =>
+                      m.inferenceStatus == InferenceConfigStatus.ready &&
+                      isUsableTextModel(m),
+                )
+                .firstOrNull ??
+            state.models.where(isUsableTextModel).firstOrNull);
+    if (targetModel == null) return null;
+    final provider = providerFor(targetModel);
+    if (provider == null) return null;
+
+    var effectiveProvider = provider;
+    if (kIsWeb) {
+      final resolved = await _resolveProxyEndpoint(
+        provider.endpointUrl,
+        kind: provider.kind,
+      );
+      if (resolved.proxied) {
+        effectiveProvider = provider.copyWith(
+          endpointUrl: resolved.endpointUrl,
+        );
+      } else if (!AiUsageService.isProviderLocal(provider.kind) &&
+          !provider.endpointUrl.contains('127.0.0.1') &&
+          !provider.endpointUrl.contains('localhost')) {
+        // Direct third-party cloud domains block browser CORS; fall back
+        // gracefully to curated greetings instead of emitting console errors.
+        return null;
+      }
+    }
+
+    // Load previously shown greetings (persisted + session, keeping the last 11)
+    // so the model deliberately diversifies phrasing, structure, topic, and opener.
+    final previousGreetings = <String>[];
+    try {
+      final rawPrev = await ref
+          .read(appPrefsStoreProvider)
+          .read(_recentGreetingsPrefKey);
+      if (rawPrev != null && rawPrev.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawPrev);
+        if (decoded is List) {
+          for (final item in decoded) {
+            final s = item.toString().trim();
+            if (s.isNotEmpty && !previousGreetings.contains(s)) {
+              previousGreetings.add(s);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    for (final s in _sessionRecentGreetings) {
+      if (s.isNotEmpty) {
+        previousGreetings.remove(s);
+        previousGreetings.add(s);
+      }
+    }
+    final recentAvoid = previousGreetings.length > _recentGreetingHistoryLimit
+        ? previousGreetings.sublist(
+            previousGreetings.length - _recentGreetingHistoryLimit,
+          )
+        : previousGreetings;
 
     final hour = DateTime.now().hour;
     final tod = hour >= 5 && hour < 12
         ? 'morning'
         : (hour >= 12 && hour < 18
-            ? 'afternoon'
-            : (hour >= 18 && hour < 23 ? 'evening' : 'late night'));
+              ? 'afternoon'
+              : (hour >= 18 && hour < 23 ? 'evening' : 'late night'));
     final cleanUser = userName.trim();
     final cleanSubj = (subjectName ?? '').trim();
     final topics = recentTitles
@@ -4533,19 +5058,60 @@ class ModelHubController extends Notifier<ModelHubState> {
         .take(3)
         .toList();
 
+    final styleCue =
+        _greetingStyleAngles[_greetingStyleCursor++ % _greetingStyleAngles.length];
+
     final prompt = StringBuffer()
-      ..write('Write exactly 2 short lines for a chat welcome screen:\n')
-      ..write('Line 1: A warm, natural greeting (max 10 words)')
-      ..write(cleanUser.isNotEmpty ? ' for $cleanUser' : '')
-      ..write(' ($tod).')
+      ..write('Write exactly 2 short, fresh lines for a chat welcome screen.\n')
+      ..write('Tone & angle for THIS greeting: $styleCue.\n')
+      ..write('Line 1: A natural, original headline (max 10 words)')
+      ..write(cleanUser.isNotEmpty ? ' addressing $cleanUser' : '')
+      ..write('.')
       ..write(cleanSubj.isNotEmpty ? ' You are agent "$cleanSubj".' : '')
-      ..write('\nLine 2: A brief follow-up prompt (max 14 words)');
+      ..write(
+        '\nLine 2: A distinct, inviting follow-up line (max 14 words) encouraging them to dive in or start a goal.\n',
+      )
+      ..write(
+        'Optional context: current local time is $tod (only weave time-of-day or atmosphere occasionally if it truly fits this angle — do NOT default to daytime/weather clichés every time).\n',
+      );
     if (topics.isNotEmpty) {
-      prompt.write(' referencing recent chats (${topics.join(", ")}) or starting fresh.');
-    } else {
-      prompt.write(' inviting them to start.');
+      prompt.write(
+        'Optional recent thread context: ${topics.join(" | ")}. '
+        'Think smartly about whether any of those reflects a genuine project/goal: if yes, you may allude to the theme subtly and naturally in your own words; if they are just casual greetings or unrelated chatter, ignore them completely.\n',
+      );
     }
-    prompt.write('\nOutput ONLY those 2 lines separated by a newline. No labels, no quotes, no emojis.');
+    prompt
+      ..write('STRICT RULES:\n')
+      ..write(
+        '- ONLY refer to real facts explicitly provided above. NEVER invent, hint at, or imply any past breakthrough, promise, goal, deadline, strategy, or prior project the user did not mention.\n',
+      )
+      ..write(
+        '- If the user asks about anything you wrote in these 2 lines, you must be able to answer honestly from what you actually know — so keep both lines 100% grounded, plain, and self-contained.\n',
+      )
+      ..write(
+        '- Avoid dramatic buzzwords like "breakthrough", "whole board", "chart the course", "unleash", or "promised yourself".\n',
+      )
+      ..write(
+        '- Do NOT always talk about weather or time of day — vary phrasing naturally across greetings.\n',
+      )
+      ..write(
+        '- NEVER quote previous chat titles verbatim and NEVER say "Picking up after...", "Continue...", or "tackle after...".\n',
+      );
+    if (recentAvoid.isNotEmpty) {
+      prompt.write(
+        '- Last ${recentAvoid.length} init greetings already shown (STRICTLY diversify — do NOT reuse their opening words, sentence pattern, theme, or template):\n',
+      );
+      for (final prev in recentAvoid) {
+        prompt.write('  * $prev\n');
+      }
+    } else {
+      prompt.write(
+        '- Avoid generic templates like "Working late, X — Y is ready." or "Ask Y anything or delegate a task below.".\n',
+      );
+    }
+    prompt.write(
+      'Output ONLY those 2 lines separated by a newline. No labels, no quotes, no emojis.',
+    );
 
     ({String headline, String subtitle}) parseTwoLines(String raw) {
       final body = _extractThinkTags(raw).body;
@@ -4568,13 +5134,15 @@ class ModelHubController extends Notifier<ModelHubState> {
       final streamBuf = StringBuffer();
       final res = await _gateway
           .executeInteraction(
-            provider: provider,
+            provider: effectiveProvider,
             cancelToken: cancelToken,
             request: AnticInteractionRequest(
               modelIdentifier: targetModel.modelIdentifier,
-              systemInstructions: '',
-              temperature: 0.8,
-              maxTokens: 72,
+              systemInstructions:
+                  'Respond immediately with ONLY 2 short, original plain-text greeting lines separated by a newline. Diversify every greeting from the last 11 ones. Do not default to weather/daytime clichés, and never quote raw previous chat titles verbatim. No reasoning, no labels, no quotes.',
+              temperature: 0.95,
+              topP: 0.92,
+              maxTokens: 220,
               reasoning: const AnticReasoningConfig(enabled: false, effort: 'off'),
               stream: true,
               messages: [AnticInteractionMessage.human(prompt.toString())],
@@ -4590,7 +5158,7 @@ class ModelHubController extends Notifier<ModelHubState> {
               }
             },
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 45));
       if (cancelToken?.isCancelled == true) return null;
       final finalRaw =
           res.text.trim().isNotEmpty ? res.text : streamBuf.toString();
@@ -4598,6 +5166,24 @@ class ModelHubController extends Notifier<ModelHubState> {
       if (parsed.headline.length < 4 || parsed.headline.length > 140) {
         return null;
       }
+      final combined = parsed.subtitle.isNotEmpty
+          ? '${parsed.headline} / ${parsed.subtitle}'
+          : parsed.headline;
+      final updatedHistory = <String>[...previousGreetings];
+      updatedHistory.remove(combined);
+      updatedHistory.add(combined);
+      while (updatedHistory.length > _recentGreetingHistoryLimit) {
+        updatedHistory.removeAt(0);
+      }
+      _sessionRecentGreetings
+        ..clear()
+        ..addAll(updatedHistory);
+      try {
+        await ref.read(appPrefsStoreProvider).write(
+          _recentGreetingsPrefKey,
+          jsonEncode(updatedHistory),
+        );
+      } catch (_) {}
       return parsed;
     } catch (_) {
       return null;

@@ -19,6 +19,7 @@ import '../../../application/workspace/workspace_service.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/hover_particles.dart';
 import '../../../domain/workspace/deployment.dart';
@@ -882,6 +883,9 @@ class _ServerFolderBrowserDialogState
                       labelText: 'Access Token',
                       hintText: 'Bearer token from Desktop / Server',
                       suffixIcon: IconButton(
+                        tooltip: _obscureToken
+                            ? 'Show access token'
+                            : 'Hide access token',
                         icon: Icon(
                           _obscureToken
                               ? Icons.visibility_outlined
@@ -955,25 +959,29 @@ class _ServerFolderBrowserDialogState
                           ),
                         ),
                       )
-                    : ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: _dirs.length,
-                        itemBuilder: (ctx, i) {
-                          final d = _dirs[i];
-                          return ListTile(
-                            dense: true,
-                            leading: Icon(
-                              Icons.folder_outlined,
-                              size: 18,
-                              color: AnticColors.emerald,
-                            ),
-                            title: Text(
-                              d.name,
-                              style: const TextStyle(fontSize: 13),
-                            ),
-                            onTap: () => _browse(path: d.path),
-                          );
-                        },
+                    : SizedBox(
+                        height: (_dirs.length * 44.0).clamp(48.0, 260.0),
+                        child: AnticInfiniteScrollList(
+                          pageSize: 25,
+                          cacheExtent: 160,
+                          itemCount: _dirs.length,
+                          itemBuilder: (ctx, i) {
+                            final d = _dirs[i];
+                            return ListTile(
+                              dense: true,
+                              leading: Icon(
+                                Icons.folder_outlined,
+                                size: 18,
+                                color: AnticColors.emerald,
+                              ),
+                              title: Text(
+                                d.name,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                              onTap: () => _browse(path: d.path),
+                            );
+                          },
+                        ),
                       ),
               ),
             ],
@@ -1153,6 +1161,7 @@ class _ImportWorkspaceBundleDialogState
         prefsStore: ref.read(appPrefsStoreProvider),
         speechRepo: ref.read(speechRepositoryProvider),
         workspaceRepo: ref.read(workspaceRepositoryProvider),
+        usageRepo: ref.read(usageRepositoryProvider),
       );
       await sync.importSnapshot(ws.id, rewritten);
       if (mounted) Navigator.of(context).pop(ws);

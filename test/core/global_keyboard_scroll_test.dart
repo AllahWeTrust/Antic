@@ -4,6 +4,7 @@ import 'package:antic/core/widgets/antic_keyboard_scroll.dart';
 import 'package:antic/domain/runtime/managed_runtime.dart';
 import 'package:antic/infrastructure/runtime/managed_runtime_manager.dart';
 import 'package:antic/presentation/settings/app_settings_screen.dart';
+import 'package:antic/presentation/studio/widgets/shared_chat_widgets.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -316,4 +317,93 @@ void main() {
     await tester.pumpAndSettle();
     expect(chatCtrl.offset, lessThan(beforeUp));
   });
+
+  testWidgets(
+    '5: Ctrl+A selects entire chat (not empty composer hint) and Ctrl+C copies full chat transcript',
+    (tester) async {
+      final scrollCtrl = ScrollController();
+      final draftCtrl = TextEditingController();
+      addTearDown(scrollCtrl.dispose);
+      addTearDown(draftCtrl.dispose);
+
+      String? copiedText;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copiedText = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+
+      final draftFocus = FocusNode();
+      addTearDown(draftFocus.dispose);
+
+      final msgs = <AnticChatMessageItem>[
+        for (var i = 1; i <= 20; i++)
+          AnticChatMessageItem(
+            id: 'm-$i',
+            role: i.isOdd ? 'user' : 'assistant',
+            modelLabel: i.isOdd ? '' : 'qwen3.5:4b',
+            content: i.isOdd ? 'User message #$i' : 'Assistant reply #$i',
+          ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SelectionArea(
+            child: Scaffold(
+              body: Column(
+                children: [
+                  Expanded(
+                    child: AnticChatConversationView(
+                      scrollController: scrollCtrl,
+                      messages: msgs,
+                      emptyText: 'Empty',
+                    ),
+                  ),
+                  AnticChatComposer(
+                    controller: draftCtrl,
+                    focusNode: draftFocus,
+                    hintText: 'Ask qwen3.5:4b anything…',
+                    onSend: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Focus the empty composer TextField (exact scenario where Ctrl+A used
+      // to highlight "Ask qwen3.5:4b anything…" instead of the chat!).
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      expect(copiedText, isNotNull);
+      expect(copiedText, contains('User message #1'));
+      expect(copiedText, contains('Assistant reply #20'));
+      expect(copiedText, isNot(contains('Ask qwen3.5:4b anything')));
+    },
+  );
 }

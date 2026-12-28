@@ -8,6 +8,7 @@ import 'package:antic/domain/model/inference_compatibility.dart';
 import 'package:antic/domain/model/interaction_contract.dart';
 import 'package:antic/domain/model/model_entities.dart';
 import 'package:antic/domain/model/model_types.dart';
+import 'package:antic/domain/playground/playground_tools.dart';
 import 'package:antic/domain/workspace/deployment.dart';
 import 'package:antic/domain/workspace/workspace.dart';
 import 'package:antic/infrastructure/model/drift_model_repository.dart';
@@ -244,6 +245,7 @@ void main() {
         prompt: 'Hello, introduce yourself.',
         systemPrompt: 'Be concise.',
         temperature: 0.7,
+        mode: PlaygroundMode.rawModel,
       );
 
       final stateAfterChat1 = container.read(modelHubControllerProvider(wsId));
@@ -271,6 +273,7 @@ void main() {
         prompt: 'What model are you?',
         systemPrompt: 'Be concise.',
         temperature: 0.7,
+        mode: PlaygroundMode.rawModel,
       );
       final stateAfterChat2 = container.read(modelHubControllerProvider(wsId));
       expect(stateAfterChat2.activePlaygroundMessages, hasLength(4));
@@ -315,6 +318,7 @@ void main() {
             prompt: 'Still there?',
             systemPrompt: '',
             temperature: 0.7,
+            mode: PlaygroundMode.rawModel,
           );
       final finalState = restarted.read(modelHubControllerProvider(wsId));
       expect(finalState.playgroundError, isNull);
@@ -393,6 +397,7 @@ void main() {
             prompt: 'Hello, introduce yourself.',
             systemPrompt: '',
             temperature: 0.7,
+            mode: PlaygroundMode.rawModel,
           );
       final afterChat = container.read(modelHubControllerProvider(wsId));
       expect(afterChat.playgroundError, isNull);

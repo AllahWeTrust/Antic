@@ -9,9 +9,12 @@ import 'package:uuid/uuid.dart';
 
 import '../../application/chat/antic_platform_tools.dart';
 import '../../application/chat/change_diff_engine.dart';
+import '../../application/chat/context_compactor.dart';
+import '../../application/usage/ai_usage_service.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/playground/playground_tools.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../model/model_provider_gateway.dart';
 import 'conversation_retrieval_service.dart';
 
@@ -49,6 +52,7 @@ class PlaygroundToolExecutor {
     required this.retrievalService,
     this.platformBridge,
     this.onSetConversationTitle,
+    this.remoteHostResolver,
     Dio? dio,
   }) : _dio = dio ?? Dio();
 
@@ -57,6 +61,7 @@ class PlaygroundToolExecutor {
   final ConversationRetrievalService retrievalService;
   final AnticPlatformToolBridge? platformBridge;
   final Future<void> Function(String newTitle)? onSetConversationTitle;
+  final Future<({String origin, String token})?> Function()? remoteHostResolver;
   final Dio _dio;
   static const _uuid = Uuid();
   final Map<String, _ManagedProcess> _processes = {};
@@ -83,7 +88,9 @@ class PlaygroundToolExecutor {
         ? 'in the workspace or at any absolute path on this machine'
         : 'inside the workspace';
 
-    if (!kIsWeb && policy.allowFilesystemRead) {
+    final hasHostOsAccess = !kIsWeb || remoteHostResolver != null;
+
+    if (hasHostOsAccess && policy.allowFilesystemRead) {
       tools.addAll([
         AnticToolDefinition(
           name: 'list_workspace_files',
@@ -130,7 +137,7 @@ class PlaygroundToolExecutor {
         ),
       ]);
     }
-    if (!kIsWeb && policy.allowFilesystemWrite) {
+    if (hasHostOsAccess && policy.allowFilesystemWrite) {
       tools.addAll([
         AnticToolDefinition(
           name: 'write_file',
@@ -181,7 +188,7 @@ class PlaygroundToolExecutor {
         ),
       ]);
     }
-    if (!kIsWeb && policy.allowFilesystemDelete) {
+    if (hasHostOsAccess && policy.allowFilesystemDelete) {
       tools.add(
         AnticToolDefinition(
           name: 'delete_file',
@@ -198,7 +205,7 @@ class PlaygroundToolExecutor {
         ),
       );
     }
-    if (!kIsWeb && policy.allowTerminal) {
+    if (hasHostOsAccess && policy.allowTerminal) {
       tools.addAll(const [
         AnticToolDefinition(
           name: 'run_command',
@@ -245,7 +252,7 @@ class PlaygroundToolExecutor {
         ),
       ]);
     }
-    if (!kIsWeb && policy.allowDevTools) {
+    if (hasHostOsAccess && policy.allowDevTools) {
       tools.addAll(const [
         AnticToolDefinition(
           name: 'inspect_project_structure',
@@ -372,10 +379,26 @@ class PlaygroundToolExecutor {
     return canonical;
   }
 
+  static bool _isAbsoluteOsPath(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return false;
+    if (s.startsWith('/') || s.startsWith(r'\\')) return true;
+    return RegExp(r'^[A-Za-z]:[/\\]').hasMatch(s);
+  }
+
   /// Resolves [relativePath] strictly within [workspaceRootPath].
   bool _isOutsideWorkspace(String rawPath) {
-    final root = _resolveRealPath(workspaceRootPath);
     final raw = rawPath.trim().isEmpty ? '.' : rawPath.trim();
+    if (kIsWeb) {
+      if (_isAbsoluteOsPath(raw)) {
+        if (workspaceRootPath.trim().isEmpty) return true;
+        final normRoot = workspaceRootPath.trim().replaceAll('\\', '/').toLowerCase();
+        final normRaw = raw.replaceAll('\\', '/').toLowerCase();
+        return normRaw != normRoot && !normRaw.startsWith('$normRoot/');
+      }
+      return raw.split(RegExp(r'[/\\]')).contains('..');
+    }
+    final root = _resolveRealPath(workspaceRootPath);
     final candidate = _resolveRealPath(
       p.isAbsolute(raw) ? raw : p.join(root, raw),
     );
@@ -690,6 +713,72 @@ class PlaygroundToolExecutor {
       return (out, null, null);
     }
 
+    const hostOsTools = <String>{
+      'list_workspace_files',
+      'inspect_project_structure',
+      'read_file',
+      'write_file',
+      'edit_file',
+      'delete_file',
+      'move_file',
+      'search_files',
+      'run_command',
+      'run_tests',
+      'run_build',
+    };
+    if (kIsWeb && hostOsTools.contains(call.name)) {
+      final host = await remoteHostResolver?.call();
+      if (host == null || host.origin.trim().isEmpty) {
+        throw Exception(
+          'No connected ANTIC host server available to run "${call.name}" from Web.',
+        );
+      }
+      final resp = await _dio.post<dynamic>(
+        '${host.origin}/api/v1/host/tools/execute',
+        data: {
+          'workspaceId': workspaceId,
+          'workspaceRootPath': workspaceRootPath,
+          'toolName': call.name,
+          'arguments': call.arguments,
+          'allowOutsideWorkspace': allowOutside,
+          'allowTerminal': policy.allowTerminal,
+        },
+        options: Options(
+          receiveTimeout: const Duration(minutes: 2),
+          headers: {
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            if (host.token.isNotEmpty) 'Authorization': 'Bearer ${host.token}',
+          },
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      if (resp.statusCode != 200 || resp.data is! Map) {
+        final err = resp.data is Map
+            ? (resp.data as Map)['error']?.toString()
+            : null;
+        throw Exception(
+          err ?? 'Host tool "${call.name}" failed (HTTP ${resp.statusCode}).',
+        );
+      }
+      final body = Map<String, dynamic>.from(resp.data as Map);
+      final outStr = body['output']?.toString() ?? '';
+      final exitCode = (body['exitCode'] as num?)?.toInt();
+      AnticChangeDiff? remoteDiff;
+      if (body['diff'] is Map) {
+        final dm = Map<String, dynamic>.from(body['diff'] as Map);
+        remoteDiff = AnticChangeDiffEngine.buildDiff(
+          id: _uuid.v4(),
+          targetPath: dm['targetPath']?.toString() ?? call.name,
+          title: dm['title']?.toString() ?? call.name,
+          kind: 'file',
+          beforeText: dm['beforeText']?.toString() ?? '',
+          afterText: dm['afterText']?.toString() ?? '',
+        );
+      }
+      return (outStr, exitCode, remoteDiff);
+    }
+
     switch (call.name) {
       case 'set_conversation_title':
         final title = (call.arguments['title']?.toString() ?? '')
@@ -974,17 +1063,38 @@ class PlaygroundToolExecutor {
       case 'web_search':
         final q = (call.arguments['query']?.toString() ?? '').trim();
         if (q.isEmpty) throw Exception('web_search requires "query".');
-        final res = await _dio.get<Map<String, dynamic>>(
+        final res = await _dio.get<dynamic>(
           'https://api.duckduckgo.com/',
           queryParameters: {'q': q, 'format': 'json', 'no_html': '1'},
           cancelToken: cancelToken,
-          options: Options(receiveTimeout: const Duration(seconds: 15)),
+          options: Options(
+            responseType: ResponseType.plain,
+            receiveTimeout: const Duration(seconds: 15),
+          ),
         );
+        Map<String, dynamic> ddg = const {};
+        if (res.data is Map) {
+          ddg = Map<String, dynamic>.from(res.data as Map);
+        } else if (res.data is String && (res.data as String).trim().isNotEmpty) {
+          final decoded = jsonDecode(res.data as String);
+          if (decoded is Map) {
+            ddg = Map<String, dynamic>.from(decoded);
+          }
+        }
+        final topics = <String>[];
+        final rawTopics = ddg['RelatedTopics'] as List<dynamic>? ?? const [];
+        for (final t in rawTopics.take(5)) {
+          if (t is Map && t['Text'] != null && t['Text'].toString().isNotEmpty) {
+            topics.add(t['Text'].toString());
+          }
+        }
         return (
           jsonEncode({
-            'heading': res.data?['Heading'] ?? '',
-            'abstract': res.data?['AbstractText'] ?? '',
-            'url': res.data?['AbstractURL'] ?? '',
+            'query': q,
+            'heading': ddg['Heading'] ?? '',
+            'abstract': ddg['AbstractText'] ?? '',
+            'url': ddg['AbstractURL'] ?? '',
+            if (topics.isNotEmpty) 'relatedTopics': topics,
           }),
           null,
           null,
@@ -1189,12 +1299,16 @@ class PlaygroundAgenticRunResult {
     required this.reasoningText,
     required this.toolRecords,
     required this.usedStructuredFallback,
+    this.generatedImages = const [],
+    this.recordedUsageIds = const [],
   });
 
   final String finalText;
   final String reasoningText;
   final List<PlaygroundToolExecutionRecord> toolRecords;
   final bool usedStructuredFallback;
+  final List<AnticGeneratedImage> generatedImages;
+  final List<String> recordedUsageIds;
 }
 
 /// Multi-step Agentic Mode execution loop for Model Playground.
@@ -1219,10 +1333,19 @@ class PlaygroundAgenticRunner {
         onTimelineUpdate,
     required void Function(String textDelta) onTextDelta,
     void Function(String reasoningText)? onReasoningDelta,
+    void Function(String? status, String? partialBase64)? onMediaGenerating,
     Future<List<String>> Function()? drainSteeredMessages,
     ToolApprovalCallback? onApprovalRequired,
     CancelToken? cancelToken,
-    int maxIterations = 18,
+    int maxIterations = 28,
+    int? maxContextTokens,
+    AiUsageService? usageService,
+    String? workspaceId,
+    String? taskId,
+    String? taskTitle,
+    WorkspaceModel? model,
+    List<WorkspaceModel> availableModels = const [],
+    List<ProviderConnection> availableProviders = const [],
   }) async {
     final tools = executor.availableTools(policy);
     final useFallback =
@@ -1249,57 +1372,243 @@ class PlaygroundAgenticRunner {
     String finalText = '';
     String finalPhaseReasoning = '';
     final reasoningBuf = StringBuffer();
+    final collectedImages = <AnticGeneratedImage>[];
+    final recordedUsageIds = <String>[];
+    var activeModel = model;
+    var activeProvider = provider;
     var emptyContinuationRetries = 0;
+    final seenExactNoopCalls = <String, int>{};
 
     for (var step = 0; step < maxIterations; step++) {
       if (cancelToken?.isCancelled == true) break;
       final stepStartedAt = DateTime.now();
+      var reroutedByBudget = false;
+
+      if (usageService != null &&
+          workspaceId != null &&
+          activeModel != null &&
+          taskId != null) {
+        final decision = await usageService.evaluateBudgetBeforeRequest(
+          workspaceId: workspaceId,
+          modelId: activeModel.id,
+          isCurrentlyLocal: AiUsageService.isProviderLocal(activeProvider.kind),
+          taskId: taskId,
+        );
+        if (decision.action == BudgetEnforcementAction.block) {
+          final rec = await usageService.recordRequestUsage(
+            workspaceId: workspaceId,
+            taskId: taskId,
+            taskTitle: taskTitle ?? 'Model Playground',
+            taskCategory: 'playground',
+            model: activeModel,
+            provider: activeProvider,
+            iterationNumber: step + 1,
+            rawUsage: const AnticTokenUsage(),
+            durationMs: 0,
+            status: UsageRequestStatus.budgetBlocked,
+            errorMessage: decision.reason,
+          );
+          recordedUsageIds.add(rec.id);
+          throw BudgetExceededException(
+            decision.reason,
+            rule: decision.triggeredRule,
+            currentSpendUsd: decision.currentSpendUsd,
+          );
+        } else if ((decision.action == BudgetEnforcementAction.rerouteModel ||
+                decision.action == BudgetEnforcementAction.fallbackLocal) &&
+            decision.fallbackModelId != null) {
+          final nextMod = availableModels
+              .where((m) => m.id == decision.fallbackModelId)
+              .firstOrNull;
+          final nextProv = nextMod?.providerConnectionId == null
+              ? null
+              : availableProviders
+                  .where((p) => p.id == nextMod!.providerConnectionId)
+                  .firstOrNull;
+          if (nextMod != null && nextProv != null) {
+            activeModel = nextMod;
+            activeProvider = nextProv;
+            reroutedByBudget = true;
+          }
+        }
+      }
+
+      final stepTools = supportsNativeTools ? tools : const <AnticToolDefinition>[];
+      final stepToolSchemaChars =
+          AnticContextCompactor.estimateToolSchemaChars(stepTools);
+      final effectiveCtx = maxContextTokens ?? baseRequest.maxContextTokens;
+      final stepMaxTokens =
+          (effectiveCtx != null &&
+              effectiveCtx > 0 &&
+              baseRequest.maxTokens > effectiveCtx ~/ 2)
+          ? (effectiveCtx ~/ 3).clamp(256, baseRequest.maxTokens)
+          : baseRequest.maxTokens;
+      final stepSys = AnticContextCompactor.compactSystemInstructions(
+        sysInstructions,
+        maxContextTokens: effectiveCtx,
+        toolSchemaChars: stepToolSchemaChars,
+      );
+      final compactRes = AnticContextCompactor.compact(
+        workingMessages,
+        policy: 'Adaptive',
+        maxContextTokens: effectiveCtx,
+        systemPromptChars: stepSys.length,
+        toolSchemaChars: stepToolSchemaChars,
+        maxOutputTokens: stepMaxTokens,
+      );
+      if (compactRes.wasCompacted) {
+        workingMessages
+          ..clear()
+          ..addAll(compactRes.messages);
+        final ctxLabel = effectiveCtx != null ? ' ($effectiveCtx ctx)' : '';
+        final note = '${compactRes.humanSummary}$ctxLabel';
+        timeline.add(
+          PlaygroundToolExecutionRecord(
+            id: 'compact-pg-${step + 1}-${stepStartedAt.millisecondsSinceEpoch}',
+            toolName: '_context_compacted',
+            arguments: {'summary': note},
+            status: ToolExecutionStatus.completed,
+            output: 'Compacted playground context: $note',
+            durationMs: 0,
+            timestamp: stepStartedAt,
+          ),
+        );
+        onTimelineUpdate(List.unmodifiable(timeline));
+      }
 
       final req = AnticInteractionRequest(
-        modelIdentifier: baseRequest.modelIdentifier,
-        systemInstructions: sysInstructions,
-        messages: workingMessages,
-        tools: supportsNativeTools ? tools : const [],
+        modelIdentifier: activeModel?.modelIdentifier ?? baseRequest.modelIdentifier,
+        systemInstructions: stepSys,
+        messages: List.unmodifiable(workingMessages),
+        tools: stepTools,
         reasoning: baseRequest.reasoning,
         temperature: baseRequest.temperature,
         topP: baseRequest.topP,
-        maxTokens: baseRequest.maxTokens,
+        maxTokens: stepMaxTokens,
+        maxContextTokens: effectiveCtx,
         stream: baseRequest.stream,
       );
 
       final stepStreamText = StringBuffer();
       final stepStreamReason = StringBuffer();
-      final response = await gateway.executeInteraction(
-        provider: provider,
-        request: req,
-        cancelToken: cancelToken,
-        onStreamEvent: baseRequest.stream
-            ? (ev) {
-                if (ev.type == AnticStreamEventType.reasoningDelta &&
-                    ev.text.isNotEmpty) {
-                  stepStreamReason.write(ev.text);
-                  onReasoningDelta?.call(stepStreamReason.toString());
-                } else if (ev.type == AnticStreamEventType.textDelta &&
-                    ev.text.isNotEmpty) {
-                  stepStreamText.write(ev.text);
-                  final raw = stepStreamText.toString();
-                  final split = _splitLiveThink(raw);
-                  final combinedThink = [
-                    if (stepStreamReason.isNotEmpty)
-                      stepStreamReason.toString(),
-                    if (split.thinking.isNotEmpty) split.thinking,
-                  ].join('\n').trim();
-                  if (combinedThink.isNotEmpty) {
-                    onReasoningDelta?.call(combinedThink);
-                  }
-                  if (split.body.isNotEmpty &&
-                      !split.body.trimLeft().startsWith('{')) {
-                    onTextDelta(split.body);
-                  }
-                }
-              }
-            : null,
-      );
+      void handleStream(AnticStreamEvent ev) {
+        if (ev.type == AnticStreamEventType.mediaGenerating) {
+          onMediaGenerating?.call(
+            ev.text.isNotEmpty ? ev.text : 'Generating image…',
+            ev.mediaImage?.base64Data,
+          );
+        } else if (ev.type == AnticStreamEventType.mediaGenerated) {
+          onMediaGenerating?.call(null, null);
+        } else if (ev.type == AnticStreamEventType.reasoningDelta &&
+            ev.text.isNotEmpty) {
+          stepStreamReason.write(ev.text);
+          onReasoningDelta?.call(stepStreamReason.toString());
+        } else if (ev.type == AnticStreamEventType.textDelta &&
+            ev.text.isNotEmpty) {
+          stepStreamText.write(ev.text);
+          final raw = stepStreamText.toString();
+          final split = _splitLiveThink(raw);
+          final combinedThink = [
+            if (stepStreamReason.isNotEmpty)
+              stepStreamReason.toString(),
+            if (split.thinking.isNotEmpty) split.thinking,
+          ].join('\n').trim();
+          if (combinedThink.isNotEmpty) {
+            onReasoningDelta?.call(combinedThink);
+          }
+          if (split.body.isNotEmpty &&
+              !split.body.trimLeft().startsWith('{')) {
+            onTextDelta(split.body);
+          }
+        }
+      }
+
+      AnticInteractionResponse response;
+      try {
+        response = await gateway.executeInteraction(
+          provider: activeProvider,
+          request: req,
+          cancelToken: cancelToken,
+          onStreamEvent: baseRequest.stream ? handleStream : null,
+        );
+      } catch (e) {
+        if (cancelToken?.isCancelled == true ||
+            stepStreamText.isNotEmpty ||
+            !AnticContextCompactor.isContextOverflowError(e)) {
+          rethrow;
+        }
+        final aggrSys = AnticContextCompactor.compactSystemInstructions(
+          sysInstructions,
+          maxContextTokens: effectiveCtx,
+          toolSchemaChars: stepToolSchemaChars,
+          aggressive: true,
+        );
+        final aggrCompact = AnticContextCompactor.compact(
+          workingMessages,
+          policy: 'Adaptive',
+          maxContextTokens: effectiveCtx,
+          systemPromptChars: aggrSys.length,
+          toolSchemaChars: stepToolSchemaChars,
+          maxOutputTokens: stepMaxTokens,
+          aggressive: true,
+        );
+        workingMessages
+          ..clear()
+          ..addAll(aggrCompact.messages);
+        final ovfNote = 'Overflow recovery: ${aggrCompact.humanSummary}';
+        timeline.add(
+          PlaygroundToolExecutionRecord(
+            id: 'compact-pg-ovf-${step + 1}-${DateTime.now().millisecondsSinceEpoch}',
+            toolName: '_context_compacted',
+            arguments: {'summary': ovfNote},
+            status: ToolExecutionStatus.completed,
+            output: ovfNote,
+            durationMs: 0,
+            timestamp: DateTime.now(),
+          ),
+        );
+        onTimelineUpdate(List.unmodifiable(timeline));
+        response = await gateway.executeInteraction(
+          provider: activeProvider,
+          request: req.copyWith(
+            systemInstructions: aggrSys,
+            messages: List.unmodifiable(workingMessages),
+          ),
+          cancelToken: cancelToken,
+          onStreamEvent: baseRequest.stream ? handleStream : null,
+        );
+      }
+      if (response.generatedImages.isNotEmpty) {
+        collectedImages.addAll(response.generatedImages);
+        onMediaGenerating?.call(null, null);
+      }
+      if (usageService != null &&
+          workspaceId != null &&
+          activeModel != null &&
+          taskId != null) {
+        try {
+          final fallbackIn =
+              '$sysInstructions\n${workingMessages.map((m) => m.plainText).join('\n')}';
+          final rec = await usageService.recordRequestUsage(
+            workspaceId: workspaceId,
+            taskId: taskId,
+            taskTitle: taskTitle ?? 'Model Playground',
+            taskCategory: 'playground',
+            model: activeModel,
+            provider: activeProvider,
+            iterationNumber: step + 1,
+            rawUsage: response.usage,
+            fallbackPromptText: fallbackIn,
+            fallbackOutputText: '${response.reasoningText}\n${response.text}',
+            toolNames: response.toolCalls.map((c) => c.name).toList(growable: false),
+            durationMs: DateTime.now().difference(stepStartedAt).inMilliseconds,
+            status: reroutedByBudget
+                ? UsageRequestStatus.budgetRerouted
+                : UsageRequestStatus.completed,
+          );
+          recordedUsageIds.add(rec.id);
+        } catch (_) {}
+      }
       final stepRawReason = [
         if (response.reasoningText.trim().isNotEmpty)
           response.reasoningText.trim(),
@@ -1399,6 +1708,29 @@ class PlaygroundAgenticRunner {
       );
 
       for (final call in calls) {
+        final callSig = '${call.name}:${jsonEncode(call.arguments)}';
+        final targetSig =
+            '${call.name}:${call.arguments['action'] ?? ''}:${call.arguments['target'] ?? ''}:${call.arguments['scope'] ?? ''}';
+        if ((seenExactNoopCalls[callSig] ?? 0) >= 2 ||
+            (seenExactNoopCalls[targetSig] ?? 0) >= 3) {
+          final loopMsg =
+              'ALREADY_APPLIED: "${call.name}" already returned 0 diff or failed repeatedly on this target. Do NOT repeat it — move immediately to the next uncompleted step or summarize your work.';
+          if (supportsNativeTools) {
+            workingMessages.add(
+              AnticInteractionMessage.toolResult(
+                AnticToolResult(
+                  toolCallId: call.id,
+                  toolName: call.name,
+                  output: loopMsg,
+                ),
+              ),
+            );
+          } else {
+            workingMessages.add(AnticInteractionMessage.human(loopMsg));
+          }
+          continue;
+        }
+
         final runningPlaceholder = PlaygroundToolExecutionRecord(
           id: call.id,
           toolName: call.name,
@@ -1409,12 +1741,36 @@ class PlaygroundAgenticRunner {
         timeline.add(runningPlaceholder);
         onTimelineUpdate(List.unmodifiable(timeline));
 
+        final isMediaGenCall =
+            (call.name == 'antic_manage_models_and_runtime' ||
+                call.name == 'antic_manage_models') &&
+            (call.arguments['action']?.toString().trim().toLowerCase() ==
+                'generate_media');
+        if (isMediaGenCall) {
+          onMediaGenerating?.call('Generating image…', null);
+        }
+
         final resultRecord = await executor.executeCall(
           call: call,
           policy: policy,
           onApprovalRequired: onApprovalRequired,
           cancelToken: cancelToken,
         );
+        if (isMediaGenCall) {
+          onMediaGenerating?.call(null, null);
+          final parsedImg = _extractToolGeneratedImage(resultRecord.output);
+          if (parsedImg != null) collectedImages.add(parsedImg);
+        }
+        final isZeroDiffNoop = resultRecord.diff != null &&
+            resultRecord.diff!.addedLines == 0 &&
+            resultRecord.diff!.removedLines == 0;
+        if (isZeroDiffNoop) {
+          seenExactNoopCalls[callSig] = (seenExactNoopCalls[callSig] ?? 0) + 1;
+          seenExactNoopCalls[targetSig] =
+              (seenExactNoopCalls[targetSig] ?? 0) + 1;
+        } else if (resultRecord.status == ToolExecutionStatus.failed) {
+          seenExactNoopCalls[callSig] = (seenExactNoopCalls[callSig] ?? 0) + 1;
+        }
         timeline[timeline.length - 1] = resultRecord;
         onTimelineUpdate(List.unmodifiable(timeline));
 
@@ -1448,6 +1804,8 @@ class PlaygroundAgenticRunner {
           onTextDelta('');
         }
       }
+      // Reset the next thinking phase timer after tools / approvals complete.
+      onReasoningDelta?.call('');
     }
 
     // If the model exhausted maxIterations calling tools without producing a
@@ -1495,14 +1853,38 @@ class PlaygroundAgenticRunner {
 
     final hasChronologicalPhases =
         timeline.any((r) => r.toolName == '_thinking_phase');
+    final enrichedText = AnticGeneratedImage.appendBlocks(
+      finalText,
+      collectedImages,
+    );
     return PlaygroundAgenticRunResult(
-      finalText: finalText,
+      finalText: enrichedText,
       reasoningText: hasChronologicalPhases
           ? finalPhaseReasoning
           : reasoningBuf.toString().trim(),
       toolRecords: List.unmodifiable(timeline),
       usedStructuredFallback: useFallback,
+      generatedImages: List.unmodifiable(collectedImages),
+      recordedUsageIds: List.unmodifiable(recordedUsageIds),
     );
+  }
+
+  static AnticGeneratedImage? _extractToolGeneratedImage(String output) {
+    try {
+      final decoded = jsonDecode(output.trim());
+      if (decoded is Map<String, dynamic> && decoded['generated'] == true) {
+        final img = AnticGeneratedImage(
+          base64Data: decoded['base64Data']?.toString(),
+          filePath: decoded['filePath']?.toString(),
+          mimeType: decoded['mimeType']?.toString() ?? 'image/png',
+          modelName: decoded['model']?.toString() ?? '',
+          width: (decoded['width'] as num?)?.toInt(),
+          height: (decoded['height'] as num?)?.toInt(),
+        );
+        if (img.hasRenderableSource) return img;
+      }
+    } catch (_) {}
+    return null;
   }
 
   static ({String thinking, String body}) _splitLiveThink(String raw) {

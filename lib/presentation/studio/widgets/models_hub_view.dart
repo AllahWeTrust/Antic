@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
+import '../../../application/usage/ai_usage_service.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
@@ -22,16 +23,19 @@ import '../../../domain/model/model_specification.dart';
 import '../../../domain/model/model_types.dart';
 import '../../../domain/model/ollama_catalog.dart';
 import '../../../domain/runtime/hardware_profile.dart';
+import '../../../domain/runtime/host_runtime_suite.dart';
 import '../../../domain/runtime/model_workflow_resolver.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/model/model_acquisition_service.dart';
 import '../../../infrastructure/model/ollama_web_catalog_adapter.dart';
+import 'host_runtime_suite_section.dart';
 import 'inference_engine_config_panel.dart';
 import 'model_edit_dialog.dart';
 import 'model_info_panel.dart';
 import 'model_playground_view.dart';
 import 'universal_connector_view.dart';
+import 'usage_widgets.dart';
 
 enum _ModelsSectionTab { local, cloud }
 
@@ -42,9 +46,14 @@ enum _ModelsSectionTab { local, cloud }
 ///   OpenRouter, Custom Endpoint) with vector logos and cloud registered models.
 /// - **Model Playground**: opened on-demand when prompting a specific model.
 class ModelsHubView extends ConsumerStatefulWidget {
-  const ModelsHubView({super.key, required this.workspace});
+  const ModelsHubView({
+    super.key,
+    required this.workspace,
+    this.onPlaygroundOpenChanged,
+  });
 
   final Workspace workspace;
+  final ValueChanged<bool>? onPlaygroundOpenChanged;
 
   @override
   ConsumerState<ModelsHubView> createState() => _ModelsHubViewState();
@@ -72,7 +81,10 @@ class _ModelsHubViewState extends ConsumerState<ModelsHubView> {
                   hub: hub,
                   controller: ctrl,
                   initialModelId: _playgroundModelId,
-                  onBack: () => setState(() => _playgroundModelId = null),
+                  onBack: () {
+                    setState(() => _playgroundModelId = null);
+                    widget.onPlaygroundOpenChanged?.call(false);
+                  },
                 )
               : _ModelHubTab(
                   workspace: widget.workspace,
@@ -80,8 +92,23 @@ class _ModelsHubViewState extends ConsumerState<ModelsHubView> {
                   controller: ctrl,
                   activeTab: _tab,
                   onTabChanged: (t) => setState(() => _tab = t),
-                  onOpenPlayground: (modelId) =>
-                      setState(() => _playgroundModelId = modelId),
+                  onOpenPlayground: (modelId) {
+                    final activeConv = hub.playgroundConversations
+                        .where((c) => c.id == hub.activePlaygroundConvId)
+                        .firstOrNull;
+                    if (activeConv == null || activeConv.modelId != modelId) {
+                      final matchingConv = hub.playgroundConversations
+                          .where((c) => c.modelId == modelId)
+                          .firstOrNull;
+                      if (matchingConv != null) {
+                        ctrl.selectPlaygroundConversation(matchingConv.id);
+                      } else {
+                        ctrl.clearActivePlaygroundConversation();
+                      }
+                    }
+                    setState(() => _playgroundModelId = modelId);
+                    widget.onPlaygroundOpenChanged?.call(true);
+                  },
                 ),
         ),
       ],
@@ -925,7 +952,10 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
     return AnticKeyboardScrollScope(
       builder: (context, scrollCtrl) => SingleChildScrollView(
         controller: scrollCtrl,
-        padding: const EdgeInsets.fromLTRB(76, Gap.lg, Gap.xxl, Gap.xxl),
+        padding: const EdgeInsets.symmetric(
+          horizontal: Gap.xxl,
+          vertical: Gap.lg,
+        ),
         child: Center(
           child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 920),
@@ -1124,14 +1154,35 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   children: [
                     Row(
                       children: [
-                        const Text(
-                          'Workspace Model Registry',
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w600,
+                        const Expanded(
+                          child: Text(
+                            'Workspace Model Registry',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message:
+                              'Overview of paid third-party model costs & live provider billing',
+                          child: AnticButton(
+                            key: const ValueKey(
+                              'models-api-costs-overview-btn',
+                            ),
+                            label: 'Model Costs',
+                            icon: Icons.bar_chart_rounded,
+                            variant: AnticButtonVariant.outline,
+                            onPressed: () => showGlobalUsageOverviewModal(
+                              context,
+                              workspace: widget.workspace,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         Text(
                           '${widget.hub.models.length} registered',
                           style: Theme.of(context).textTheme.bodySmall,
@@ -1152,13 +1203,28 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         builder: (context) {
                           final groups = CanonicalModelResolver
                               .groupByCanonicalIdentity(widget.hub.models);
+                          bool isPaidThirdParty(WorkspaceModel m) {
+                            if (m.category != ModelCategory.remoteApi) {
+                              return false;
+                            }
+                            final prov = m.providerConnectionId == null
+                                ? null
+                                : widget.hub.providers
+                                      .where(
+                                        (p) => p.id == m.providerConnectionId,
+                                      )
+                                      .firstOrNull;
+                            return prov == null ||
+                                !AiUsageService.isProviderUnbilled(prov);
+                          }
                           final listH =
                               (groups.length * 96.0).clamp(96.0, 400.0);
                           return SizedBox(
                             height: listH,
-                            child: ListView.builder(
-                              scrollCacheExtent:
-                                  const ScrollCacheExtent.pixels(180),
+                            child: AnticInfiniteScrollList(
+                              key: const ValueKey('registered-models-list'),
+                              pageSize: 25,
+                              cacheExtent: 180,
                               itemCount: groups.length,
                               itemBuilder: (context, i) {
                                 final group = groups[i];
@@ -1167,6 +1233,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                   return _RegisteredModelTile(
                                     model: m,
                                     canonicalLabel: group.identity.displayName,
+                                    showModelCosts: isPaidThirdParty(m),
                                     onPrompt: () =>
                                         widget.onOpenPlayground(m.id),
                                     onConfigureEngine: () =>
@@ -1283,6 +1350,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                       for (final m in group.variants)
                                         _RegisteredModelTile(
                                           model: m,
+                                          showModelCosts: isPaidThirdParty(m),
                                           onPrompt: () =>
                                               widget.onOpenPlayground(m.id),
                                           onConfigureEngine: () =>
@@ -1481,8 +1549,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 ),
                 child: Material(
                   type: MaterialType.transparency,
-                  child: ListView.builder(
-                    scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                  child: AnticInfiniteScrollList(
+                    pageSize: 25,
+                    cacheExtent: 160,
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     itemCount: _hfRepos.length,
                   itemBuilder: (context, i) {
@@ -1925,8 +1994,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                 ),
                 child: Material(
                   type: MaterialType.transparency,
-                  child: ListView.builder(
-                    scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                  child: AnticInfiniteScrollList(
+                    pageSize: 25,
+                    cacheExtent: 160,
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                     itemCount: _hfFiles.length,
                   itemBuilder: (context, i) {
@@ -2055,6 +2125,23 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                     'Native Ollama pull (storage managed internally by Ollama).',
               ),
             ),
+            const SizedBox(height: Gap.sm),
+            HostRuntimeSuiteSection(
+              workspaceId: widget.workspace.id,
+              deployment: widget.workspace.deployment,
+              remoteHostLabel: widget.workspace.location,
+              kinds: const [HostRuntimeKind.ollama],
+              compact: true,
+              onlyShowWhenInactive: true,
+              onComponentReady: (_) async {
+                if (mounted) {
+                  setState(() {
+                    _ollamaDaemonReachable = true;
+                    _ollamaError = null;
+                  });
+                }
+              },
+            ),
             if (_ollamaError != null) ...[
               const SizedBox(height: Gap.sm),
               InlineMessage.error(_ollamaError!),
@@ -2097,27 +2184,20 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: AnticColors.hairline),
                 ),
-                child: ListView.separated(
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(180),
+                child: AnticInfiniteScrollList(
+                  pageSize: 25,
+                  cacheExtent: 180,
                   padding: const EdgeInsets.all(6),
-                  itemCount: _ollamaResults.length + (_ollamaHasMore ? 1 : 0),
+                  itemCount: _ollamaResults.length,
+                  externalHasMore: _ollamaHasMore,
+                  onLoadMoreExternal: () async {
+                    if (!_ollamaHasMore || _ollamaLoadingMore) return false;
+                    final before = _ollamaResults.length;
+                    await _searchOllamaCatalog(reset: false);
+                    return mounted && _ollamaResults.length > before;
+                  },
                   separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (context, i) {
-                    if (i == _ollamaResults.length) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Center(
-                          child: AnticButton(
-                            key: const ValueKey('ollama-load-more-btn'),
-                            label: 'Load More',
-                            variant: AnticButtonVariant.outline,
-                            busy: _ollamaLoadingMore,
-                            onPressed: () =>
-                                _searchOllamaCatalog(reset: false),
-                          ),
-                        ),
-                      );
-                    }
                     final item = _ollamaResults[i];
                     final isSelected = _ollamaSelectedModel?.slug == item.slug;
                     return InkWell(
@@ -2264,9 +2344,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                       SizedBox(
                         height: (_ollamaVariants.length * 56.0)
                             .clamp(56.0, 190.0),
-                        child: ListView.separated(
-                          scrollCacheExtent:
-                              const ScrollCacheExtent.pixels(160),
+                        child: AnticInfiniteScrollList(
+                          pageSize: 25,
+                          cacheExtent: 160,
                           itemCount: _ollamaVariants.length,
                           separatorBuilder: (_, _) => const Divider(height: 1),
                           itemBuilder: (context, idx) {
@@ -2807,6 +2887,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                       ),
                     ),
                     IconButton(
+                      tooltip: 'Close',
                       icon: const Icon(Icons.close_rounded, size: 18),
                       onPressed: () => Navigator.of(ctx).pop(),
                     ),
@@ -3188,6 +3269,7 @@ class _RegisteredModelTile extends StatelessWidget {
   const _RegisteredModelTile({
     required this.model,
     this.canonicalLabel,
+    this.showModelCosts = false,
     required this.onPrompt,
     required this.onConfigureEngine,
     required this.onEdit,
@@ -3197,6 +3279,7 @@ class _RegisteredModelTile extends StatelessWidget {
 
   final WorkspaceModel model;
   final String? canonicalLabel;
+  final bool showModelCosts;
   final VoidCallback onPrompt;
   final VoidCallback onConfigureEngine;
   final VoidCallback onEdit;
@@ -3322,6 +3405,21 @@ class _RegisteredModelTile extends StatelessWidget {
               ),
               onPressed: onEdit,
             ),
+            if (showModelCosts)
+              IconButton(
+                key: ValueKey('registry-model-usage-${model.id}'),
+                tooltip: 'Model costs & provider usage',
+                icon: Icon(
+                  Icons.bar_chart_rounded,
+                  size: 17,
+                  color: AnticColors.heritageGold,
+                ),
+                onPressed: () => showModelUsagePopover(
+                  context,
+                  workspaceId: model.workspaceId,
+                  model: model,
+                ),
+              ),
             IconButton(
               key: ValueKey('registry-model-info-${model.id}'),
               tooltip: modelSpec.shortHoverSummary,

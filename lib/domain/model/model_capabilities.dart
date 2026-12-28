@@ -111,7 +111,7 @@ class ModelCapabilitiesResolver {
         id.contains('gemini-3');
 
     final efforts = isReasoning
-        ? const ['Auto', 'Low', 'Medium', 'High', 'Off']
+        ? const ['Auto', 'Low', 'Medium', 'High']
         : const <String>[];
 
     final isOllama =
@@ -238,6 +238,74 @@ class ModelCapabilitiesResolver {
       maxTemp = 2.0;
     }
 
+    // True native model context window sizing (tiny legacy models keep their
+    // real hardware/RoPE caps so they compact safely; modern models get their
+    // full native context window while Ollama scales num_ctx dynamically).
+    final int resolvedContextTokens;
+    if (id.contains('tinyllama') ||
+        id.contains('phi-2') ||
+        id.contains('phi2') ||
+        id.contains('orca-mini')) {
+      resolvedContextTokens = 2048;
+    } else if (id.contains('smollm:135m') ||
+        id.contains('smollm:360m') ||
+        id.contains('smollm2:135m') ||
+        id.contains('smollm2:360m') ||
+        id.contains('llama2') ||
+        id.contains('vicuna') ||
+        id.contains('stablelm')) {
+      resolvedContextTokens = 4096;
+    } else if (id.contains('gemma:2b') ||
+        id.contains('gemma2:2b') ||
+        id.contains('smollm')) {
+      resolvedContextTokens = 8192;
+    } else if (id.contains('gemini-1.5') ||
+        id.contains('gemini-2') ||
+        id.contains('gemini-3') ||
+        id.contains('gpt-4.1')) {
+      resolvedContextTokens = 1000000;
+    } else if (id.contains('gpt-5')) {
+      resolvedContextTokens = 400000;
+    } else if (id.contains('qwen3.5') || id.contains('qwen3-coder')) {
+      resolvedContextTokens = 262144;
+    } else if (id.contains('claude-3') ||
+        id.contains('claude-4') ||
+        id.contains('o3') ||
+        id.contains('o4') ||
+        id.contains('o1')) {
+      resolvedContextTokens = 200000;
+    } else if (id.contains('qwen2.5:0.5b') ||
+        id.contains('qwen2.5:1.5b') ||
+        id.contains('qwen3:0.6b') ||
+        id.contains('qwen3:1.7b')) {
+      resolvedContextTokens = 32768;
+    } else if (id.contains('qwen3') ||
+        id.contains('qwen2.5') ||
+        id.contains('llama3.1') ||
+        id.contains('llama3.2') ||
+        id.contains('llama3.3') ||
+        id.contains('llama-3.1') ||
+        id.contains('llama-3.2') ||
+        id.contains('llama-3.3') ||
+        id.contains('deepseek') ||
+        id.contains('gemma3') ||
+        id.contains('gemma-3') ||
+        id.contains('mistral') ||
+        id.contains('mixtral') ||
+        id.contains('gpt-4o')) {
+      resolvedContextTokens = 131072;
+    } else if (isOllama) {
+      resolvedContextTokens = 32768;
+    } else {
+      resolvedContextTokens = 128000;
+    }
+
+    final int resolvedDefaultMaxTokens = resolvedContextTokens <= 2048
+        ? 512
+        : (resolvedContextTokens <= 4096
+              ? 1024
+              : (isOllama ? 2048 : 4096));
+
     return ModelCapabilities(
       supportsVision:
           isVision ||
@@ -254,8 +322,8 @@ class ModelCapabilitiesResolver {
       defaultTemperature: defaultTemp,
       maxTemperature: maxTemp,
       defaultTopP: defaultTopP,
-      defaultMaxTokens: isOllama ? 2048 : 4096,
-      maxContextTokens: isOllama ? 8192 : 32768,
+      defaultMaxTokens: resolvedDefaultMaxTokens,
+      maxContextTokens: resolvedContextTokens,
     );
   }
 

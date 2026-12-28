@@ -57,6 +57,7 @@ class _AgentIconPickerDialogState extends State<_AgentIconPickerDialog> {
                   ),
                   const Spacer(),
                   IconButton(
+                    tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close_rounded, size: 19),
                     color: AnticColors.textSecondary,

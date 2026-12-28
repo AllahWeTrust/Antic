@@ -65,6 +65,7 @@ enum ProviderRequestTemplateKind {
       'Reasoning',
       'Tool Calling',
       'Vision',
+      'Image Generation',
       'Structured Output',
     },
     ProviderRequestTemplateKind.openaiChatCompletions => const {
@@ -88,6 +89,7 @@ enum ProviderRequestTemplateKind {
       'Reasoning',
       'Tool Calling',
       'Vision',
+      'Image Generation',
       'Structured Output',
     },
     ProviderRequestTemplateKind.ollamaChat => const {
@@ -431,7 +433,9 @@ class AnticInteractionRequest {
     this.temperature = 0.4,
     this.topP,
     this.maxTokens = 2048,
+    this.maxContextTokens,
     this.stream = false,
+    this.enableNativeImageGeneration = true,
     this.providerExtras = const {},
   });
 
@@ -446,7 +450,9 @@ class AnticInteractionRequest {
   final double temperature;
   final double? topP;
   final int maxTokens;
+  final int? maxContextTokens;
   final bool stream;
+  final bool enableNativeImageGeneration;
   final Map<String, dynamic> providerExtras;
 
   String get composedSystemInstructions {
@@ -459,11 +465,14 @@ class AnticInteractionRequest {
   }
 
   AnticInteractionRequest copyWith({
+    String? systemInstructions,
     List<AnticInteractionMessage>? messages,
+    int? maxTokens,
+    int? maxContextTokens,
     bool? stream,
   }) => AnticInteractionRequest(
     modelIdentifier: modelIdentifier,
-    systemInstructions: systemInstructions,
+    systemInstructions: systemInstructions ?? this.systemInstructions,
     memoryContext: memoryContext,
     messages: messages ?? this.messages,
     tools: tools,
@@ -472,10 +481,111 @@ class AnticInteractionRequest {
     structuredOutputSchema: structuredOutputSchema,
     temperature: temperature,
     topP: topP,
-    maxTokens: maxTokens,
+    maxTokens: maxTokens ?? this.maxTokens,
+    maxContextTokens: maxContextTokens ?? this.maxContextTokens,
     stream: stream ?? this.stream,
+    enableNativeImageGeneration: enableNativeImageGeneration,
     providerExtras: providerExtras,
   );
+}
+
+/// Image produced directly by an image-capable LLM (OpenAI Responses
+/// `image_generation_call`, Gemini `inlineData`, OpenRouter multimodal) or by
+/// an agentic `generate_media` tool invocation.
+class AnticGeneratedImage {
+  const AnticGeneratedImage({
+    this.base64Data,
+    this.url,
+    this.filePath,
+    this.mimeType = 'image/png',
+    this.revisedPrompt = '',
+    this.modelName = '',
+    this.width,
+    this.height,
+  });
+
+  final String? base64Data;
+  final String? url;
+  final String? filePath;
+  final String mimeType;
+  final String revisedPrompt;
+  final String modelName;
+  final int? width;
+  final int? height;
+
+  bool get hasRenderableSource =>
+      (base64Data != null && base64Data!.trim().isNotEmpty) ||
+      (url != null && url!.trim().isNotEmpty) ||
+      (filePath != null && filePath!.trim().isNotEmpty);
+
+  Map<String, dynamic> toJson() => {
+    if (base64Data != null && base64Data!.isNotEmpty) 'base64Data': base64Data,
+    if (url != null && url!.isNotEmpty) 'url': url,
+    if (filePath != null && filePath!.isNotEmpty) 'filePath': filePath,
+    'mimeType': mimeType,
+    if (revisedPrompt.isNotEmpty) 'revisedPrompt': revisedPrompt,
+    if (modelName.isNotEmpty) 'modelName': modelName,
+    if (width != null) 'width': width,
+    if (height != null) 'height': height,
+  };
+
+  factory AnticGeneratedImage.fromJson(Map<String, dynamic> json) =>
+      AnticGeneratedImage(
+        base64Data: json['base64Data']?.toString(),
+        url: json['url']?.toString(),
+        filePath: json['filePath']?.toString(),
+        mimeType: json['mimeType']?.toString().trim().isNotEmpty == true
+            ? json['mimeType'].toString().trim()
+            : 'image/png',
+        revisedPrompt: json['revisedPrompt']?.toString() ?? '',
+        modelName: json['modelName']?.toString() ?? '',
+        width: (json['width'] as num?)?.toInt(),
+        height: (json['height'] as num?)?.toInt(),
+      );
+
+  /// Formats one or more [images] as `antic-media` fenced blocks appended to
+  /// assistant message content so they persist cleanly across Desktop, Web,
+  /// SQLite, and sync snapshots and render inline via `RichMessageRenderer`.
+  static String appendBlocks(
+    String text,
+    List<AnticGeneratedImage> images,
+  ) {
+    final valid = images.where((i) => i.hasRenderableSource).toList();
+    if (valid.isEmpty) return text;
+    if (text.contains('```antic-media')) return text;
+    final buf = StringBuffer();
+    if (text.trim().isNotEmpty) {
+      buf.writeln(text.trimRight());
+      buf.writeln();
+    }
+    for (final img in valid) {
+      buf.writeln('```antic-media');
+      buf.writeln(_encodeCompactJson(img.toJson()));
+      buf.writeln('```');
+    }
+    return buf.toString().trim();
+  }
+
+  static String _encodeCompactJson(Map<String, dynamic> m) {
+    final parts = <String>[];
+    for (final e in m.entries) {
+      final k = _esc(e.key);
+      final v = e.value;
+      if (v is num || v is bool) {
+        parts.add('"$k":$v');
+      } else {
+        parts.add('"$k":"${_esc(v.toString())}"');
+      }
+    }
+    return '{${parts.join(',')}}';
+  }
+
+  static String _esc(String s) => s
+      .replaceAll(r'\', r'\\')
+      .replaceAll('"', r'\"')
+      .replaceAll('\n', r'\n')
+      .replaceAll('\r', r'\r')
+      .replaceAll('\t', r'\t');
 }
 
 class AnticTokenUsage {
@@ -483,18 +593,65 @@ class AnticTokenUsage {
     this.inputTokens = 0,
     this.outputTokens = 0,
     this.reasoningTokens = 0,
+    this.cachedTokens = 0,
+    this.imageCount = 0,
+    this.audioSeconds = 0.0,
+    this.videoSeconds = 0.0,
+    this.providerReported = false,
+    this.providerReportedCostUsd,
   });
 
   final int inputTokens;
   final int outputTokens;
   final int reasoningTokens;
+  final int cachedTokens;
+  final int imageCount;
+  final double audioSeconds;
+  final double videoSeconds;
+  final bool providerReported;
+
+  /// Exact USD cost reported directly by the provider (e.g. OpenRouter
+  /// `usage.cost`, LiteLLM `x-litellm-response-cost`, proxy `x-cost-usd`).
+  /// Always preferred over any local calculation when present.
+  final double? providerReportedCostUsd;
 
   int get totalTokens => inputTokens + outputTokens;
+
+  bool get hasAnyMetrics =>
+      inputTokens > 0 ||
+      outputTokens > 0 ||
+      reasoningTokens > 0 ||
+      cachedTokens > 0 ||
+      imageCount > 0 ||
+      audioSeconds > 0 ||
+      videoSeconds > 0 ||
+      providerReportedCostUsd != null;
+
+  AnticTokenUsage merge(AnticTokenUsage other) => AnticTokenUsage(
+    inputTokens: other.inputTokens > 0 ? other.inputTokens : inputTokens,
+    outputTokens: other.outputTokens > 0 ? other.outputTokens : outputTokens,
+    reasoningTokens:
+        other.reasoningTokens > 0 ? other.reasoningTokens : reasoningTokens,
+    cachedTokens: other.cachedTokens > 0 ? other.cachedTokens : cachedTokens,
+    imageCount: imageCount + other.imageCount,
+    audioSeconds: audioSeconds + other.audioSeconds,
+    videoSeconds: videoSeconds + other.videoSeconds,
+    providerReported: providerReported || other.providerReported,
+    providerReportedCostUsd:
+        other.providerReportedCostUsd ?? providerReportedCostUsd,
+  );
 
   Map<String, dynamic> toJson() => {
     'inputTokens': inputTokens,
     'outputTokens': outputTokens,
     'reasoningTokens': reasoningTokens,
+    'cachedTokens': cachedTokens,
+    if (imageCount > 0) 'imageCount': imageCount,
+    if (audioSeconds > 0) 'audioSeconds': audioSeconds,
+    if (videoSeconds > 0) 'videoSeconds': videoSeconds,
+    'providerReported': providerReported,
+    if (providerReportedCostUsd != null)
+      'providerReportedCostUsd': providerReportedCostUsd,
     'totalTokens': totalTokens,
   };
 }
@@ -504,6 +661,9 @@ enum AnticStreamEventType {
   reasoningDelta,
   reasoningReset,
   toolCall,
+  mediaGenerating,
+  mediaGenerated,
+  usage,
   done,
   error,
 }
@@ -513,12 +673,16 @@ class AnticStreamEvent {
     required this.type,
     this.text = '',
     this.toolCall,
+    this.mediaImage,
+    this.usage,
     this.finishReason,
   });
 
   final AnticStreamEventType type;
   final String text;
   final AnticToolCall? toolCall;
+  final AnticGeneratedImage? mediaImage;
+  final AnticTokenUsage? usage;
   final String? finishReason;
 }
 
@@ -528,6 +692,7 @@ class AnticInteractionResponse {
     this.text = '',
     this.reasoningText = '',
     this.toolCalls = const [],
+    this.generatedImages = const [],
     this.structuredOutput,
     this.finishReason = '',
     this.usage = const AnticTokenUsage(),
@@ -537,18 +702,22 @@ class AnticInteractionResponse {
   final String text;
   final String reasoningText;
   final List<AnticToolCall> toolCalls;
+  final List<AnticGeneratedImage> generatedImages;
   final Map<String, dynamic>? structuredOutput;
   final String finishReason;
   final AnticTokenUsage usage;
   final Map<String, dynamic> rawProviderMetadata;
 
   bool get hasToolCalls => toolCalls.isNotEmpty;
+  bool get hasGeneratedImages => generatedImages.isNotEmpty;
 
   Map<String, dynamic> toJson() => {
     'text': text,
     if (reasoningText.isNotEmpty) 'reasoningText': reasoningText,
     if (toolCalls.isNotEmpty)
       'toolCalls': toolCalls.map((t) => t.toJson()).toList(),
+    if (generatedImages.isNotEmpty)
+      'generatedImages': generatedImages.map((i) => i.toJson()).toList(),
     if (structuredOutput != null) 'structuredOutput': structuredOutput,
     'finishReason': finishReason,
     'usage': usage.toJson(),

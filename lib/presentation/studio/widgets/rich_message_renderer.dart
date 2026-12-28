@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../domain/model/interaction_contract.dart';
+import 'antic_media_widgets.dart';
 
 /// Event emitted when the user clicks a native interactive action button inside
 /// an `antic-action` chat card (e.g. "Share Draft", "Execute Trade", "Approve").
@@ -106,6 +109,10 @@ class RichMessageRenderer extends StatelessWidget {
           final actionCard = _tryBuildAnticActionCard(b.body);
           if (actionCard != null) return actionCard;
         }
+        if (b.lang == 'antic-media') {
+          final mediaCard = _tryBuildAnticMediaCard(b.body);
+          if (mediaCard != null) return mediaCard;
+        }
         return _CodeBlockView(language: b.lang, code: b.body);
 
       case _BlockKind.heading:
@@ -177,6 +184,8 @@ class RichMessageRenderer extends StatelessWidget {
         );
 
       case _BlockKind.paragraph:
+        final mdImg = _tryParseMarkdownImageParagraph(b.body);
+        if (mdImg != null) return mdImg;
         return Text.rich(
           _parseInline(b.body, baseSize: baseFontSize),
           style: TextStyle(
@@ -186,6 +195,47 @@ class RichMessageRenderer extends StatelessWidget {
           ),
         );
     }
+  }
+
+  Widget? _tryBuildAnticMediaCard(String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson.trim());
+      if (decoded is Map<String, dynamic>) {
+        final img = AnticGeneratedImage.fromJson(decoded);
+        if (img.hasRenderableSource) {
+          return AnticInlineGeneratedImageCard(image: img);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Widget? _tryParseMarkdownImageParagraph(String body) {
+    final trimmed = body.trim();
+    final m = RegExp(r'^!\[([^\]]*)\]\(([^)\s]+)\)$').firstMatch(trimmed);
+    if (m == null) return null;
+    final alt = m.group(1)?.trim() ?? '';
+    final src = m.group(2)?.trim() ?? '';
+    if (src.isEmpty) return null;
+    final dataMatch = RegExp(
+      r'^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$',
+      dotAll: true,
+    ).firstMatch(src);
+    if (dataMatch != null) {
+      return AnticInlineGeneratedImageCard(
+        image: AnticGeneratedImage(
+          base64Data: dataMatch.group(2)!.trim(),
+          mimeType: dataMatch.group(1)!,
+          revisedPrompt: alt,
+        ),
+      );
+    }
+    if (src.startsWith('http://') || src.startsWith('https://')) {
+      return AnticInlineGeneratedImageCard(
+        image: AnticGeneratedImage(url: src, revisedPrompt: alt),
+      );
+    }
+    return null;
   }
 
   Widget _buildTable(List<List<String>> rows) {
@@ -868,6 +918,7 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
 
   bool _pointerDown = false;
   bool _followTail = true;
+  Offset? _scrollLockedAt;
 
   @override
   void didUpdateWidget(covariant AnticThinkingAccordion oldWidget) {
@@ -914,7 +965,10 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
           // Keep the ticking header + Copy button outside SelectionArea so
           // timer ticks NEVER invalidate text highlighted inside the body.
           SelectionContainer.disabled(
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 2,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 InkWell(
                   onTap: () => setState(() => _expanded = !_expanded),
@@ -946,8 +1000,8 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                         const SizedBox(width: 4),
                         Icon(
                           _expanded
-                              ? Icons.keyboard_arrow_up_rounded
-                              : Icons.keyboard_arrow_down_rounded,
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.chevron_right_rounded,
                           size: 15,
                           color: AnticColors.textMuted,
                         ),
@@ -955,8 +1009,7 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                     ),
                   ),
                 ),
-                if (trimmedThinking.isNotEmpty) ...[
-                  const SizedBox(width: 8),
+                if (trimmedThinking.isNotEmpty)
                   InkWell(
                     key: const ValueKey('thinking-copy-btn'),
                     onTap: () {
@@ -996,7 +1049,6 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                       ),
                     ),
                   ),
-                ],
               ],
             ),
           ),
@@ -1029,6 +1081,48 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
                 onPointerDown: (_) => _pointerDown = true,
                 onPointerUp: (_) => _pointerDown = false,
                 onPointerCancel: (_) => _pointerDown = false,
+                onPointerHover: (e) {
+                  final anchor = _scrollLockedAt;
+                  if (anchor != null && (e.position - anchor).distance >= 6.0) {
+                    _scrollLockedAt = null;
+                  }
+                },
+                onPointerMove: (e) {
+                  final anchor = _scrollLockedAt;
+                  if (anchor != null && (e.position - anchor).distance >= 6.0) {
+                    _scrollLockedAt = null;
+                  }
+                },
+                onPointerSignal: (event) {
+                  if (event is! PointerScrollEvent || !_scrollCtrl.hasClients) {
+                    return;
+                  }
+                  final pos = _scrollCtrl.position;
+                  if (pos.maxScrollExtent <= 0.5) return;
+                  final dy = event.scrollDelta.dy;
+                  if (dy == 0) return;
+                  final atTop = pos.pixels <= 0.5;
+                  final atBottom = pos.pixels >= pos.maxScrollExtent - 0.5;
+                  final canInner = (dy < 0 && !atTop) || (dy > 0 && !atBottom);
+                  if (!canInner && _scrollLockedAt == null) return;
+                  _scrollLockedAt = event.position;
+                  GestureBinding.instance.pointerSignalResolver.register(
+                    event,
+                    (ev) {
+                      if (ev is! PointerScrollEvent || !_scrollCtrl.hasClients) {
+                        return;
+                      }
+                      final cur = _scrollCtrl.position;
+                      final target = (cur.pixels + ev.scrollDelta.dy).clamp(
+                        0.0,
+                        cur.maxScrollExtent,
+                      );
+                      if ((target - cur.pixels).abs() > 0.01) {
+                        _scrollCtrl.jumpTo(target);
+                      }
+                    },
+                  );
+                },
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (n) {
                     if (n is UserScrollNotification ||

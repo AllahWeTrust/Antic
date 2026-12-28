@@ -815,6 +815,7 @@ class _MemorySectionState extends State<_MemorySection> {
                     style: TextStyle(color: AnticColors.textSecondary),
                   ),
                   trailing: IconButton(
+                    tooltip: 'Delete memory',
                     icon: const Icon(Icons.delete_outline_rounded, size: 18),
                     color: AnticColors.danger,
                     onPressed: () => widget.onDelete(m.id),
@@ -925,6 +926,7 @@ class _ListToggleSectionState<T> extends State<_ListToggleSection<T>> {
                 value: widget.enabledOf(item),
                 onChanged: (v) => widget.onToggle(item, v),
                 secondary: IconButton(
+                  tooltip: 'Delete item',
                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
                   color: AnticColors.danger,
                   onPressed: () => widget.onDelete(item),
@@ -1030,6 +1032,7 @@ class _McpSectionState extends State<_McpSection> {
                     style: TextStyle(color: AnticColors.textSecondary),
                   ),
                   trailing: IconButton(
+                    tooltip: 'Delete MCP server',
                     icon: const Icon(Icons.delete_outline_rounded, size: 18),
                     color: AnticColors.danger,
                     onPressed: () => widget.onDelete(s.id),
@@ -1123,6 +1126,7 @@ class _KnowledgeSectionState extends State<_KnowledgeSection> {
                   title: Text(f.name),
                   subtitle: Text('${f.sourceType} · ${f.sizeLabel}'),
                   trailing: IconButton(
+                    tooltip: 'Delete knowledge source',
                     icon: const Icon(Icons.delete_outline_rounded, size: 18),
                     color: AnticColors.danger,
                     onPressed: () => widget.onDelete(f.id),

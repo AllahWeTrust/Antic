@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -13,7 +14,9 @@ import '../../domain/model/model_types.dart';
 import '../../domain/playground/playground_tools.dart';
 import '../../domain/speech/speech_entities.dart';
 import '../../domain/speech/speech_repository.dart';
+import '../../domain/speech/speech_routing.dart';
 import '../../domain/speech/speech_types.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/server_address.dart';
 import '../../domain/workspace/workspace.dart';
@@ -56,6 +59,7 @@ class WorkspaceSyncService {
     required this.prefsStore,
     this.speechRepo,
     this.workspaceRepo,
+    this.usageRepo,
   });
 
   final AgentRepository agentRepo;
@@ -63,9 +67,38 @@ class WorkspaceSyncService {
   final AppPrefsStore prefsStore;
   final SpeechRepository? speechRepo;
   final WorkspaceRepository? workspaceRepo;
+  final UsageRepository? usageRepo;
+
+  /// Per-workspace async mutex ensuring `exportSnapshot` and `importSnapshot`
+  /// never interleave on the same workspace (preventing partial-import exports).
+  static final Map<String, Future<void>> _workspaceIoChains = {};
+
+  static Future<T> _serializedWorkspaceIo<T>(
+    String workspaceId,
+    Future<T> Function() fn,
+  ) {
+    final prev = _workspaceIoChains[workspaceId] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await fn());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _workspaceIoChains[workspaceId] = next.whenComplete(() {
+      if (identical(_workspaceIoChains[workspaceId], next)) {
+        _workspaceIoChains.remove(workspaceId);
+      }
+    });
+    return completer.future;
+  }
 
   /// Exports the complete workspace state as a JSON-serializable map.
-  Future<Map<String, dynamic>> exportSnapshot(String workspaceId) async {
+  Future<Map<String, dynamic>> exportSnapshot(String workspaceId) =>
+      _serializedWorkspaceIo(workspaceId, () => _exportSnapshotInternal(workspaceId));
+
+  Future<Map<String, dynamic>> _exportSnapshotInternal(String workspaceId) async {
     final agents = await agentRepo.listByWorkspace(workspaceId);
     final rels = await agentRepo.listRelationships(workspaceId);
 
@@ -298,15 +331,37 @@ class WorkspaceSyncService {
 
     final generatedMedia = await modelRepo.listGeneratedMedia(workspaceId);
 
-    final speechConns = speechRepo != null
-        ? await speechRepo!.listConnections(workspaceId)
-        : const <SpeechProviderConnection>[];
-    final speechSettings = speechRepo != null
-        ? await speechRepo!.getSettings(workspaceId)
-        : null;
     final wsMeta = workspaceRepo != null
         ? await workspaceRepo!.findById(workspaceId)
         : null;
+    final wsSpeechConns = speechRepo != null
+        ? await speechRepo!.listConnections(workspaceId)
+        : const <SpeechProviderConnection>[];
+    final speechConns = <SpeechProviderConnection>[...wsSpeechConns];
+    if (speechRepo != null &&
+        workspaceId != kGlobalSpeechScopeId &&
+        (wsMeta == null || !wsMeta.isRemote)) {
+      final globalConns = await speechRepo!.listConnections(
+        kGlobalSpeechScopeId,
+      );
+      for (final g in globalConns) {
+        if (!speechConns.any((e) => e.id == g.id)) {
+          speechConns.add(g);
+        }
+      }
+    }
+    final speechSettings = speechRepo != null
+        ? await speechRepo!.getSettings(workspaceId)
+        : null;
+    final usageRecords = usageRepo != null
+        ? await usageRepo!.listUsageRecords(workspaceId: workspaceId, limit: 2000)
+        : const <AiUsageRecord>[];
+    final pricingRates = usageRepo != null
+        ? await usageRepo!.listPricingRates()
+        : const <ModelPricingRate>[];
+    final budgetRules = usageRepo != null
+        ? await usageRepo!.listBudgetRules(workspaceId: workspaceId)
+        : const <UsageBudgetRule>[];
 
     return {
       'workspaceId': workspaceId,
@@ -402,6 +457,7 @@ class WorkspaceSyncService {
           {
             'id': sc.id,
             'workspaceId': sc.workspaceId,
+            if (sc.workspaceId == kGlobalSpeechScopeId) 'sharedGlobal': true,
             'kind': sc.kind.wireName,
             'name': sc.name,
             'endpointUrl': sc.endpointUrl,
@@ -429,6 +485,9 @@ class WorkspaceSyncService {
           'autoSpeakResponses': speechSettings.autoSpeakResponses,
           'continuousVoiceMode': speechSettings.continuousVoiceMode,
         },
+      'usageRecords': [for (final r in usageRecords) r.toJson()],
+      'pricingRates': [for (final p in pricingRates) p.toJson()],
+      'budgetRules': [for (final b in budgetRules) b.toJson()],
     };
   }
 
@@ -437,9 +496,12 @@ class WorkspaceSyncService {
   Future<void> importSnapshot(
     String workspaceId,
     Map<String, dynamic> snapshot,
-  ) => WorkspaceSyncBus.instance.runSuppressed(
+  ) => _serializedWorkspaceIo(
     workspaceId,
-    () => _importSnapshotInternal(workspaceId, snapshot),
+    () => WorkspaceSyncBus.instance.runSuppressed(
+      workspaceId,
+      () => _importSnapshotInternal(workspaceId, snapshot),
+    ),
   );
 
   Future<void> _importSnapshotInternal(
@@ -994,8 +1056,8 @@ class WorkspaceSyncService {
             maxTokens: (c['maxTokens'] as num?)?.toInt() ?? 2048,
             reasoningEffort: c['reasoningEffort']?.toString() ?? '',
             mode: PlaygroundMode.values.firstWhere(
-              (e) => e.name == c['mode'],
-              orElse: () => PlaygroundMode.rawModel,
+              (e) => e.name == c['mode'] || e.wireName == c['mode'],
+              orElse: () => PlaygroundMode.agentic,
             ),
             updatedAt:
                 DateTime.tryParse(c['updatedAt']?.toString() ?? '') ?? now,
@@ -1099,12 +1161,27 @@ class WorkspaceSyncService {
 
     // 8. Speech Connections & Workspace Voice Settings
     if (speechRepo != null) {
+      final targetWs = workspaceRepo != null
+          ? await workspaceRepo!.findById(workspaceId)
+          : null;
+      final isLocalHostTarget = targetWs == null || !targetWs.isRemote;
+      final hostGlobalIds =
+          isLocalHostTarget && workspaceId != kGlobalSpeechScopeId
+              ? (await speechRepo!.listConnections(kGlobalSpeechScopeId))
+                  .map((c) => c.id)
+                  .toSet()
+              : const <String>{};
       final rawSpeechConns = snapshot['speechConnections'];
       if (rawSpeechConns is List) {
         final incomingIds = <String>{};
         for (final sc in rawSpeechConns.whereType<Map>()) {
           final id = sc['id']?.toString() ?? '';
           if (id.isEmpty) continue;
+          // On a local Host workspace, never duplicate engines that already
+          // live in the shared Global Speech Hub (`__global__`).
+          if (isLocalHostTarget && hostGlobalIds.contains(id)) {
+            continue;
+          }
           incomingIds.add(id);
           await speechRepo!.saveConnection(
             SpeechProviderConnection(
@@ -1160,6 +1237,39 @@ class WorkspaceSyncService {
         );
       }
     }
+
+    // 9. AI Usage Records, Pricing Rates & Budget Rules
+    if (usageRepo != null) {
+      final rawUsage = snapshot['usageRecords'];
+      if (rawUsage is List) {
+        for (final item in rawUsage.whereType<Map>()) {
+          final r = AiUsageRecord.fromJson(Map<String, dynamic>.from(item));
+          if (r.id.isNotEmpty) await usageRepo!.saveUsageRecord(r);
+        }
+      }
+      final rawPricing = snapshot['pricingRates'];
+      if (rawPricing is List) {
+        for (final item in rawPricing.whereType<Map>()) {
+          final p = ModelPricingRate.fromJson(Map<String, dynamic>.from(item));
+          if (p.id.isNotEmpty) await usageRepo!.savePricingRate(p);
+        }
+      }
+      final rawBudgets = snapshot['budgetRules'];
+      if (rawBudgets is List) {
+        final incomingIds = <String>{};
+        for (final item in rawBudgets.whereType<Map>()) {
+          final b = UsageBudgetRule.fromJson(Map<String, dynamic>.from(item));
+          if (b.id.isEmpty) continue;
+          incomingIds.add(b.id);
+          await usageRepo!.saveBudgetRule(b);
+        }
+        for (final ex in await usageRepo!.listBudgetRules(workspaceId: workspaceId)) {
+          if (ex.workspaceId == workspaceId && !incomingIds.contains(ex.id)) {
+            await usageRepo!.deleteBudgetRule(ex.id);
+          }
+        }
+      }
+    }
     WorkspaceSyncBus.instance.notifyRemoteApplied(workspaceId);
   }
 
@@ -1175,11 +1285,24 @@ class WorkspaceSyncService {
     return '';
   }
 
+  static String _snapshotSignature(Map<String, dynamic> map) {
+    final sigMap = Map<String, dynamic>.from(map)
+      ..remove('exportedAt')
+      ..remove('service')
+      ..remove('apiVersion');
+    return jsonEncode(sigMap);
+  }
+
   /// Pulls the full workspace snapshot from a connected remote `antic-server`
   /// and reports exact connectivity/authentication status (never fails silently).
+  ///
+  /// When [shouldAbortImport] returns `true` after the HTTP GET completes (e.g.
+  /// because a local mutation occurred while the GET was in flight), importing
+  /// the older remote snapshot is skipped so newer local edits are never wiped.
   Future<RemoteSyncResult> pullFromRemoteDetailed(
     Workspace ws, {
     String? previousSignature,
+    bool Function()? shouldAbortImport,
   }) async {
     final origin = _remoteOriginOf(ws);
     if (origin == null) {
@@ -1219,9 +1342,15 @@ class WorkspaceSyncService {
               'Remote server ($origin) returned HTTP ${res.statusCode ?? 'error'}.',
         );
       }
+      if (shouldAbortImport != null && shouldAbortImport()) {
+        return RemoteSyncResult(
+          outcome: RemoteSyncOutcome.synced,
+          signature: previousSignature,
+          origin: origin,
+        );
+      }
       final map = Map<String, dynamic>.from(res.data as Map);
-      final sigMap = Map<String, dynamic>.from(map)..remove('exportedAt');
-      final signature = jsonEncode(sigMap);
+      final signature = _snapshotSignature(map);
       if (previousSignature == null || signature != previousSignature) {
         await importSnapshot(ws.id, map);
       }
@@ -1285,8 +1414,7 @@ class WorkspaceSyncService {
         ),
       );
       if (res.statusCode != 200) return null;
-      final sigMap = Map<String, dynamic>.from(snapshot)..remove('exportedAt');
-      return jsonEncode(sigMap);
+      return _snapshotSignature(snapshot);
     } catch (_) {
       return null;
     }

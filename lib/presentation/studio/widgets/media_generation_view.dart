@@ -9,6 +9,7 @@ import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
+import '../../../core/widgets/antic_toast.dart';
 import '../../../domain/media/media_generation.dart';
 import '../../../domain/runtime/managed_runtime.dart';
 import '../../../domain/runtime/model_compatibility_registry.dart';
@@ -148,6 +149,21 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
         cpuOffload: eval?.requiresCpuOffload ?? false,
       ),
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant MediaGenerationView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextErr = widget.hub.mediaError;
+    if (nextErr != null &&
+        nextErr.trim().isNotEmpty &&
+        nextErr != oldWidget.hub.mediaError) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          AnticToast.showError(context, nextErr, title: 'Media Generation');
+        }
+      });
+    }
   }
 
   @override
@@ -670,9 +686,9 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
                           final gridH = (rows * 238.0).clamp(238.0, 540.0);
                           return SizedBox(
                             height: gridH,
-                            child: GridView.builder(
-                              scrollCacheExtent:
-                                  const ScrollCacheExtent.pixels(260),
+                            child: AnticInfiniteGridView(
+                              pageSize: 24,
+                              cacheExtent: 260,
                               gridDelegate:
                                   SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: cols,

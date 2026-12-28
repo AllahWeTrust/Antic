@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -163,7 +165,22 @@ class _KeyboardScrollDispatcher {
     final visualDir =
         scrollable.axisDirection == AxisDirection.up ? -direction : direction;
     if (visualDir < 0) return pos.pixels > pos.minScrollExtent + 0.5;
-    return pos.pixels < pos.maxScrollExtent - 0.5;
+    if (pos.pixels < pos.maxScrollExtent - 0.5) return true;
+    return _hasMoreForScrollable(scrollable);
+  }
+
+  static bool _hasMoreForScrollable(ScrollableState s) {
+    for (var i = _scopes.length - 1; i >= 0; i--) {
+      final sc = _scopes[i];
+      if (!sc.mounted) continue;
+      if (sc._ctrl.hasClients && sc._ctrl.positions.contains(s.position)) {
+        if (sc.widget.hasMoreForEdge != null) {
+          return sc.widget.hasMoreForEdge!();
+        }
+        return false;
+      }
+    }
+    return false;
   }
 
   static bool _onGlobalHardwareKey(KeyEvent event) {
@@ -197,7 +214,8 @@ class _KeyboardScrollDispatcher {
                   s.axisDirection == AxisDirection.up) &&
               s.position.hasPixels &&
               s.position.hasViewportDimension &&
-              s.position.maxScrollExtent > s.position.minScrollExtent) {
+              (s.position.maxScrollExtent > s.position.minScrollExtent ||
+                  _hasMoreForScrollable(s))) {
             final ro = element.renderObject;
             if (ro is RenderBox &&
                 ro.attached &&
@@ -282,10 +300,15 @@ class _KeyboardScrollDispatcher {
       if (!_isElementVisible(scope.context as Element)) continue;
       if (!scope._ctrl.hasClients) continue;
       final pos = scope._ctrl.position;
-      if (pos.maxScrollExtent <= pos.minScrollExtent) continue;
+      final hasMore = scope.widget.hasMoreForEdge?.call() ??
+          (scope.widget.onLoadMoreForEdge != null);
+      if (pos.maxScrollExtent <= pos.minScrollExtent &&
+          !(direction > 0 && hasMore)) {
+        continue;
+      }
       final canMove = direction < 0
           ? pos.pixels > pos.minScrollExtent + 0.5
-          : pos.pixels < pos.maxScrollExtent - 0.5;
+          : (pos.pixels < pos.maxScrollExtent - 0.5 || hasMore);
       if (!canMove) continue;
       scope._pageScroll(direction, jumpToEdge: jumpToEdge);
       return true;
@@ -309,24 +332,27 @@ class _KeyboardScrollDispatcher {
   static Future<void> _jumpToTrueEdge(
     ScrollPosition pos,
     int visualDir,
-    bool Function() isStillAttached,
-  ) async {
+    bool Function() isStillAttached, {
+    Future<bool> Function()? onLoadMoreForEdge,
+    Future<bool> Function()? onExpandAllForEnd,
+  }) async {
     final nonce = ++_edgeJumpNonce;
     _pendingTargets[pos] = null;
+    if (visualDir > 0 && onExpandAllForEnd != null) {
+      final expanded = await onExpandAllForEnd();
+      if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      if (expanded) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      }
+    }
     var settledFrames = 0;
-    for (var step = 0; step < 40; step++) {
+    for (var step = 0; step < 80; step++) {
       if (nonce != _edgeJumpNonce || !isStillAttached()) return;
       if (!pos.hasPixels || !pos.hasContentDimensions) return;
       final edge = visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent;
       final beforeExtent = edge;
-      // Step in bounded increments so lazy variable-height slivers lay out
-      // intermediate children cleanly without stalling for hundreds of frames.
-      final maxStep = (pos.viewportDimension * 6.0).clamp(900.0, 12000.0);
-      final delta = edge - pos.pixels;
-      final nextTarget = delta.abs() <= maxStep
-          ? edge
-          : pos.pixels + (delta > 0 ? maxStep : -maxStep);
-      pos.jumpTo(nextTarget.clamp(pos.minScrollExtent, pos.maxScrollExtent));
+      pos.jumpTo(edge.clamp(pos.minScrollExtent, pos.maxScrollExtent));
       await WidgetsBinding.instance.endOfFrame;
       if (nonce != _edgeJumpNonce || !isStillAttached()) return;
       if (!pos.hasPixels || !pos.hasContentDimensions) return;
@@ -334,6 +360,15 @@ class _KeyboardScrollDispatcher {
           visualDir < 0 ? pos.minScrollExtent : pos.maxScrollExtent;
       if ((pos.pixels - afterEdge).abs() <= 1.0 &&
           (afterEdge - beforeExtent).abs() <= 1.0) {
+        if (visualDir > 0 && onLoadMoreForEdge != null) {
+          final loadedMore = await onLoadMoreForEdge();
+          if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+          if (loadedMore) {
+            settledFrames = 0;
+            await WidgetsBinding.instance.endOfFrame;
+            continue;
+          }
+        }
         settledFrames++;
         if (settledFrames >= 2) break;
       } else {
@@ -352,8 +387,9 @@ class _KeyboardScrollDispatcher {
   static Future<void> _pageStepLazy(
     ScrollPosition pos,
     int visualDir,
-    bool Function() isStillAttached,
-  ) async {
+    bool Function() isStillAttached, {
+    Future<bool> Function()? onLoadMoreForEdge,
+  }) async {
     final nonce = ++_edgeJumpNonce;
     if (!pos.hasPixels || !pos.hasContentDimensions) return;
     final stride = (pos.viewportDimension * 0.85).clamp(160.0, 2400.0);
@@ -368,6 +404,15 @@ class _KeyboardScrollDispatcher {
 
     final base = useCumulative ? lastTarget : pos.pixels;
     final desired = base + stride * visualDir;
+    if (visualDir > 0 &&
+        onLoadMoreForEdge != null &&
+        desired >= pos.maxScrollExtent - stride * 0.5) {
+      await onLoadMoreForEdge();
+      if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      await WidgetsBinding.instance.endOfFrame;
+      if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      if (!pos.hasPixels || !pos.hasContentDimensions) return;
+    }
     final clamped = desired.clamp(pos.minScrollExtent, pos.maxScrollExtent);
     _pendingTargets[pos] = clamped;
     _pendingTargetTimes[pos] = now;
@@ -385,6 +430,10 @@ class _KeyboardScrollDispatcher {
     // cleanly into the newly laid-out items!
     final remaining = (desired - pos.pixels) * visualDir;
     if (remaining > 8.0) {
+      if (visualDir > 0 && onLoadMoreForEdge != null) {
+        await onLoadMoreForEdge();
+        if (nonce != _edgeJumpNonce || !isStillAttached()) return;
+      }
       await WidgetsBinding.instance.endOfFrame;
       if (nonce != _edgeJumpNonce || !isStillAttached()) return;
       if (!pos.hasPixels || !pos.hasContentDimensions) return;
@@ -402,6 +451,28 @@ class _KeyboardScrollDispatcher {
     }
   }
 
+  static Future<bool> Function()? _loaderForScrollable(ScrollableState s) {
+    for (var i = _scopes.length - 1; i >= 0; i--) {
+      final sc = _scopes[i];
+      if (!sc.mounted || sc.widget.onLoadMoreForEdge == null) continue;
+      if (sc._ctrl.hasClients && sc._ctrl.positions.contains(s.position)) {
+        return sc.widget.onLoadMoreForEdge;
+      }
+    }
+    return null;
+  }
+
+  static Future<bool> Function()? _expandAllForScrollable(ScrollableState s) {
+    for (var i = _scopes.length - 1; i >= 0; i--) {
+      final sc = _scopes[i];
+      if (!sc.mounted || sc.widget.onExpandAllForEnd == null) continue;
+      if (sc._ctrl.hasClients && sc._ctrl.positions.contains(s.position)) {
+        return sc.widget.onExpandAllForEnd;
+      }
+    }
+    return null;
+  }
+
   static void _animatePosition(
     ScrollableState scrollable,
     int direction, {
@@ -410,14 +481,26 @@ class _KeyboardScrollDispatcher {
     final pos = scrollable.position;
     final visualDir =
         scrollable.axisDirection == AxisDirection.up ? -direction : direction;
+    final loader = _loaderForScrollable(scrollable);
     if (jumpToEdge) {
       unawaited(
-        _jumpToTrueEdge(pos, visualDir, () => scrollable.mounted),
+        _jumpToTrueEdge(
+          pos,
+          visualDir,
+          () => scrollable.mounted,
+          onLoadMoreForEdge: loader,
+          onExpandAllForEnd: _expandAllForScrollable(scrollable),
+        ),
       );
       return;
     }
     unawaited(
-      _pageStepLazy(pos, visualDir, () => scrollable.mounted),
+      _pageStepLazy(
+        pos,
+        visualDir,
+        () => scrollable.mounted,
+        onLoadMoreForEdge: loader,
+      ),
     );
   }
 }
@@ -430,6 +513,9 @@ class AnticKeyboardScrollScope extends StatefulWidget {
   const AnticKeyboardScrollScope({
     super.key,
     this.controller,
+    this.hasMoreForEdge,
+    this.onLoadMoreForEdge,
+    this.onExpandAllForEnd,
     required this.builder,
   });
 
@@ -439,18 +525,36 @@ class AnticKeyboardScrollScope extends StatefulWidget {
   static Future<void> jumpToTrueEdge(
     ScrollController controller, {
     required bool bottom,
+    Future<bool> Function()? onLoadMoreForEdge,
+    Future<bool> Function()? onExpandAllForEnd,
   }) async {
     if (!controller.hasClients) return;
     await _KeyboardScrollDispatcher._jumpToTrueEdge(
       controller.position,
       bottom ? 1 : -1,
       () => controller.hasClients,
+      onLoadMoreForEdge: onLoadMoreForEdge,
+      onExpandAllForEnd: onExpandAllForEnd,
     );
   }
 
   /// Optional external [ScrollController]. If omitted, an internal controller
   /// is created and disposed automatically and passed to [builder].
   final ScrollController? controller;
+
+  /// Optional synchronous predicate reporting whether additional unloaded pages
+  /// remain beyond the current `maxScrollExtent`. Prevents `PageDown`/`End`
+  /// from falling through to an outer scrollable before loading the next page.
+  final bool Function()? hasMoreForEdge;
+
+  /// Optional async page loader for infinite virtualized lists so `PageDown`
+  /// and `End` load subsequent pages seamlessly to the genuine end of the list.
+  final Future<bool> Function()? onLoadMoreForEdge;
+
+  /// Optional instant-expand callback invoked on `End` / `Ctrl+PgDn` so local
+  /// infinite lists jump straight to the very last item in 1 frame (while
+  /// `ListView.builder` still mounts only the visible bottom viewport in RAM).
+  final Future<bool> Function()? onExpandAllForEnd;
   final Widget Function(BuildContext context, ScrollController controller)
       builder;
 
@@ -487,6 +591,8 @@ class _AnticKeyboardScrollScopeState extends State<AnticKeyboardScrollScope> {
           pos,
           direction,
           () => mounted && _ctrl.hasClients,
+          onLoadMoreForEdge: widget.onLoadMoreForEdge,
+          onExpandAllForEnd: widget.onExpandAllForEnd,
         ),
       );
       return;
@@ -496,6 +602,7 @@ class _AnticKeyboardScrollScopeState extends State<AnticKeyboardScrollScope> {
         pos,
         direction,
         () => mounted && _ctrl.hasClients,
+        onLoadMoreForEdge: widget.onLoadMoreForEdge,
       ),
     );
   }
@@ -503,5 +610,369 @@ class _AnticKeyboardScrollScopeState extends State<AnticKeyboardScrollScope> {
   @override
   Widget build(BuildContext context) {
     return widget.builder(context, _ctrl);
+  }
+}
+
+/// Reusable virtualized infinite-scroll list that:
+/// - Never mounts every item in RAM: exposes only [pageSize] items initially
+///   and expands lazily on scroll near bottom (plus tight [cacheExtent]).
+/// - Supports optional external async page fetching ([externalHasMore] +
+///   [onLoadMoreExternal]) for SQL/API-paginated feeds.
+/// - Integrates [AnticKeyboardScrollScope] (`PageUp`/`PageDown`/`Home`/`End`)
+///   so `PageDown`/`End` paginate seamlessly to the genuine very last item.
+/// - Traps mouse-wheel momentum at top/bottom edge until pointer nudges >=6px
+///   when [trapNestedWheel] is enabled.
+class AnticInfiniteScrollList extends StatefulWidget {
+  const AnticInfiniteScrollList({
+    super.key,
+    required this.itemCount,
+    required this.itemBuilder,
+    this.separatorBuilder,
+    this.pageSize = 25,
+    this.cacheExtent = 180.0,
+    this.itemExtent,
+    this.padding,
+    this.controller,
+    this.showScrollbar = false,
+    this.trapNestedWheel = true,
+    this.externalHasMore = false,
+    this.onLoadMoreExternal,
+    this.loadingFooter,
+    this.resetKey,
+  });
+
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final IndexedWidgetBuilder? separatorBuilder;
+  final int pageSize;
+  final double cacheExtent;
+  final double? itemExtent;
+  final EdgeInsetsGeometry? padding;
+  final ScrollController? controller;
+  final bool showScrollbar;
+  final bool trapNestedWheel;
+  final bool externalHasMore;
+  final Future<bool> Function()? onLoadMoreExternal;
+  final Widget? loadingFooter;
+  final Object? resetKey;
+
+  @override
+  State<AnticInfiniteScrollList> createState() =>
+      _AnticInfiniteScrollListState();
+}
+
+class _AnticInfiniteScrollListState extends State<AnticInfiniteScrollList> {
+  ScrollController? _ownedCtrl;
+  late int _visibleCount;
+  bool _loadingExternal = false;
+  Offset? _wheelLockedAt;
+
+  ScrollController get _ctrl =>
+      widget.controller ?? (_ownedCtrl ??= ScrollController());
+
+  bool get _hasMoreLocal => _visibleCount < widget.itemCount;
+  bool get _hasMore => _hasMoreLocal || widget.externalHasMore;
+
+  @override
+  void initState() {
+    super.initState();
+    _visibleCount = math.min(widget.itemCount, widget.pageSize);
+    _ctrl.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(covariant AnticInfiniteScrollList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.removeListener(_onScroll);
+      _ownedCtrl?.removeListener(_onScroll);
+      _ctrl.addListener(_onScroll);
+    }
+    if (oldWidget.resetKey != widget.resetKey) {
+      _visibleCount = math.min(widget.itemCount, widget.pageSize);
+    } else if (widget.itemCount < _visibleCount) {
+      _visibleCount = math.min(widget.itemCount, math.max(widget.pageSize, _visibleCount));
+      if (_visibleCount > widget.itemCount) {
+        _visibleCount = widget.itemCount;
+      }
+    } else if (_visibleCount < widget.pageSize && widget.itemCount > _visibleCount) {
+      _visibleCount = math.min(widget.itemCount, widget.pageSize);
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.removeListener(_onScroll);
+    _ownedCtrl?.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!mounted || !_ctrl.hasClients || !_hasMore) return;
+    if (_ctrl.position.extentAfter < 180.0) {
+      unawaited(_loadNextPage());
+    }
+  }
+
+  Future<bool> _loadNextPage() async {
+    if (!mounted) return false;
+    if (_hasMoreLocal) {
+      final next = math.min(widget.itemCount, _visibleCount + widget.pageSize);
+      if (next > _visibleCount) {
+        setState(() => _visibleCount = next);
+        await WidgetsBinding.instance.endOfFrame;
+        return true;
+      }
+    }
+    if (widget.externalHasMore &&
+        widget.onLoadMoreExternal != null &&
+        !_loadingExternal) {
+      setState(() => _loadingExternal = true);
+      try {
+        final loaded = await widget.onLoadMoreExternal!();
+        if (mounted && loaded) {
+          setState(() {
+            _visibleCount = math.min(
+              widget.itemCount,
+              math.max(_visibleCount + widget.pageSize, widget.pageSize),
+            );
+          });
+          await WidgetsBinding.instance.endOfFrame;
+        }
+        return loaded;
+      } finally {
+        if (mounted) setState(() => _loadingExternal = false);
+      }
+    }
+    return false;
+  }
+
+  Widget _wrapWheelTrap(Widget child) {
+    if (!widget.trapNestedWheel) return child;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerHover: (e) {
+        final anchor = _wheelLockedAt;
+        if (anchor != null && (e.position - anchor).distance >= 6.0) {
+          _wheelLockedAt = null;
+        }
+      },
+      onPointerMove: (e) {
+        final anchor = _wheelLockedAt;
+        if (anchor != null && (e.position - anchor).distance >= 6.0) {
+          _wheelLockedAt = null;
+        }
+      },
+      onPointerSignal: (event) {
+        if (event is! PointerScrollEvent || !_ctrl.hasClients) return;
+        final pos = _ctrl.position;
+        if (pos.maxScrollExtent <= pos.minScrollExtent) return;
+        final dy = event.scrollDelta.dy;
+        final atTop = pos.pixels <= pos.minScrollExtent + 0.5;
+        final atBottom = pos.pixels >= pos.maxScrollExtent - 0.5 && !_hasMore;
+        final canInner = (dy < 0 && !atTop) || (dy > 0 && !atBottom);
+        if (!canInner && _wheelLockedAt == null) return;
+        _wheelLockedAt = event.position;
+        GestureBinding.instance.pointerSignalResolver.register(event, (ev) {
+          if (ev is! PointerScrollEvent || !_ctrl.hasClients) return;
+          final cur = _ctrl.position;
+          final target = (cur.pixels + ev.scrollDelta.dy).clamp(
+            cur.minScrollExtent,
+            cur.maxScrollExtent,
+          );
+          if ((target - cur.pixels).abs() > 0.1) {
+            _ctrl.jumpTo(target);
+          }
+          if (cur.extentAfter < 180.0 && _hasMore) {
+            unawaited(_loadNextPage());
+          }
+        });
+      },
+      child: child,
+    );
+  }
+
+  Future<bool> _expandAllLocalForEnd() async {
+    if (!mounted || !_hasMoreLocal) return false;
+    setState(() => _visibleCount = widget.itemCount);
+    await WidgetsBinding.instance.endOfFrame;
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final displayed = math.min(_visibleCount, widget.itemCount);
+    final showFooter = _hasMore && (widget.loadingFooter != null || _loadingExternal);
+    final count = displayed + (showFooter ? 1 : 0);
+
+    return AnticKeyboardScrollScope(
+      controller: _ctrl,
+      hasMoreForEdge: () => _hasMore,
+      onLoadMoreForEdge: _loadNextPage,
+      onExpandAllForEnd: _expandAllLocalForEnd,
+      builder: (context, ctrl) {
+        Widget list;
+        if (widget.separatorBuilder != null) {
+          list = ListView.separated(
+            controller: ctrl,
+            padding: widget.padding,
+            scrollCacheExtent: ScrollCacheExtent.pixels(widget.cacheExtent),
+            itemCount: count,
+            separatorBuilder: (ctx, i) => i < displayed - 1
+                ? widget.separatorBuilder!(ctx, i)
+                : const SizedBox.shrink(),
+            itemBuilder: (ctx, i) {
+              if (i >= displayed) {
+                return widget.loadingFooter ??
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Center(
+                        child: SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 1.8),
+                        ),
+                      ),
+                    );
+              }
+              return widget.itemBuilder(ctx, i);
+            },
+          );
+        } else {
+          list = ListView.builder(
+            controller: ctrl,
+            padding: widget.padding,
+            itemExtent: showFooter ? null : widget.itemExtent,
+            scrollCacheExtent: ScrollCacheExtent.pixels(widget.cacheExtent),
+            itemCount: count,
+            itemBuilder: (ctx, i) {
+              if (i >= displayed) {
+                return widget.loadingFooter ??
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Center(
+                        child: SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 1.8),
+                        ),
+                      ),
+                    );
+              }
+              return widget.itemBuilder(ctx, i);
+            },
+          );
+        }
+        if (widget.showScrollbar) {
+          list = Scrollbar(controller: ctrl, thumbVisibility: true, child: list);
+        }
+        return _wrapWheelTrap(list);
+      },
+    );
+  }
+}
+
+/// Reusable virtualized infinite-scroll grid with `PageUp`/`PageDown`/`Home`/`End`
+/// genuine-edge pagination and tight [cacheExtent].
+class AnticInfiniteGridView extends StatefulWidget {
+  const AnticInfiniteGridView({
+    super.key,
+    required this.itemCount,
+    required this.gridDelegate,
+    required this.itemBuilder,
+    this.pageSize = 24,
+    this.cacheExtent = 260.0,
+    this.padding,
+    this.controller,
+    this.trapNestedWheel = true,
+  });
+
+  final int itemCount;
+  final SliverGridDelegate gridDelegate;
+  final IndexedWidgetBuilder itemBuilder;
+  final int pageSize;
+  final double cacheExtent;
+  final EdgeInsetsGeometry? padding;
+  final ScrollController? controller;
+  final bool trapNestedWheel;
+
+  @override
+  State<AnticInfiniteGridView> createState() => _AnticInfiniteGridViewState();
+}
+
+class _AnticInfiniteGridViewState extends State<AnticInfiniteGridView> {
+  ScrollController? _ownedCtrl;
+  late int _visibleCount;
+
+  ScrollController get _ctrl =>
+      widget.controller ?? (_ownedCtrl ??= ScrollController());
+
+  bool get _hasMore => _visibleCount < widget.itemCount;
+
+  @override
+  void initState() {
+    super.initState();
+    _visibleCount = math.min(widget.itemCount, widget.pageSize);
+    _ctrl.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(covariant AnticInfiniteGridView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.itemCount < _visibleCount) {
+      _visibleCount = widget.itemCount;
+    } else if (_visibleCount < widget.pageSize &&
+        widget.itemCount > _visibleCount) {
+      _visibleCount = math.min(widget.itemCount, widget.pageSize);
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.removeListener(_onScroll);
+    _ownedCtrl?.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!mounted || !_ctrl.hasClients || !_hasMore) return;
+    if (_ctrl.position.extentAfter < 200.0) {
+      unawaited(_loadNextPage());
+    }
+  }
+
+  Future<bool> _loadNextPage() async {
+    if (!mounted || !_hasMore) return false;
+    final next = math.min(widget.itemCount, _visibleCount + widget.pageSize);
+    if (next <= _visibleCount) return false;
+    setState(() => _visibleCount = next);
+    await WidgetsBinding.instance.endOfFrame;
+    return true;
+  }
+
+  Future<bool> _expandAllLocalForEnd() async {
+    if (!mounted || !_hasMore) return false;
+    setState(() => _visibleCount = widget.itemCount);
+    await WidgetsBinding.instance.endOfFrame;
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final displayed = math.min(_visibleCount, widget.itemCount);
+    return AnticKeyboardScrollScope(
+      controller: _ctrl,
+      hasMoreForEdge: () => _hasMore,
+      onLoadMoreForEdge: _loadNextPage,
+      onExpandAllForEnd: _expandAllLocalForEnd,
+      builder: (context, ctrl) => GridView.builder(
+        controller: ctrl,
+        padding: widget.padding,
+        scrollCacheExtent: ScrollCacheExtent.pixels(widget.cacheExtent),
+        gridDelegate: widget.gridDelegate,
+        itemCount: displayed,
+        itemBuilder: widget.itemBuilder,
+      ),
+    );
   }
 }

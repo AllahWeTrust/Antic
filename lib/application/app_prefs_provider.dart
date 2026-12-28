@@ -84,6 +84,74 @@ class AnticPaletteColors {
     text: text ?? this.text,
   );
 
+  /// Enforces readable surface/text contrast so neither LLM tool calls nor
+  /// imported JSON configs can ever produce an unreadable solid-neon screen
+  /// (e.g., `background: #001CFF` in dark mode or dark backgrounds in light).
+  AnticPaletteColors sanitized() {
+    final bgHsl = HSLColor.fromColor(background);
+    Color safeBg = background;
+    Color safeText = text;
+    if (isDark) {
+      if (bgHsl.lightness > 0.16 || bgHsl.saturation > 0.45) {
+        safeBg = HSLColor.fromAHSL(
+          1.0,
+          bgHsl.hue,
+          bgHsl.saturation.clamp(0.0, 0.30),
+          bgHsl.lightness.clamp(0.03, 0.08),
+        ).toColor();
+      }
+      if (safeText.computeLuminance() < 0.55) {
+        safeText = HSLColor.fromAHSL(1.0, bgHsl.hue, 0.16, 0.92).toColor();
+      }
+    } else {
+      if (bgHsl.lightness < 0.86 || bgHsl.saturation > 0.25) {
+        safeBg = HSLColor.fromAHSL(
+          1.0,
+          bgHsl.hue,
+          bgHsl.saturation.clamp(0.0, 0.16),
+          0.96,
+        ).toColor();
+      }
+      if (safeText.computeLuminance() > 0.18) {
+        safeText = HSLColor.fromAHSL(1.0, bgHsl.hue, 0.22, 0.11).toColor();
+      }
+    }
+    double contrast(Color a, Color b) {
+      final la = a.computeLuminance();
+      final lb = b.computeLuminance();
+      final hi = la > lb ? la : lb;
+      final lo = la > lb ? lb : la;
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    Color safePrimary = primary;
+    if (contrast(safePrimary, safeBg) < 2.5) {
+      final pHsl = HSLColor.fromColor(primary);
+      safePrimary = HSLColor.fromAHSL(
+        1.0,
+        pHsl.hue,
+        pHsl.saturation.clamp(0.35, 0.85),
+        isDark ? 0.60 : 0.36,
+      ).toColor();
+    }
+    Color safeAccent = accent;
+    if (contrast(safeAccent, safeBg) < 2.2) {
+      final aHsl = HSLColor.fromColor(accent);
+      safeAccent = HSLColor.fromAHSL(
+        1.0,
+        aHsl.hue,
+        aHsl.saturation.clamp(0.30, 0.80),
+        isDark ? 0.62 : 0.38,
+      ).toColor();
+    }
+    return copyWith(
+      primary: safePrimary,
+      accent: safeAccent,
+      background: safeBg,
+      text: safeText,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
     'name': name,
     'isDark': isDark,
@@ -112,7 +180,7 @@ class AnticPaletteColors {
           'text',
           readColor('textPrimary', fallback.text),
         ),
-      );
+      ).sanitized();
     } catch (_) {
       return null;
     }

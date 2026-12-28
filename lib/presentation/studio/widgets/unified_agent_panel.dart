@@ -34,6 +34,7 @@ import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_rich_text_editor.dart';
+import '../../../core/widgets/antic_toast.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_repository.dart';
 import '../../../domain/agent/agent_types.dart';
@@ -42,9 +43,15 @@ import '../../../domain/model/interaction_contract.dart';
 import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_specification.dart';
 import '../../../domain/playground/playground_tools.dart';
+import '../../../domain/runtime/host_runtime_suite.dart';
+import '../../../domain/speech/speech_routing.dart';
+import '../../../domain/speech/speech_types.dart';
+import '../../../domain/usage/usage_entities.dart';
 import '../../../domain/workspace/deployment.dart';
+import '../../../domain/workspace/workspace.dart';
 import '../../../infrastructure/agent/knowledge_indexer.dart';
 import '../../../infrastructure/agent/mcp_client_service.dart';
+import '../../../infrastructure/model/attachment_processor.dart';
 import '../../../infrastructure/model/model_provider_gateway.dart';
 import '../../../infrastructure/platform/clipboard_image_service.dart';
 import '../../../infrastructure/playground/playground_tool_executor.dart';
@@ -52,11 +59,13 @@ import 'agent_capability_sections.dart';
 import 'agent_config_sections.dart';
 import 'agent_triggers_section.dart';
 import 'antic_activity_and_diff_viewer.dart';
+import 'antic_media_widgets.dart';
 import 'icon_picker_dialog.dart';
 import 'live_voice_bar.dart';
 import 'model_info_panel.dart';
 import 'rich_message_renderer.dart';
 import 'shared_chat_widgets.dart';
+import 'usage_widgets.dart';
 
 /// Unified, IDE-inspector-grade Agent Panel combining:
 /// - **Chat** tab (history, Mixed/Human/Agent filters, streaming indicator,
@@ -388,6 +397,29 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
     final pos = _minimizedDragPos ?? snapped;
     final openCount = widget.panelState.openAgentIds.length;
 
+    void commitMinimizedDrag() {
+      final cur = _minimizedDragPos;
+      if (cur == null) return;
+      final cx = cur.dx + sz / 2;
+      final cy = cur.dy + sz / 2;
+      final dLeft = cx;
+      final dRight = w - cx;
+      final dTop = cy;
+      final dBottom = h - cy;
+      final minD = [dLeft, dRight, dTop, dBottom].reduce((a, b) => a < b ? a : b);
+      final nextEdge = minD == dTop
+          ? SidebarDockSide.top
+          : minD == dBottom
+          ? SidebarDockSide.bottom
+          : minD == dRight
+          ? SidebarDockSide.right
+          : SidebarDockSide.left;
+      setState(() {
+        _minimizedEdge = nextEdge;
+        _minimizedDragPos = null;
+      });
+    }
+
     return AnimatedPositioned(
       duration: _minimizedDragPos == null ? AnticMotion.medium : Duration.zero,
       curve: AnticMotion.curve,
@@ -410,28 +442,8 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
               );
             });
           },
-          onPanEnd: (_) {
-            final cur = _minimizedDragPos ?? snapped;
-            final cx = cur.dx + sz / 2;
-            final cy = cur.dy + sz / 2;
-            final dLeft = cx;
-            final dRight = w - cx;
-            final dTop = cy;
-            final dBottom = h - cy;
-            final minD = [dLeft, dRight, dTop, dBottom]
-                .reduce((a, b) => a < b ? a : b);
-            final nextEdge = minD == dTop
-                ? SidebarDockSide.top
-                : minD == dBottom
-                ? SidebarDockSide.bottom
-                : minD == dRight
-                ? SidebarDockSide.right
-                : SidebarDockSide.left;
-            setState(() {
-              _minimizedEdge = nextEdge;
-              _minimizedDragPos = null;
-            });
-          },
+          onPanEnd: (_) => commitMinimizedDrag(),
+          onPanCancel: commitMinimizedDrag,
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
             child: Stack(
@@ -722,13 +734,16 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
                                 ),
                               ),
                               const SizedBox(width: 4),
-                              InkWell(
-                                key: ValueKey('panel-agent-tab-close-${a.id}'),
-                                onTap: () => widget.onCloseAgentTab?.call(a.id),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 12,
-                                  color: AnticColors.textMuted,
+                              Tooltip(
+                                message: 'Close ${a.name} tab',
+                                child: InkWell(
+                                  key: ValueKey('panel-agent-tab-close-${a.id}'),
+                                  onTap: () => widget.onCloseAgentTab?.call(a.id),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 12,
+                                    color: AnticColors.textMuted,
+                                  ),
                                 ),
                               ),
                             ],
@@ -740,27 +755,33 @@ class _UnifiedAgentPanelState extends ConsumerState<UnifiedAgentPanel> {
                 ),
               ),
               const SizedBox(width: 4),
-              InkWell(
-                onTap: () => scrollTabsBy(-140),
-                borderRadius: BorderRadius.circular(4),
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Icon(
-                    Icons.chevron_left_rounded,
-                    size: 15,
-                    color: AnticColors.textSecondary,
+              Tooltip(
+                message: 'Scroll tabs left',
+                child: InkWell(
+                  onTap: () => scrollTabsBy(-140),
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.chevron_left_rounded,
+                      size: 15,
+                      color: AnticColors.textSecondary,
+                    ),
                   ),
                 ),
               ),
-              InkWell(
-                onTap: () => scrollTabsBy(140),
-                borderRadius: BorderRadius.circular(4),
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Icon(
-                    Icons.chevron_right_rounded,
-                    size: 15,
-                    color: AnticColors.textSecondary,
+              Tooltip(
+                message: 'Scroll tabs right',
+                child: InkWell(
+                  onTap: () => scrollTabsBy(140),
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 15,
+                      color: AnticColors.textSecondary,
+                    ),
                   ),
                 ),
               ),
@@ -1172,6 +1193,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   static final Map<String, List<({String id, String prompt})>> _queuedByConv = {};
   static final Map<String, String> _streamingTextByConv = {};
   static final Map<String, String> _streamingReasoningByConv = {};
+  static final Map<String, String> _streamingMediaStatusByConv = {};
+  static final Map<String, String> _streamingMediaPartialByConv = {};
   static final Map<String, DateTime> _thinkingStartedAtByConv = {};
   static final Map<String, CancelToken> _cancelTokensByConv = {};
   static final Map<String, Set<String>> _activeConvsByAgent = {};
@@ -1196,6 +1219,12 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   String get _streamingReasoning => _activeConvId != null
       ? (_streamingReasoningByConv[_activeConvId] ?? '')
       : '';
+  String? get _streamingMediaStatus => _activeConvId != null
+      ? _streamingMediaStatusByConv[_activeConvId]
+      : null;
+  String? get _streamingMediaPartial => _activeConvId != null
+      ? _streamingMediaPartialByConv[_activeConvId]
+      : null;
   List<({String id, String prompt})> _queueFor(String convId) =>
       _queuedByConv.putIfAbsent(convId, () => <({String id, String prompt})>[]);
   List<({String id, String prompt})> get _queuedMessages =>
@@ -1205,8 +1234,64 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   static final Map<String, List<String>> _pendingSteersByConv = {};
   static final Map<String, String> _localTransportErrorByConv = {};
   Map<String, List<PlaygroundToolExecutionRecord>> _turnActivityByMsgId = {};
+  final List<PlaygroundAttachment> _stagedAttachments = [];
+  Map<String, List<PlaygroundAttachment>> _msgAttachmentsByMsgId = {};
   List<AnticChangeDiff>? _openDiffs;
   String? _focusedDiffId;
+
+  Future<Map<String, List<PlaygroundAttachment>>> _loadMsgAttachments(
+    String convId,
+  ) async {
+    try {
+      final raw = await _repo.readStudioPref(
+        widget.workspaceId,
+        'agent_msg_attachments_$convId',
+      );
+      if (raw == null || raw.trim().isEmpty) return const {};
+      final dec = jsonDecode(raw);
+      if (dec is! Map) return const {};
+      final out = <String, List<PlaygroundAttachment>>{};
+      for (final e in dec.entries) {
+        if (e.value is List) {
+          out[e.key.toString()] = [
+            for (final item in (e.value as List).whereType<Map>())
+              PlaygroundAttachment.fromJson(Map<String, dynamic>.from(item)),
+          ];
+        }
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _saveMsgAttachments(
+    String targetWsId,
+    String convId,
+    String msgId,
+    List<PlaygroundAttachment> attachments,
+  ) async {
+    if (attachments.isEmpty) return;
+    try {
+      final raw = await _repo.readStudioPref(
+        targetWsId,
+        'agent_msg_attachments_$convId',
+      );
+      final map = <String, dynamic>{};
+      if (raw != null && raw.trim().isNotEmpty) {
+        final dec = jsonDecode(raw);
+        if (dec is Map) {
+          map.addAll(Map<String, dynamic>.from(dec));
+        }
+      }
+      map[msgId] = [for (final a in attachments) a.toJson()];
+      await _repo.writeStudioPref(
+        targetWsId,
+        'agent_msg_attachments_$convId',
+        jsonEncode(map),
+      );
+    } catch (_) {}
+  }
 
   void _openDiffViewer(
     List<AnticChangeDiff> diffs, {
@@ -1438,11 +1523,13 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     try {
       final msgs = await _repo.listMessages(convId);
       final activity = await _loadTurnActivity(convId);
+      final msgAtts = await _loadMsgAttachments(convId);
       if (!mounted || _activeConvId != convId) return;
       final grew = msgs.length > _messages.length;
       setState(() {
         _messages = msgs;
         _turnActivityByMsgId = activity;
+        _msgAttachmentsByMsgId = msgAtts;
       });
       if (grew) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1470,6 +1557,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         _remoteActiveConvId = null;
         _messages = const [];
         _turnActivityByMsgId = const {};
+        _msgAttachmentsByMsgId = const {};
+        _stagedAttachments.clear();
         _openDiffs = null;
         _focusedDiffId = null;
         _showSettingsPopup = false;
@@ -1497,11 +1586,13 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   Future<void> _selectConversation(String id) async {
     final msgs = await _repo.listMessages(id);
     final activity = await _loadTurnActivity(id);
+    final msgAtts = await _loadMsgAttachments(id);
     if (!mounted) return;
     setState(() {
       _activeConvId = id;
       _messages = msgs;
       _turnActivityByMsgId = activity;
+      _msgAttachmentsByMsgId = msgAtts;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _messagesScrollCtrl.hasClients) {
@@ -1677,8 +1768,28 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     String? targetConvId,
   }) async {
     final text = (overridePrompt ?? _draftCtrl.text).trim();
-    if (text.isEmpty) return;
-    if (overridePrompt == null) _draftCtrl.clear();
+    final stagedSnapshot = overridePrompt == null
+        ? List<PlaygroundAttachment>.from(_stagedAttachments)
+        : const <PlaygroundAttachment>[];
+    if (text.isEmpty && stagedSnapshot.isEmpty) return;
+    final activeUserNameEarly = ref.read(appPrefsProvider).displayName;
+    final openingGreeting = _messages.isEmpty
+        ? AnticChatWelcomeView.cachedGreetingText(
+            cacheKey:
+                'ag:${widget.workspaceId}:${widget.agent.id}:${_activeConvId ?? 'new'}',
+            userName: activeUserNameEarly,
+            subjectName: widget.agent.name,
+          )
+        : null;
+    AnticChatWelcomeView.invalidateCachePrefix(
+      'ag:${widget.workspaceId}:${widget.agent.id}:',
+    );
+    if (overridePrompt == null) {
+      _draftCtrl.clear();
+      if (_stagedAttachments.isNotEmpty) {
+        setState(() => _stagedAttachments.clear());
+      }
+    }
     // Capture immutable turn context + Riverpod dependencies BEFORE any await
     // so tab switches or unmounting never mutate the wrong agent or throw StateError.
     final targetAgent = widget.agent;
@@ -1707,6 +1818,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       workspaceSpeechControllerProvider(targetWsId).notifier,
     );
     final studioCtrl = ref.read(studioControllerProvider(targetWsId).notifier);
+    final usageRepo = ref.read(usageRepositoryProvider);
+    final usageService = ref.read(aiUsageServiceProvider);
+    final usageRefresh = ref.read(usageRefreshTickProvider.notifier);
     final onStatusCb = widget.onExecutionStatusChanged;
     final onDelegateCb = widget.onDelegateToChild;
 
@@ -1723,7 +1837,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     // On Flutter Web connected to a Desktop Host (`hostExecution: true`),
     // delegate execution to the Host so agent reasoning & tools run 100%
     // locally on Desktop without ever stopping on browser network drops.
-    if (kIsWeb) {
+    if (kIsWeb && stagedSnapshot.isEmpty) {
       final ws = await wsRepo.findById(targetWsId).catchError((_) => null);
       if (await HostExecutionClient.supportsHostExecution(
         prefsStore: prefsStore,
@@ -1781,15 +1895,19 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         _activeConvId = convId;
       }
     }
+    final userMsgId = _uuid.v4();
     await _repo.addMessage(
       AgentMessage(
-        id: _uuid.v4(),
+        id: userMsgId,
         conversationId: convId,
         role: 'user',
         content: text,
         createdAt: DateTime.now(),
       ),
     );
+    if (stagedSnapshot.isNotEmpty) {
+      await _saveMsgAttachments(targetWsId, convId, userMsgId, stagedSnapshot);
+    }
     if (mounted) {
       ref.invalidate(agentResourcesProvider(targetAgent.id));
       if (_activeConvId == convId && widget.agent.id == targetAgent.id) {
@@ -1912,6 +2030,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       );
 
       final convMessages = await _repo.listMessages(convId);
+      final convAttachments = await _loadMsgAttachments(convId);
       final mentionRefs = <AnticChatMentionRef>[
         for (final a in allAgentsSnapshot)
           AnticChatMentionRef(
@@ -1945,20 +2064,38 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             summary: '${mcp.endpoint} (${mcp.transport}, enabled=${mcp.enabled})',
           ),
       ];
-      final interactionMessages = convMessages
-          .where((m) => m.role != 'error')
-          .map(
-            (m) => m.role == 'assistant'
-                ? AnticInteractionMessage.agent(m.content)
-                : AnticInteractionMessage.human(
-                    AnticSlashCommandExpander.expandForModel(
-                      m.content,
-                      skills: res.skills,
-                      mentions: mentionRefs,
-                    ),
-                  ),
-          )
-          .toList(growable: false);
+      final nonErrorMsgs = convMessages.where((m) => m.role != 'error').toList();
+      final interactionMessages = <AnticInteractionMessage>[
+        if (nonErrorMsgs.length == 1 &&
+            openingGreeting != null &&
+            openingGreeting.trim().isNotEmpty)
+          AnticInteractionMessage.agent(openingGreeting.trim()),
+      ];
+      for (final m in nonErrorMsgs) {
+        if (m.role == 'assistant') {
+          interactionMessages.add(AnticInteractionMessage.agent(m.content));
+          continue;
+        }
+        final expanded = AnticSlashCommandExpander.expandForModel(
+          m.content,
+          skills: res.skills,
+          mentions: mentionRefs,
+        );
+        final atts = convAttachments[m.id] ?? const <PlaygroundAttachment>[];
+        if (atts.isEmpty) {
+          interactionMessages.add(AnticInteractionMessage.human(expanded));
+          continue;
+        }
+        final parts = await AttachmentProcessor.buildContentParts(
+          promptText: expanded.trim().isNotEmpty
+              ? expanded
+              : 'Inspect the attached file(s).',
+          attachments: atts,
+        );
+        interactionMessages.add(
+          AnticInteractionMessage(role: AnticMessageRole.human, parts: parts),
+        );
+      }
 
       final fallbackModel = (res.brain.fallbackModelId != null
               ? hub.models
@@ -1991,52 +2128,74 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         }
       }
 
-      computerExecutor = !kIsWeb
-          ? PlaygroundToolExecutor(
-              workspaceId: targetWsId,
-              workspaceRootPath: wsRoot,
-              retrievalService: retrievalService,
-              onSetConversationTitle: (newTitle) =>
-                  _renameConversationById(convId!, newTitle),
-            )
-          : null;
+      computerExecutor = PlaygroundToolExecutor(
+        workspaceId: targetWsId,
+        workspaceRootPath: wsRoot,
+        retrievalService: retrievalService,
+        onSetConversationTitle: (newTitle) =>
+            _renameConversationById(convId!, newTitle),
+        remoteHostResolver: kIsWeb
+            ? () async {
+                final origin = hostPanelSync.isActive
+                    ? hostPanelSync.serverRoot
+                    : (ws != null && ws.location.trim().isNotEmpty
+                        ? (Uri.tryParse(ws.location.trim())?.origin ?? '')
+                        : '');
+                if (origin.isEmpty) return null;
+                final tok = await RemoteProxyResolver.resolveAuthToken(
+                  prefsStore: prefsStore,
+                  workspace: ws,
+                  serverOrigin: origin,
+                );
+                return (origin: origin, token: tok);
+              }
+            : null,
+      );
 
-      Future<bool> promptApproval(ToolApprovalRequest req) async {
-        if (!mounted) return false;
-        final approved = await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => AlertDialog(
-            backgroundColor: AnticColors.obsidian,
-            title: Text(
-              req.summary,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: AnticColors.textPrimary,
+      Future<void> approvalQueue = Future<void>.value();
+      Future<bool> promptApproval(ToolApprovalRequest req) {
+        final completer = Completer<bool>();
+        approvalQueue = approvalQueue.catchError((_) {}).then((_) async {
+          if (!mounted) {
+            completer.complete(false);
+            return;
+          }
+          final approved = await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: AnticColors.obsidian,
+              title: Text(
+                req.summary,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AnticColors.textPrimary,
+                ),
               ),
+              content: Text(
+                '${targetAgent.name} wants to run "${req.toolName}":\n\n${req.detail}',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: AnticColors.textSecondary,
+                  height: 1.45,
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Deny'),
+                ),
+                AnticButton(
+                  label: 'Approve',
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                ),
+              ],
             ),
-            content: Text(
-              '${targetAgent.name} wants to run "${req.toolName}":\n\n${req.detail}',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: AnticColors.textSecondary,
-                height: 1.45,
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Deny'),
-              ),
-              AnticButton(
-                label: 'Approve',
-                onPressed: () => Navigator.of(ctx).pop(true),
-              ),
-            ],
-          ),
-        );
-        return approved ?? false;
+          );
+          completer.complete(approved ?? false);
+        });
+        return completer.future;
       }
 
       final mcpClient = McpClientService(
@@ -2045,15 +2204,32 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           final origin = ws != null && ws.location.trim().isNotEmpty
               ? (Uri.tryParse(ws.location.trim())?.origin ?? '')
               : '';
-          final tok = await RemoteProxyResolver.resolveAuthToken(
+          final isRemoteWs = ws != null && ws.isRemote;
+          final preferLocal = await RemoteProxyResolver.preferLocalDeviceRuntime(
             prefsStore: prefsStore,
-            workspace: ws,
-            serverOrigin: origin,
+            workspaceId: targetWsId,
+            isRemoteWorkspace: isRemoteWs,
           );
+          final customRemote = (!isRemoteWs && !preferLocal)
+              ? await RemoteProxyResolver.readCustomRemoteHost(
+                  prefsStore: prefsStore,
+                  workspaceId: targetWsId,
+                )
+              : (origin: '', token: '');
+          final tok = customRemote.token.isNotEmpty
+              ? customRemote.token
+              : await RemoteProxyResolver.resolveAuthToken(
+                  prefsStore: prefsStore,
+                  workspace: ws,
+                  serverOrigin:
+                      customRemote.origin.isNotEmpty ? customRemote.origin : origin,
+                );
           final resolved = RemoteProxyResolver.resolveUrl(
             rawUrl,
             workspace: ws,
             authToken: tok,
+            preferLocalDevice: preferLocal,
+            customRemoteOrigin: customRemote.origin,
           );
           return (url: resolved.endpointUrl, headers: resolved.headers);
         },
@@ -2068,6 +2244,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         prefsStore: prefsStore,
         triggerStore: triggerStore,
         runtimeManager: runtimeManager,
+        runtimeProvisioner: ref.read(hostRuntimeProvisionerProvider),
         modelGateway: gateway,
         modelAcquisition: modelAcq,
         mcpClient: mcpClient,
@@ -2075,6 +2252,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         hostPanelSync: hostPanelSync,
         localHostController: localHostCtrl,
         speechController: speechCtrl,
+        usageRepo: usageRepo,
+        usageService: usageService,
         onGenerateMedia: ws == null
             ? null
             : ({
@@ -2084,30 +2263,63 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                 width,
                 height,
                 task = MediaGenerationTask.textToImage,
+                steps,
+                cfgScale,
+                seed,
+                batchSize,
+                denoiseStrength,
+                durationSeconds,
+                fps,
+                inputImagePath,
+                backend,
+                endpointUrl,
+                checkpointName,
               }) {
                 final targetM = hub.models
                     .where((m) => m.id == modelId)
                     .firstOrNull;
-                final endpoint = targetM?.providerConnectionId != null
-                    ? (hub.providers
-                              .where((p) => p.id == targetM!.providerConnectionId)
-                              .firstOrNull
-                              ?.endpointUrl ??
-                          'http://127.0.0.1:18420')
-                    : 'http://127.0.0.1:18420';
+                final resolvedEndpoint =
+                    (endpointUrl != null && endpointUrl.trim().isNotEmpty)
+                        ? endpointUrl.trim()
+                        : (targetM?.providerConnectionId != null
+                              ? (hub.providers
+                                        .where(
+                                          (p) =>
+                                              p.id ==
+                                              targetM!.providerConnectionId,
+                                        )
+                                        .firstOrNull
+                                        ?.endpointUrl ??
+                                    'http://127.0.0.1:18420')
+                              : 'http://127.0.0.1:18420');
                 return modelHubCtrl.generateMedia(
                   workspace: ws,
                   modelId: modelId,
                   request: MediaGenerationRequest(
-                    endpointUrl: endpoint,
-                    checkpointName: targetM?.localPath.isNotEmpty == true
-                        ? targetM!.localPath
-                        : (targetM?.modelIdentifier ?? modelId),
+                    endpointUrl: resolvedEndpoint,
+                    checkpointName:
+                        (checkpointName != null &&
+                            checkpointName.trim().isNotEmpty)
+                        ? checkpointName.trim()
+                        : (targetM?.localPath.isNotEmpty == true
+                              ? targetM!.localPath
+                              : (targetM?.modelIdentifier ?? modelId)),
                     prompt: prompt,
                     negativePrompt: negativePrompt ?? '',
                     task: task,
+                    backend:
+                        backend ??
+                        MediaGenerationBackendKind.anticManagedDiffusers,
                     width: width ?? 1024,
                     height: height ?? 1024,
+                    steps: steps ?? 20,
+                    cfgScale: cfgScale ?? 7.0,
+                    seed: seed,
+                    batchSize: batchSize ?? 1,
+                    denoiseStrength: denoiseStrength ?? 0.75,
+                    durationSeconds: durationSeconds ?? 2,
+                    fps: fps ?? 8,
+                    inputImagePath: inputImagePath,
                   ),
                 );
               },
@@ -2126,6 +2338,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             WorkspaceSyncBus.instance.notifyRemoteApplied(targetWsId);
           } else if (area == 'speech') {
             WorkspaceSyncBus.instance.notifyRemoteApplied(targetWsId);
+          } else if (area == 'usage') {
+            usageRefresh.bump();
+            WorkspaceSyncBus.instance.notifyRemoteApplied(targetWsId);
           } else if (area == 'app_prefs') {
             WorkspaceSyncBus.instance.emitHostPrefsChanged();
             WorkspaceSyncBus.instance.notifyRemoteHostPrefsApplied();
@@ -2143,6 +2358,11 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         toolExecutor: BuiltinAgentToolExecutor(_repo),
         repo: _repo,
       );
+      final currentConvTitle = res.conversations
+              .where((c) => c.id == convId)
+              .firstOrNull
+              ?.title ??
+          '${targetAgent.name} Chat';
       final turn = await execLayer.runTurn(
         agent: targetAgent,
         model: matchedModel,
@@ -2156,6 +2376,12 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         mcpClient: mcpClient,
         cancelToken: cancelToken,
         platformBridge: platformBridge,
+        usageService: usageService,
+        taskId: convId,
+        taskTitle: currentConvTitle,
+        taskCategory: 'agent_chat',
+        availableModels: hub.models,
+        availableProviders: hub.providers,
         onStreamEvent: (ev) {
           if (cancelToken.isCancelled) return;
           if (ev.type == AnticStreamEventType.reasoningReset) {
@@ -2163,6 +2389,22 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             _thinkingStartedAtByConv[convId] = DateTime.now();
             _streamUpdates.add(convId);
             relayLiveStream();
+            return;
+          }
+          if (ev.type == AnticStreamEventType.mediaGenerating) {
+            _streamingMediaStatusByConv[convId!] =
+                ev.text.isNotEmpty ? ev.text : 'Generating image…';
+            if (ev.mediaImage?.base64Data != null &&
+                ev.mediaImage!.base64Data!.isNotEmpty) {
+              _streamingMediaPartialByConv[convId] = ev.mediaImage!.base64Data!;
+            }
+            _streamUpdates.add(convId);
+            return;
+          }
+          if (ev.type == AnticStreamEventType.mediaGenerated) {
+            _streamingMediaStatusByConv.remove(convId);
+            _streamingMediaPartialByConv.remove(convId);
+            _streamUpdates.add(convId!);
             return;
           }
           if (ev.text.isEmpty) return;
@@ -2234,6 +2476,24 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           role: 'assistant',
           content: reply,
           createdAt: DateTime.now(),
+        ),
+      );
+      if (turn.recordedUsageIds.isNotEmpty) {
+        await usageService.linkRecordsToMessage(
+          recordIds: turn.recordedUsageIds,
+          messageId: assistantMsgId,
+          taskTitle: currentConvTitle,
+        );
+        try {
+          usageRefresh.bump();
+        } catch (_) {}
+      }
+      unawaited(
+        speechCtrl.notifyVoiceAssistantTurnComplete(
+          targetKey: 'agent:${targetAgent.id}',
+          messageId: assistantMsgId,
+          text: reply,
+          agentId: targetAgent.id,
         ),
       );
       if (turn.toolRecords.isNotEmpty) {
@@ -2350,6 +2610,8 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
       }
       _streamingTextByConv.remove(convId);
       _streamingReasoningByConv.remove(convId);
+      _streamingMediaStatusByConv.remove(convId);
+      _streamingMediaPartialByConv.remove(convId);
       _liveToolsByConv.remove(convId);
       _thinkingStartedAtByConv.remove(convId);
       relayLiveStream(done: true);
@@ -2413,28 +2675,13 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     if (kIsWeb) return;
     final path = await ClipboardImageService.readImageToTempFile();
     if (path == null || !mounted) return;
-    final name = path.split(RegExp(r'[/\\]')).last;
-    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : 'png';
-    final bytes = await File(path).length();
-    final sizeLabel = bytes >= 1024 * 1024
-        ? '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB'
-        : '${(bytes / 1024).toStringAsFixed(1)} KB';
-    await _repo.saveKnowledgeFile(
-      AgentKnowledgeFile(
-        id: _uuid.v4(),
-        agentId: widget.agent.id,
-        name: name,
-        sourceType: ext,
-        sizeLabel: sizeLabel,
-        indexed: false,
-      ),
-    );
-    if (!mounted) return;
-    ref.invalidate(agentResourcesProvider(widget.agent.id));
-    final prefix = _draftCtrl.text.trim();
-    _draftCtrl.text = prefix.isEmpty
-        ? '[Attached: $name] '
-        : '$prefix [Attached: $name]';
+    try {
+      final att = await AttachmentProcessor.processFile(filePath: path);
+      if (!mounted) return;
+      setState(() => _stagedAttachments.add(att));
+    } catch (e) {
+      if (mounted) AnticToast.showError(context, '$e', title: 'Attachment');
+    }
   }
 
   Future<void> _attachFolderReference() async {
@@ -2537,32 +2784,44 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         .pickFiles(allowMultiple: true);
     if (files.isEmpty || !mounted) return;
     final agentId = widget.agent.id;
+    final added = <PlaygroundAttachment>[];
     for (final f in files) {
-      final result = await KnowledgeIndexer.indexFile(
-        f.path,
-        bytes: f.bytes,
-        fileName: f.name,
-      );
-      if (!mounted) return;
-      await _repo.saveKnowledgeFile(
-        AgentKnowledgeFile(
-          id: _uuid.v4(),
-          agentId: agentId,
-          name: f.name,
-          sourceType: f.extension,
-          sizeLabel: f.formattedSize,
-          indexed: result.indexed,
+      PlaygroundAttachment? att;
+      try {
+        att = await AttachmentProcessor.processFile(
           filePath: f.path,
-          contentExcerpt: result.excerpt,
-          indexError: result.error,
-        ),
-      );
+          bytes: f.bytes,
+          fileName: f.name,
+        );
+        added.add(att);
+      } catch (_) {}
+      if (att == null || att.kind != PlaygroundAttachmentKind.image) {
+        final result = await KnowledgeIndexer.indexFile(
+          f.path,
+          bytes: f.bytes,
+          fileName: f.name,
+        );
+        if (!mounted) return;
+        await _repo.saveKnowledgeFile(
+          AgentKnowledgeFile(
+            id: _uuid.v4(),
+            agentId: agentId,
+            name: f.name,
+            sourceType: f.extension,
+            sizeLabel: f.formattedSize,
+            indexed: result.indexed,
+            filePath: f.path,
+            contentExcerpt: result.excerpt,
+            indexError: result.error,
+          ),
+        );
+      }
     }
     if (!mounted) return;
     ref.invalidate(agentResourcesProvider(agentId));
-    final tags = files.map((f) => '[Attached: ${f.name}]').join(' ');
-    final prefix = _draftCtrl.text.trim();
-    _draftCtrl.text = prefix.isEmpty ? '$tags ' : '$prefix $tags';
+    if (added.isNotEmpty) {
+      setState(() => _stagedAttachments.addAll(added));
+    }
   }
 
   List<AgentConversation> _filterConversations(List<AgentConversation> all) {
@@ -2585,6 +2844,23 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
   Widget build(BuildContext context) {
     final resAsync = ref.watch(agentResourcesProvider(widget.agent.id));
     final profileName = ref.watch(appPrefsProvider).displayName;
+    ref.listen<String?>(
+      workspaceSpeechControllerProvider(widget.agent.workspaceId)
+          .select((s) => s.lastError),
+      (prev, next) {
+        if (next != null && next.trim().isNotEmpty && next != prev && mounted) {
+          final spCtrl = ref.read(
+            workspaceSpeechControllerProvider(widget.agent.workspaceId).notifier,
+          );
+          AnticToast.showError(
+            context,
+            next,
+            title: 'Voice & Speech',
+            onDismiss: spCtrl.clearError,
+          );
+        }
+      },
+    );
 
     return resAsync.when(
       loading: () =>
@@ -2606,104 +2882,188 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             final transportBanner = _activeConvId != null
                 ? _localTransportErrorByConv[_activeConvId]
                 : null;
-            final chatColumn = Column(
+            final activeWs = ref
+                .watch(openedWorkspaceProvider(widget.workspaceId))
+                .asData
+                ?.value;
+            final hubModelsForThinking = ref
+                .watch(modelHubControllerProvider(widget.workspaceId))
+                .models;
+            final matchedThinkingModel = (res.brain.primaryModelId != null
+                    ? hubModelsForThinking
+                        .where((m) => m.id == res.brain.primaryModelId)
+                        .firstOrNull
+                    : null) ??
+                hubModelsForThinking
+                    .where(
+                      (m) =>
+                          m.modelIdentifier == res.brain.modelName ||
+                          m.name == res.brain.modelName,
+                    )
+                    .firstOrNull;
+            final thinkingModelId =
+                matchedThinkingModel?.modelIdentifier ?? res.brain.modelName;
+            final thinkingOpts = _reasoningOptionsForModel(thinkingModelId);
+            final activeThinkingOpt =
+                thinkingOpts.contains(res.brain.reasoningMode)
+                    ? res.brain.reasoningMode
+                    : (thinkingOpts.contains('Medium')
+                        ? 'Medium'
+                        : (thinkingOpts.contains('Standard')
+                            ? 'Standard'
+                            : (thinkingOpts.isNotEmpty
+                                ? thinkingOpts.first
+                                : '')));
+            final chatColumn = Stack(
               children: [
-                _buildChatToolbar(narrow, res),
-                const Divider(height: 1),
-                if (transportBanner != null && transportBanner.isNotEmpty)
-                  Container(
-                    margin: const EdgeInsets.fromLTRB(10, 6, 10, 2),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AnticColors.heritageGold.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: AnticColors.heritageGold.withValues(alpha: 0.45),
+                Column(
+                  children: [
+                    _buildChatToolbar(narrow, res),
+                    const Divider(height: 1),
+                    if (_activeConvId != null)
+                      AnticTaskUsageHeader(
+                        taskId: _activeConvId!,
+                        fallbackTitle: res.conversations
+                                .where((c) => c.id == _activeConvId)
+                                .firstOrNull
+                                ?.title ??
+                            '${widget.agent.name} Chat',
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.wifi_off_rounded,
-                          size: 14,
-                          color: AnticColors.heritageGold,
+                    if (transportBanner != null && transportBanner.isNotEmpty)
+                      Container(
+                        margin: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            transportBanner,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: AnticColors.textPrimary,
-                            ),
+                        decoration: BoxDecoration(
+                          color: AnticColors.heritageGold.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: AnticColors.heritageGold.withValues(alpha: 0.45),
                           ),
                         ),
-                        InkWell(
-                          onTap: () => setState(
-                            () => _localTransportErrorByConv.remove(
-                              _activeConvId,
-                            ),
-                          ),
-                          borderRadius: BorderRadius.circular(4),
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              Icons.close_rounded,
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.wifi_off_rounded,
                               size: 14,
-                              color: AnticColors.textMuted,
+                              color: AnticColors.heritageGold,
                             ),
-                          ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                transportBanner,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: AnticColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            Tooltip(
+                              message: 'Dismiss warning',
+                              child: InkWell(
+                                onTap: () => setState(
+                                  () => _localTransportErrorByConv.remove(
+                                    _activeConvId,
+                                  ),
+                                ),
+                                borderRadius: BorderRadius.circular(4),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(2),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 14,
+                                    color: AnticColors.textMuted,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-                Expanded(
-                  child: Stack(
-                    children: [
-                      Positioned.fill(child: _buildMessagesPane(profileName)),
-                      if (narrow && _narrowHistoryOpen)
-                        Positioned.fill(
-                          child: Row(
-                            children: [
-                              Container(
-                                width: (box.maxWidth * 0.68).clamp(180.0, 260.0),
-                                decoration: BoxDecoration(
-                                  color: AnticColors.surfaceInput,
-                                  border: Border(
-                                    right: BorderSide(
-                                      color: AnticColors.emeraldLine,
+                      ),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          Positioned.fill(child: _buildMessagesPane(profileName)),
+                          if (narrow && _narrowHistoryOpen)
+                            Positioned.fill(
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: (box.maxWidth * 0.68).clamp(180.0, 260.0),
+                                    decoration: BoxDecoration(
+                                      color: AnticColors.surfaceInput,
+                                      border: Border(
+                                        right: BorderSide(
+                                          color: AnticColors.emeraldLine,
+                                        ),
+                                      ),
+                                    ),
+                                    child: _buildHistoryPane(
+                                      filtered,
+                                      profileName,
+                                      onPicked: () => setState(
+                                        () => _narrowHistoryOpen = false,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                child: _buildHistoryPane(
-                                  filtered,
-                                  profileName,
-                                  onPicked: () => setState(
-                                    () => _narrowHistoryOpen = false,
+                                  Expanded(
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => setState(
+                                        () => _narrowHistoryOpen = false,
+                                      ),
+                                      child: ColoredBox(
+                                        color: AnticColors.barrier,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                ],
                               ),
-                              Expanded(
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () => setState(
-                                    () => _narrowHistoryOpen = false,
-                                  ),
-                                  child: ColoredBox(
-                                    color: AnticColors.barrier,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    _buildComposer(
+                      res,
+                      workspace: activeWs,
+                      reasoningOpts: thinkingOpts,
+                      activeReasoning: activeThinkingOpt,
+                    ),
+                  ],
                 ),
-                _buildComposer(res),
+                if (_showSettingsPopup && thinkingOpts.isNotEmpty) ...[
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _showSettingsPopup = false),
+                      child: const ColoredBox(color: Colors.transparent),
+                    ),
+                  ),
+                  Positioned(
+                    left: 44,
+                    bottom: 72,
+                    child: AnticThinkingEffortMenu(
+                      options: thinkingOpts,
+                      selectedOption: activeThinkingOpt,
+                      tooltipMessage:
+                          'Controls how deeply ${matchedThinkingModel?.name ?? (res.brain.modelName.isNotEmpty ? res.brain.modelName : widget.agent.name)} reasons before answering.',
+                      itemKeyBuilder: (opt) => ValueKey('agent-reasoning-$opt'),
+                      onSelected: (opt) async {
+                        setState(() => _showSettingsPopup = false);
+                        await _repo.saveBrain(
+                          res.brain.copyWith(reasoningMode: opt),
+                        );
+                        if (mounted) {
+                          ref.invalidate(
+                            agentResourcesProvider(widget.agent.id),
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                ],
               ],
             );
 
@@ -2902,9 +3262,12 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                       ),
                     ),
                   )
-                : ListView.builder(
-                    scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+                : AnticInfiniteScrollList(
+                    key: const ValueKey('agent-previous-chats-list'),
                     itemCount: conversations.length,
+                    pageSize: 25,
+                    cacheExtent: 160,
+                    resetKey: '${widget.agent.id}|${_filter.name}|${_searchCtrl.text}',
                     itemBuilder: (context, i) {
                       final c = conversations[i];
                       final active = c.id == _activeConvId;
@@ -2972,47 +3335,57 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                                   ],
                                 ),
                               ),
-                              InkWell(
-                                onTap: () => _renameAgentConversationDialog(c),
-                                borderRadius: BorderRadius.circular(4),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(3),
-                                  child: Icon(
-                                    Icons.edit_outlined,
-                                    size: 13,
-                                    color: AnticColors.textMuted,
+                              Tooltip(
+                                message: 'Rename conversation',
+                                child: InkWell(
+                                  onTap: () => _renameAgentConversationDialog(c),
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(3),
+                                    child: Icon(
+                                      Icons.edit_outlined,
+                                      size: 13,
+                                      color: AnticColors.textMuted,
+                                    ),
                                   ),
                                 ),
                               ),
-                              InkWell(
-                                onTap: () async {
-                                  final ok = await confirmAnticDelete(
-                                    context,
-                                    title: 'Delete Chat?',
-                                    message:
-                                        'Delete "${c.title}" and all its messages?',
-                                    confirmLabel: 'Delete',
-                                  );
-                                  if (ok) {
-                                    await _repo.deleteConversation(c.id);
-                                    if (_activeConvId == c.id && mounted) {
-                                      setState(() {
-                                        _activeConvId = null;
-                                        _messages = const [];
-                                      });
-                                    }
-                                    ref.invalidate(
-                                      agentResourcesProvider(widget.agent.id),
+                              Tooltip(
+                                message: 'Delete conversation',
+                                child: InkWell(
+                                  onTap: () async {
+                                    final ok = await confirmAnticDelete(
+                                      context,
+                                      title: 'Delete Chat?',
+                                      message:
+                                          'Delete "${c.title}" and all its messages?',
+                                      confirmLabel: 'Delete',
                                     );
-                                  }
-                                },
-                                borderRadius: BorderRadius.circular(4),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(3),
-                                  child: Icon(
-                                    Icons.delete_outline_rounded,
-                                    size: 13,
-                                    color: AnticColors.textMuted,
+                                    if (ok) {
+                                      _cancelTokensByConv
+                                          .remove(c.id)
+                                          ?.cancel('Conversation deleted');
+                                      _queuedByConv.remove(c.id);
+                                      await _repo.deleteConversation(c.id);
+                                      if (_activeConvId == c.id && mounted) {
+                                        setState(() {
+                                          _activeConvId = null;
+                                          _messages = const [];
+                                        });
+                                      }
+                                      ref.invalidate(
+                                        agentResourcesProvider(widget.agent.id),
+                                      );
+                                    }
+                                  },
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(3),
+                                    child: Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 13,
+                                      color: AnticColors.textMuted,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -3041,19 +3414,56 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         .asData
         ?.value;
     final modelLabel = (agentRes?.brain.modelName ?? '').trim();
+    final taskUsage = _activeConvId == null
+        ? null
+        : ref
+            .watch(
+              taskUsageSummaryProvider((
+                taskId: _activeConvId!,
+                fallbackTitle: '${widget.agent.name} Chat',
+              )),
+            )
+            .asData
+            ?.value;
+    final usageByMsgId = <String, List<AiUsageRecord>>{};
+    if (taskUsage != null) {
+      for (final rec in taskUsage.records) {
+        final mid = rec.messageId;
+        if (mid != null && mid.isNotEmpty) {
+          (usageByMsgId[mid] ??= []).add(rec);
+        }
+      }
+    }
 
+    final activeWs = ref
+        .watch(openedWorkspaceProvider(widget.workspaceId))
+        .asData
+        ?.value;
     final items = <AnticChatMessageItem>[
       for (final m in _messages)
         () {
           final turnTools = _turnActivityByMsgId[m.id] ?? const [];
+          final msgUsage = usageByMsgId[m.id] ?? const <AiUsageRecord>[];
+          final msgAtts = _msgAttachmentsByMsgId[m.id] ?? const [];
           return AnticChatMessageItem(
             id: m.id,
             role: m.role,
             content: m.content,
             modelLabel: modelLabel,
+            userTopWidget: m.role == 'user' && msgAtts.isNotEmpty
+                ? AnticMessageAttachmentsStrip(
+                    attachments: msgAtts,
+                    workspace: activeWs,
+                  )
+                : null,
             isSpeaking: sp.activeSpeakingMessageId == m.id && sp.isSpeaking,
+            playbackDebugMeta:
+                sp.routingConfig.showPlaybackDebugTag &&
+                        sp.activePlaybackMeta?.messageId == m.id
+                    ? sp.activePlaybackMeta
+                    : null,
             ttsTooltip:
-                'Read aloud (${sp.defaultTtsConnection?.name ?? 'TTS'})',
+                'Read aloud (${sp.defaultTtsConnection?.name ?? 'Adaptive TTS'})',
             onSpeak: sp.isVoiceEnabled
                 ? () => spCtrl.speakMessage(
                       messageId: m.id,
@@ -3062,6 +3472,9 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                     )
                 : null,
             onStopSpeaking: spCtrl.stopSpeaking,
+            usageWidget: msgUsage.isNotEmpty
+                ? AnticMessageUsageBadge(records: msgUsage)
+                : null,
             assistantTopWidget: turnTools.isNotEmpty
                 ? AnticTurnActivityBlock(
                     records: turnTools,
@@ -3082,10 +3495,20 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         }(),
     ];
 
-    final hasAvailableModels = ref
-        .watch(modelHubControllerProvider(widget.workspaceId))
-        .models
-        .isNotEmpty;
+    final hubState = ref.watch(modelHubControllerProvider(widget.workspaceId));
+    final hasAvailableModels = hubState.models.isNotEmpty;
+    final agentBoundModel = (agentRes?.brain.primaryModelId != null
+            ? hubState.models
+                .where((m) => m.id == agentRes!.brain.primaryModelId)
+                .firstOrNull
+            : null) ??
+        hubState.models
+            .where(
+              (m) =>
+                  m.modelIdentifier == agentRes?.brain.modelName ||
+                  m.name == agentRes?.brain.modelName,
+            )
+            .firstOrNull;
     final activeSkillSlugs = {
       for (final s in (agentRes?.skills ?? const <AgentSkill>[]).where((s) => s.enabled))
         AnticSlashCommandExpander.slugify(s.name),
@@ -3101,6 +3524,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             'ag:${widget.workspaceId}:${widget.agent.id}:${_activeConvId ?? 'new'}',
         userName: ref.watch(appPrefsProvider).displayName,
         subjectName: widget.agent.name,
+        modelLabel: modelLabel,
         recentConversationTitles: [
           for (final c in agentRes?.conversations ?? const []) c.title,
         ],
@@ -3108,6 +3532,7 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
             ? (cancel, onUpdate) => ref
                 .read(modelHubControllerProvider(widget.workspaceId).notifier)
                 .generateWelcomeGreeting(
+                  preferredModel: agentBoundModel,
                   userName: ref.read(appPrefsProvider).displayName,
                   subjectName: widget.agent.name,
                   recentTitles: [
@@ -3128,17 +3553,43 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
           : null,
       customStreamingBody:
           (_activeConvId != null &&
-                  (_liveToolsByConv[_activeConvId] ?? const []).isNotEmpty)
+                  ((_liveToolsByConv[_activeConvId] ?? const []).isNotEmpty ||
+                      _streamingMediaStatus != null))
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    AnticTurnActivityBlock(
-                      records: _liveToolsByConv[_activeConvId]!,
-                      isLive: true,
-                      onOpenDiff: _openDiffViewer,
-                      showPlanCard: false,
-                      showChangesCard: false,
-                    ),
+                    if ((_liveToolsByConv[_activeConvId] ?? const [])
+                        .isNotEmpty) ...[
+                      AnticTurnActivityBlock(
+                        records: _liveToolsByConv[_activeConvId]!,
+                        isLive: true,
+                        onOpenDiff: _openDiffViewer,
+                        showPlanCard: true,
+                        showChangesCard: false,
+                        liveTailWidget: _streamingText.trim().isEmpty &&
+                                _streamingMediaStatus == null &&
+                                !(_liveToolsByConv[_activeConvId] ?? const [])
+                                    .any(
+                                      (r) =>
+                                          r.status ==
+                                          ToolExecutionStatus.running,
+                                    )
+                            ? AnticThinkingAccordion(
+                                thinkingText: _streamingReasoning,
+                                isStreaming: true,
+                                startedAt:
+                                    _thinkingStartedAtByConv[_activeConvId],
+                              )
+                            : null,
+                      ),
+                    ],
+                    if (_streamingMediaStatus != null) ...[
+                      const SizedBox(height: 8),
+                      AnticMediaGenerationCard(
+                        statusText: _streamingMediaStatus!,
+                        partialBase64: _streamingMediaPartial,
+                      ),
+                    ],
                     if (_streamingReasoning.isNotEmpty &&
                         _streamingText.trim().isNotEmpty)
                       Padding(
@@ -3179,22 +3630,27 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         id.contains('claude-4') ||
         id.contains('sonnet-4') ||
         id.contains('opus-4')) {
-      return const ['Auto', 'Standard', 'Extended', 'Off'];
+      return const ['Auto', 'Standard', 'Extended'];
     }
     if (id.contains('gemini-2.5') ||
         id.contains('gemini-3') ||
         id.contains('qwen3') ||
         id.contains('deepseek-r1') ||
         id.contains('thinking')) {
-      return const ['Auto', 'Low', 'Medium', 'High', 'Off'];
+      return const ['Auto', 'Low', 'Medium', 'High'];
     }
     if (id.contains('qwq') || id.contains('reason')) {
-      return const ['Auto', 'Low', 'Medium', 'High', 'Off'];
+      return const ['Auto', 'Low', 'Medium', 'High'];
     }
     return const [];
   }
 
-  Widget _buildComposer(AgentResourcesBundle res) {
+  Widget _buildComposer(
+    AgentResourcesBundle res, {
+    Workspace? workspace,
+    required List<String> reasoningOpts,
+    required String activeReasoning,
+  }) {
     _draftCtrl.updateSkillSlugs([
       for (final s in res.skills.where((s) => s.enabled))
         AnticSlashCommandExpander.slugify(s.name),
@@ -3203,15 +3659,98 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
     final spCtrl = ref.read(
       workspaceSpeechControllerProvider(widget.workspaceId).notifier,
     );
-    if (sp.isRecording) {
-      return Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: AnticColors.surfaceRaised,
-          border: Border(top: BorderSide(color: AnticColors.hairline)),
+    final voiceTargetKey = 'agent:${widget.agent.id}';
+    if (sp.isVoiceSessionActive && sp.voiceSessionTargetKey == voiceTargetKey) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+        child: AnticLiveVoiceDock(
+          phase: sp.voiceSessionPhase,
+          muted: sp.voiceSessionMuted,
+          liveTranscript: sp.liveTranscript,
+          detectedLanguage: sp.detectedSttLanguage,
+          playbackDebugMeta: sp.routingConfig.showPlaybackDebugTag
+              ? sp.activePlaybackMeta
+              : null,
+          sttDebugMeta: sp.routingConfig.showPlaybackDebugTag
+              ? sp.activeSttMeta
+              : null,
+          audioLevels: sp.audioLevels,
+          controller: _draftCtrl,
+          onAttach: _attachReference,
+          onToggleMute: spCtrl.toggleVoiceSessionMute,
+          onEndSession: spCtrl.stopVoiceSession,
+          onSendTyped: () {
+            spCtrl.markVoiceSessionThinking(voiceTargetKey);
+            unawaited(_sendMessage());
+          },
         ),
+      );
+    }
+    if (sp.isTranscribing) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: AnticColors.surfaceRaised,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AnticColors.emeraldLine),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 15,
+                height: 15,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AnticColors.emerald,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Transcribing speech…',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AnticColors.textPrimary,
+                      ),
+                    ),
+                    if (sp.routingConfig.showPlaybackDebugTag &&
+                        sp.activeSttMeta != null)
+                      AnticSttDebugTag(
+                        meta: sp.activeSttMeta!,
+                        isActive: true,
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cancel transcription',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close_rounded, size: 16),
+                onPressed: spCtrl.cancelTranscription,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (sp.isRecording) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
         child: LiveVoiceBar(
           liveTranscript: sp.liveTranscript,
+          detectedLanguage: sp.detectedSttLanguage,
+          sttDebugMeta: sp.routingConfig.showPlaybackDebugTag
+              ? sp.activeSttMeta
+              : null,
           audioLevels: sp.audioLevels,
           onCancel: spCtrl.cancelRecording,
           onStop: () async {
@@ -3232,115 +3771,12 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
         ),
       );
     }
-    final reasoningOpts = _reasoningOptionsForModel(res.brain.modelName);
-    final activeReasoning = reasoningOpts.contains(res.brain.reasoningMode)
-        ? res.brain.reasoningMode
-        : (reasoningOpts.contains('Medium')
-            ? 'Medium'
-            : (reasoningOpts.contains('Standard')
-                ? 'Standard'
-                : (reasoningOpts.isNotEmpty ? reasoningOpts.first : null)));
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_showSettingsPopup && reasoningOpts.isNotEmpty) ...[
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceRaised,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AnticColors.emeraldLine),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        'Thinking Effort',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AnticColors.textPrimary,
-                        ),
-                      ),
-                      const Spacer(),
-                      InkWell(
-                        onTap: () => setState(() => _showSettingsPopup = false),
-                        borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.close_rounded,
-                            size: 15,
-                            color: AnticColors.textMuted,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final opt in reasoningOpts)
-                        InkWell(
-                          key: ValueKey('agent-reasoning-$opt'),
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () async {
-                            await _repo.saveBrain(
-                              res.brain.copyWith(reasoningMode: opt),
-                            );
-                            ref.invalidate(
-                              agentResourcesProvider(widget.agent.id),
-                            );
-                            if (mounted) {
-                              setState(() => _showSettingsPopup = false);
-                            }
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              color: opt == activeReasoning
-                                  ? AnticColors.emerald.withValues(alpha: 0.16)
-                                  : AnticColors.surfaceInput,
-                              border: Border.all(
-                                color: opt == activeReasoning
-                                    ? AnticColors.emerald
-                                    : AnticColors.hairline,
-                              ),
-                            ),
-                            child: Text(
-                              opt,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: opt == activeReasoning
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                                color: opt == activeReasoning
-                                    ? AnticColors.emerald
-                                    : AnticColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
           if (_queuedMessages.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
@@ -3430,20 +3866,23 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
               ),
             ),
           ],
-          if (_activeConvId != null)
-            () {
-              final livePlan = AnticChangeDiffEngine.extractLatestPlan(
-                _liveToolsByConv[_activeConvId] ?? const [],
-              );
-              if (livePlan.isEmpty) return const SizedBox.shrink();
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: AnticPlanChecklistCard(steps: livePlan),
-              );
-            }(),
+          if (sp.routingConfig.showPlaybackDebugTag &&
+              sp.activeSttMeta != null &&
+              sp.lastTranscription.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: AnticSttDebugTag(
+                  meta: sp.activeSttMeta!,
+                  isActive: false,
+                ),
+              ),
+            ),
           AnticChatComposer(
             inputKey: const ValueKey('panel-chat-input'),
             micKey: const ValueKey('agent-chat-mic'),
+            voiceSessionKey: const ValueKey('agent-chat-voice-mode'),
             stopKey: const ValueKey('panel-chat-stop'),
             sendKey: const ValueKey('panel-chat-send'),
             queueKey: const ValueKey('panel-chat-queue'),
@@ -3523,20 +3962,51 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                       await spCtrl.startRecording();
                     }
                   },
+            onVoiceSessionPressed: sp.isTranscribing
+                ? null
+                : () => unawaited(
+                      spCtrl.startVoiceSession(
+                        targetKey: voiceTargetKey,
+                        onUtterance: (spoken) =>
+                            _sendMessage(overridePrompt: spoken),
+                        onInterrupt: _stopStreaming,
+                      ),
+                    ),
             onStopPressed: _stopStreaming,
             onSend: _sendMessage,
+            topSlot: _stagedAttachments.isEmpty
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final att in _stagedAttachments)
+                          AnticAttachmentChip(
+                            attachment: att,
+                            workspace: workspace,
+                            onRemove: () => setState(
+                              () => _stagedAttachments.removeWhere(
+                                (a) => a.id == att.id,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
             leadingTrigger: reasoningOpts.isEmpty
                 ? null
                 : Tooltip(
-                    message: 'Thinking effort',
+                    message: _isSending
+                        ? 'Thinking effort (applies to next turn)'
+                        : 'Thinking effort',
                     child: InkWell(
                       key: const ValueKey('chat-reasoning-picker'),
                       borderRadius: BorderRadius.circular(8),
-                      onTap: _isSending
-                          ? null
-                          : () => setState(
-                                () => _showSettingsPopup = !_showSettingsPopup,
-                              ),
+                      onTap: () => setState(
+                        () => _showSettingsPopup = !_showSettingsPopup,
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
@@ -3548,19 +4018,17 @@ class _AgentPanelChatTabState extends ConsumerState<_AgentPanelChatTab> {
                             Icon(
                               Icons.psychology_outlined,
                               size: 14,
-                              color: activeReasoning != null &&
-                                      activeReasoning != 'Off'
+                              color: activeReasoning.isNotEmpty
                                   ? AnticColors.emerald
                                   : AnticColors.textMuted,
                             ),
                             const SizedBox(width: 5),
                             Text(
-                              'Thinking: ${activeReasoning ?? 'Off'}',
+                              'Thinking: ${activeReasoning.isNotEmpty ? activeReasoning : 'Medium'}',
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
-                                color: activeReasoning != null &&
-                                        activeReasoning != 'Off'
+                                color: activeReasoning.isNotEmpty
                                     ? AnticColors.textPrimary
                                     : AnticColors.textSecondary,
                               ),
@@ -3786,9 +4254,12 @@ class _AgentPanelConfigureTabState
         return LayoutBuilder(
           builder: (context, box) {
             final compact = box.maxWidth < 500;
-            final content = SingleChildScrollView(
-              padding: const EdgeInsets.all(Gap.md),
-              child: _buildSectionBody(res),
+            final content = AnticKeyboardScrollScope(
+              builder: (context, ctrl) => SingleChildScrollView(
+                controller: ctrl,
+                padding: const EdgeInsets.all(Gap.md),
+                child: _buildSectionBody(res),
+              ),
             );
 
             if (compact) {
@@ -4189,8 +4660,29 @@ class _AgentPanelConfigureTabState
     final spCtrl = ref.read(
       workspaceSpeechControllerProvider(widget.workspaceId).notifier,
     );
+    final localSuite = kIsWeb
+        ? null
+        : (ref.watch(hostRuntimeSuiteProvider).asData?.value ??
+              ref.read(hostRuntimeProvisionerProvider).snapshot);
     final ttsConns = sp.connections
-        .where((c) => c.kind.supportsTts)
+        .where((c) {
+          if (!c.enabled ||
+              !c.kind.supportsTts ||
+              !SpeechProviderKind.pickerOptions.contains(c.kind)) {
+            return false;
+          }
+          final localSpec = SpeechCatalog.findLocalByKind(c.kind);
+          if (localSpec != null && localSuite != null) {
+            final rtKind = HostRuntimeKind.tryFromWire(
+              localSpec.runtimeComponentWire,
+            );
+            if (rtKind != null &&
+                !localSuite.component(rtKind).status.isInstalled) {
+              return false;
+            }
+          }
+          return true;
+        })
         .toList(growable: false);
     final ov = sp.agentOverrides[widget.agent.id];
     final selectedConnId =

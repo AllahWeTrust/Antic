@@ -69,6 +69,8 @@ class HostPanelSyncController {
       return;
     }
     _active = true;
+    await pullAll();
+    if (!_active) return;
     await _prefsOutSub?.cancel();
     _prefsOutSub = WorkspaceSyncBus.instance.hostPrefsStream.listen((_) {
       if (!_active) return;
@@ -77,7 +79,6 @@ class HostPanelSyncController {
         if (_active) unawaited(_pushLocalPrefsToHost());
       });
     });
-    await pullAll();
     unawaited(_connectHostWebSocket());
   }
 

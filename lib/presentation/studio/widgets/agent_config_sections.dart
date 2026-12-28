@@ -7,6 +7,7 @@ import '../../../application/agent/agent_execution_layer.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../core/widgets/provider_logo.dart';
 import '../../../domain/agent/agent.dart';
@@ -1154,8 +1155,9 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
         else
           SizedBox(
             height: (filtered.length * 88.0).clamp(88.0, 420.0),
-            child: ListView.builder(
-              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+            child: AnticInfiniteScrollList(
+              pageSize: 25,
+              cacheExtent: 220,
               itemCount: filtered.length,
               itemBuilder: (context, idx) {
                 final m = filtered[idx];
@@ -1737,6 +1739,18 @@ class AgentPermissionsSection extends StatelessWidget {
             p.allowManualExecution,
             (v) => onSave(p.copyWith(allowManualExecution: v)),
           ),
+          _toggle(
+            'Scheduled execution (Triggers)',
+            'Permit scheduled/cron triggers to activate this agent autonomously.',
+            p.allowScheduledExecution,
+            (v) => onSave(p.copyWith(allowScheduledExecution: v)),
+          ),
+          _toggle(
+            'Event & webhook execution',
+            'Permit external events, webhooks, and conditions to activate this agent.',
+            p.allowEventExecution,
+            (v) => onSave(p.copyWith(allowEventExecution: v)),
+          ),
         ]),
       ],
     );
@@ -1847,8 +1861,9 @@ class _AgentActivitySectionState extends State<AgentActivitySection> {
         else
           SizedBox(
             height: (filtered.length * 76.0).clamp(76.0, 440.0),
-            child: ListView.builder(
-              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+            child: AnticInfiniteScrollList(
+              pageSize: 25,
+              cacheExtent: 220,
               itemCount: filtered.length,
               itemBuilder: (context, idx) => _buildLogTile(filtered[idx]),
             ),

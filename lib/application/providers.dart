@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../domain/agent/agent_repository.dart';
 import '../domain/media/media_generation.dart';
@@ -7,9 +10,12 @@ import '../domain/model/model_repository.dart';
 import '../domain/model/ollama_catalog.dart';
 import '../domain/platform/native_file_picker.dart';
 import '../domain/platform/tts_service.dart';
+import '../domain/runtime/host_runtime_suite.dart';
 import '../domain/runtime/managed_runtime.dart';
 import '../domain/speech/speech_entities.dart';
 import '../domain/speech/speech_repository.dart';
+import '../domain/speech/speech_types.dart';
+import '../domain/usage/usage_entities.dart';
 import '../domain/workspace/local_workspace_storage.dart';
 import '../domain/workspace/remote_workspace_gateway.dart';
 import '../domain/workspace/server_address.dart';
@@ -25,12 +31,14 @@ import '../infrastructure/network/http_client.dart';
 import '../infrastructure/platform/file_selector_adapter.dart';
 import '../infrastructure/platform/platform_tts_service.dart';
 import '../infrastructure/playground/conversation_retrieval_service.dart';
+import '../infrastructure/runtime/host_runtime_provisioner.dart';
 import '../infrastructure/runtime/managed_runtime_manager.dart';
 import '../infrastructure/speech/audio_io_services.dart';
 import '../infrastructure/speech/speech_gateway.dart';
 import 'agent/agent_trigger_engine.dart';
 import 'app_prefs_provider.dart';
 import 'server/remote_proxy_resolver.dart';
+import 'usage/ai_usage_service.dart';
 import 'workspace/workspace_service.dart';
 
 /// Ports bound by the composition root (`lib/app/bootstrap.dart`).
@@ -91,15 +99,41 @@ final modelProviderGatewayProvider = Provider<ModelProviderGateway>(
           origin = parseServerAddress(ws.location).origin;
         } catch (_) {}
       }
-      final token = await RemoteProxyResolver.resolveAuthToken(
-        prefsStore: ref.read(appPrefsStoreProvider),
-        workspace: ws,
-        serverOrigin: origin,
+      final prefsStore = ref.read(appPrefsStoreProvider);
+      final isRemoteWs = ws != null && ws.isRemote;
+      final preferLocal = await RemoteProxyResolver.preferLocalDeviceRuntime(
+        prefsStore: prefsStore,
+        workspaceId: provider.workspaceId,
+        isRemoteWorkspace: isRemoteWs,
       );
+      var customRemoteOrigin = '';
+      var token = '';
+      if (!isRemoteWs && !preferLocal) {
+        final custom = await RemoteProxyResolver.readCustomRemoteHost(
+          prefsStore: prefsStore,
+          workspaceId: provider.workspaceId,
+        );
+        customRemoteOrigin = custom.origin;
+        token = custom.token.isNotEmpty
+            ? custom.token
+            : await RemoteProxyResolver.resolveAuthToken(
+                prefsStore: prefsStore,
+                workspace: ws,
+                serverOrigin: customRemoteOrigin,
+              );
+      } else {
+        token = await RemoteProxyResolver.resolveAuthToken(
+          prefsStore: prefsStore,
+          workspace: ws,
+          serverOrigin: origin,
+        );
+      }
       final resolved = RemoteProxyResolver.resolveProvider(
         provider,
         workspace: ws,
         authToken: token,
+        preferLocalDevice: preferLocal,
+        customRemoteOrigin: customRemoteOrigin,
       );
       return (
         provider: resolved.provider,
@@ -140,6 +174,33 @@ final managedRuntimeStateProvider = StreamProvider<ManagedRuntimeState>((ref) {
   return () async* {
     yield mgr.state;
     yield* mgr.stream;
+  }();
+});
+
+/// Shared host-level zero-external-setup runtime provisioner (Ollama,
+/// Diffusers, ComfyUI, Local Whisper STT, Local Piper TTS, FFmpeg, Cloudflared).
+final hostRuntimeProvisionerProvider = Provider<HostRuntimeProvisioner>((ref) {
+  final prov = HostRuntimeProvisioner(
+    resolveBaseDirectory: () async {
+      if (kIsWeb) return '';
+      final support = await getApplicationSupportDirectory();
+      return p.join(support.path, 'ANTIC');
+    },
+  );
+  ref.onDispose(() {
+    prov.dispose();
+  });
+  return prov;
+});
+
+final hostRuntimeSuiteProvider = StreamProvider<HostRuntimeSuiteSnapshot>((ref) {
+  final prov = ref.watch(hostRuntimeProvisionerProvider);
+  if (!kIsWeb) {
+    Future.microtask(() => prov.refreshAll());
+  }
+  return () async* {
+    yield prov.snapshot;
+    yield* prov.stream;
   }();
 });
 
@@ -327,6 +388,20 @@ class _InMemorySpeechRepository implements SpeechRepository {
       _conns.remove(connectionId);
 
   @override
+  Future<List<String>> listWorkspaceIdsUsingKind(
+    SpeechProviderKind kind, {
+    String? excludeWorkspaceId,
+  }) async => _conns.values
+      .where(
+        (c) =>
+            c.kind == kind &&
+            (excludeWorkspaceId == null || c.workspaceId != excludeWorkspaceId),
+      )
+      .map((c) => c.workspaceId)
+      .toSet()
+      .toList(growable: false);
+
+  @override
   Future<WorkspaceSpeechSettings> getSettings(String workspaceId) async =>
       _settings[workspaceId] ??
       WorkspaceSpeechSettings(workspaceId: workspaceId);
@@ -349,3 +424,123 @@ final workspaceServiceProvider = Provider<WorkspaceService>(
     clock: ref.watch(clockProvider),
   ),
 );
+
+final usageRepositoryProvider = Provider<UsageRepository>(
+  (_) => _InMemoryUsageRepository(),
+);
+
+class UsageRefreshNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state = state + 1;
+}
+
+final usageRefreshTickProvider = NotifierProvider<UsageRefreshNotifier, int>(
+  UsageRefreshNotifier.new,
+);
+
+final aiUsageServiceProvider = Provider<AiUsageService>(
+  (ref) => AiUsageService(
+    usageRepo: ref.watch(usageRepositoryProvider),
+    modelRepo: ref.watch(modelRepositoryProvider),
+    clock: ref.watch(clockProvider),
+  ),
+);
+
+class _InMemoryUsageRepository implements UsageRepository {
+  final Map<String, AiUsageRecord> _records = {};
+  final Map<String, ModelPricingRate> _rates = {};
+  final Map<String, UsageBudgetRule> _budgets = {};
+
+  @override
+  Future<void> saveUsageRecord(AiUsageRecord record) async =>
+      _records[record.id] = record;
+
+  @override
+  Future<void> linkRecordsToMessage({
+    required List<String> recordIds,
+    required String messageId,
+    String? taskTitle,
+  }) async {
+    for (final id in recordIds) {
+      final ex = _records[id];
+      if (ex != null) {
+        _records[id] = ex.copyWith(messageId: messageId, taskTitle: taskTitle);
+      }
+    }
+  }
+
+  @override
+  Future<List<AiUsageRecord>> listUsageRecords({
+    String? workspaceId,
+    String? taskId,
+    String? messageId,
+    String? modelId,
+    String? agentId,
+    bool? isLocal,
+    DateTime? from,
+    DateTime? to,
+    int? limit,
+    int offset = 0,
+  }) async {
+    var items = _records.values.where((r) {
+      if (workspaceId != null && workspaceId.isNotEmpty && r.workspaceId != workspaceId) {
+        return false;
+      }
+      if (taskId != null && taskId.isNotEmpty && r.taskId != taskId) return false;
+      if (messageId != null && messageId.isNotEmpty && r.messageId != messageId) {
+        return false;
+      }
+      if (modelId != null && modelId.isNotEmpty && r.modelId != modelId) return false;
+      if (agentId != null && agentId.isNotEmpty && r.agentId != agentId) return false;
+      if (isLocal != null && r.isLocal != isLocal) return false;
+      if (from != null && r.createdAt.isBefore(from)) return false;
+      if (to != null && r.createdAt.isAfter(to)) return false;
+      return true;
+    }).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    if (offset > 0) {
+      items = offset >= items.length ? const [] : items.sublist(offset);
+    }
+    if (limit != null && limit > 0 && items.length > limit) {
+      items = items.sublist(0, limit);
+    }
+    return items;
+  }
+
+  @override
+  Future<void> deleteUsageRecordsForWorkspace(String workspaceId) async {
+    _records.removeWhere((_, v) => v.workspaceId == workspaceId);
+  }
+
+  @override
+  Future<List<ModelPricingRate>> listPricingRates() async =>
+      _rates.values.toList()..sort((a, b) => b.effectiveFrom.compareTo(a.effectiveFrom));
+
+  @override
+  Future<void> savePricingRate(ModelPricingRate rate) async =>
+      _rates[rate.id] = rate;
+
+  @override
+  Future<void> deletePricingRate(String id) async => _rates.remove(id);
+
+  @override
+  Future<List<UsageBudgetRule>> listBudgetRules({String? workspaceId}) async =>
+      _budgets.values
+          .where(
+            (b) =>
+                workspaceId == null ||
+                workspaceId.isEmpty ||
+                b.workspaceId == workspaceId ||
+                b.workspaceId == '*',
+          )
+          .toList();
+
+  @override
+  Future<void> saveBudgetRule(UsageBudgetRule rule) async =>
+      _budgets[rule.id] = rule;
+
+  @override
+  Future<void> deleteBudgetRule(String id) async => _budgets.remove(id);
+}

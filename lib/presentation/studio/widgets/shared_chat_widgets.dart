@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -10,8 +11,679 @@ import '../../../application/chat/slash_command_expander.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
+import '../../../core/widgets/speech_provider_logo.dart';
+import '../../../domain/model/model_entities.dart';
 import '../../../domain/platform/native_file_picker.dart';
+import '../../../domain/speech/speech_routing.dart';
+import '../../../domain/workspace/workspace.dart';
+import 'remote_aware_image.dart';
 import 'rich_message_renderer.dart';
+
+/// Opens an Antigravity-style fullscreen zoomable lightbox (`- / 100% / +`)
+/// for any image [PlaygroundAttachment] (local file, remote workspace image,
+/// or data-URI pasted image).
+Future<void> showAnticAttachmentImageLightbox(
+  BuildContext context, {
+  required PlaygroundAttachment attachment,
+  Workspace? workspace,
+}) {
+  return showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.84),
+    builder: (ctx) => _AnticAttachmentImageLightboxDialog(
+      attachment: attachment,
+      workspace: workspace,
+    ),
+  );
+}
+
+Widget? _buildAttachmentImageWidget(
+  PlaygroundAttachment attachment, {
+  Workspace? workspace,
+  double? width,
+  double? height,
+  BoxFit fit = BoxFit.cover,
+}) {
+  if (attachment.path.startsWith('data:')) {
+    final comma = attachment.path.indexOf(',');
+    if (comma > 0) {
+      try {
+        return Image.memory(
+          base64Decode(attachment.path.substring(comma + 1)),
+          width: width,
+          height: height,
+          fit: fit,
+          errorBuilder: (_, _, _) => Icon(
+            Icons.image_outlined,
+            size: 22,
+            color: AnticColors.emerald,
+          ),
+        );
+      } catch (_) {}
+    }
+  }
+  if (workspace != null &&
+      RemoteAwareImage.canDisplay(attachment.path, workspace)) {
+    return RemoteAwareImage(
+      path: attachment.path,
+      workspace: workspace,
+      width: width,
+      height: height,
+      fit: fit,
+      fallbackHeight: height ?? 48,
+      fallbackIconSize: 20,
+    );
+  }
+  if (!kIsWeb &&
+      attachment.path.isNotEmpty &&
+      File(attachment.path).existsSync()) {
+    return Image.file(
+      File(attachment.path),
+      width: width,
+      height: height,
+      fit: fit,
+    );
+  }
+  return null;
+}
+
+class _AnticAttachmentImageLightboxDialog extends StatefulWidget {
+  const _AnticAttachmentImageLightboxDialog({
+    required this.attachment,
+    this.workspace,
+  });
+
+  final PlaygroundAttachment attachment;
+  final Workspace? workspace;
+
+  @override
+  State<_AnticAttachmentImageLightboxDialog> createState() =>
+      _AnticAttachmentImageLightboxDialogState();
+}
+
+class _AnticAttachmentImageLightboxDialogState
+    extends State<_AnticAttachmentImageLightboxDialog> {
+  final TransformationController _transformCtrl = TransformationController();
+  double _zoom = 1.0;
+
+  void _setZoom(double next) {
+    final clamped = next.clamp(0.5, 4.0);
+    setState(() {
+      _zoom = clamped;
+      _transformCtrl.value = Matrix4.diagonal3Values(clamped, clamped, 1.0);
+    });
+  }
+
+  @override
+  void dispose() {
+    _transformCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final img = _buildAttachmentImageWidget(
+      widget.attachment,
+      workspace: widget.workspace,
+      fit: BoxFit.contain,
+    );
+
+    return Dialog.fullscreen(
+      backgroundColor: Colors.transparent,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => Navigator.of(context).pop(),
+              child: const ColoredBox(color: Colors.transparent),
+            ),
+          ),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(32, 64, 32, 84),
+              child: InteractiveViewer(
+                transformationController: _transformCtrl,
+                minScale: 0.5,
+                maxScale: 4.0,
+                onInteractionUpdate: (_) {
+                  final s = _transformCtrl.value.getMaxScaleOnAxis();
+                  if ((s - _zoom).abs() > 0.02) {
+                    setState(() => _zoom = s.clamp(0.5, 4.0));
+                  }
+                },
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: img ??
+                      Container(
+                        width: 240,
+                        height: 180,
+                        color: AnticColors.obsidian,
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.image_outlined,
+                          size: 40,
+                          color: AnticColors.textMuted,
+                        ),
+                      ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 16,
+            right: 20,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.attachment.name.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(right: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AnticColors.obsidian.withValues(alpha: 0.88),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AnticColors.hairline),
+                    ),
+                    child: Text(
+                      widget.attachment.name,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AnticColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                Tooltip(
+                  message: 'Close preview (Esc)',
+                  child: InkWell(
+                    key: const ValueKey('attachment-lightbox-close'),
+                    onTap: () => Navigator.of(context).pop(),
+                    borderRadius: BorderRadius.circular(999),
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: AnticColors.obsidian.withValues(alpha: 0.92),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AnticColors.hairline),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: AnticColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 24,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AnticColors.obsidian.withValues(alpha: 0.94),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: AnticColors.emeraldLine),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      key: const ValueKey('attachment-lightbox-zoom-out'),
+                      tooltip: 'Zoom out',
+                      constraints: const BoxConstraints(),
+                      padding: const EdgeInsets.all(6),
+                      icon: Icon(
+                        Icons.remove_rounded,
+                        size: 16,
+                        color: AnticColors.textPrimary,
+                      ),
+                      onPressed: () => _setZoom(_zoom - 0.25),
+                    ),
+                    Tooltip(
+                      message: 'Reset to 100%',
+                      child: InkWell(
+                        key: const ValueKey('attachment-lightbox-zoom-reset'),
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => _setZoom(1.0),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            '${(_zoom * 100).round()}%',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('attachment-lightbox-zoom-in'),
+                      tooltip: 'Zoom in',
+                      constraints: const BoxConstraints(),
+                      padding: const EdgeInsets.all(6),
+                      icon: Icon(
+                        Icons.add_rounded,
+                        size: 16,
+                        color: AnticColors.textPrimary,
+                      ),
+                      onPressed: () => _setZoom(_zoom + 0.25),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shared DRY Antigravity-style attachment thumbnail / chip used in BOTH
+/// Model Playground and Agent Overview Chat composers.
+class AnticAttachmentChip extends StatelessWidget {
+  const AnticAttachmentChip({
+    super.key,
+    required this.attachment,
+    this.workspace,
+    this.onRemove,
+    this.roleBadgeLabel,
+    this.isRoleUnsupported = false,
+  });
+
+  final PlaygroundAttachment attachment;
+  final Workspace? workspace;
+  final VoidCallback? onRemove;
+  final String? roleBadgeLabel;
+  final bool isRoleUnsupported;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    if (attachment.kind == PlaygroundAttachmentKind.image) {
+      final thumb = _buildAttachmentImageWidget(
+        attachment,
+        workspace: workspace,
+        width: 48,
+        height: 48,
+        fit: BoxFit.cover,
+      );
+      final tip = roleBadgeLabel != null
+          ? '${attachment.name} (${attachment.formattedSize}) · $roleBadgeLabel — Click to enlarge'
+          : '${attachment.name} (${attachment.formattedSize}) — Click to enlarge';
+      return Tooltip(
+        message: tip,
+        child: SizedBox(
+          width: 52,
+          height: 52,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: 0,
+                bottom: 0,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => showAnticAttachmentImageLightbox(
+                      context,
+                      attachment: attachment,
+                      workspace: workspace,
+                    ),
+                    child: Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: AnticColors.surfaceRaised,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isRoleUnsupported
+                              ? AnticColors.warning
+                              : AnticColors.emeraldLine,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      alignment: Alignment.center,
+                      child: thumb ??
+                          Icon(
+                            Icons.image_outlined,
+                            size: 20,
+                            color: AnticColors.emerald,
+                          ),
+                    ),
+                  ),
+                ),
+              ),
+              if (onRemove != null)
+                Positioned(
+                  top: -2,
+                  right: -2,
+                  child: Tooltip(
+                    message: 'Remove attachment',
+                    child: InkWell(
+                      onTap: onRemove,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        width: 18,
+                        height: 18,
+                        decoration: BoxDecoration(
+                          color: AnticColors.obsidian,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AnticColors.hairline),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 11,
+                          color: AnticColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: AnticColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isRoleUnsupported
+              ? AnticColors.warning.withValues(alpha: 0.7)
+              : AnticColors.hairline,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            attachment.kind == PlaygroundAttachmentKind.audio
+                ? Icons.audiotrack_rounded
+                : Icons.description_outlined,
+            size: 16,
+            color: AnticColors.emerald,
+          ),
+          const SizedBox(width: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 160),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  attachment.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11),
+                ),
+                Text(
+                  roleBadgeLabel != null
+                      ? '${attachment.formattedSize} · $roleBadgeLabel'
+                      : attachment.formattedSize,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    color: isRoleUnsupported
+                        ? AnticColors.warning
+                        : roleBadgeLabel != null
+                            ? AnticColors.emerald
+                            : AnticColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (onRemove != null) ...[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Remove attachment',
+              child: InkWell(
+                onTap: onRemove,
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 14,
+                  color: AnticColors.textMuted,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Shared Antigravity-style floating Thinking Effort menu used identically in
+/// Model Playground (hover flyout) and Agent Overview Chat (anchored popover).
+class AnticThinkingEffortMenu extends StatelessWidget {
+  const AnticThinkingEffortMenu({
+    super.key,
+    required this.options,
+    required this.selectedOption,
+    required this.onSelected,
+    this.tooltipMessage =
+        'Controls how deeply the model reasons before answering.',
+    this.itemKeyBuilder,
+    this.width = 172,
+  });
+
+  final List<String> options;
+  final String selectedOption;
+  final ValueChanged<String> onSelected;
+  final String tooltipMessage;
+  final Key Function(String option)? itemKeyBuilder;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return Material(
+      color: AnticColors.obsidian,
+      elevation: 14,
+      shadowColor: Colors.black.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        key: const ValueKey('thinking-effort-flyout'),
+        width: width,
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AnticColors.emeraldLine),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Thinking effort',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: tooltipMessage,
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 13,
+                      color: AnticColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 2),
+            for (final level in options)
+              Builder(
+                builder: (context) {
+                  final isCurrent =
+                      selectedOption.toLowerCase() == level.toLowerCase();
+                  return InkWell(
+                    key: itemKeyBuilder?.call(level) ??
+                        ValueKey('effort-option-${level.toLowerCase()}'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => onSelected(level),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        color: isCurrent
+                            ? AnticColors.mutedEmerald.withValues(alpha: 0.28)
+                            : null,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              level,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: isCurrent
+                                    ? FontWeight.w600
+                                    : FontWeight.normal,
+                                color: AnticColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          if (isCurrent)
+                            Icon(
+                              Icons.check_rounded,
+                              size: 14,
+                              color: AnticColors.emerald,
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared DRY Antigravity-style sent-message attachment thumbnails strip used
+/// across BOTH Model Playground and Agent Overview Chat. Clicking any image
+/// thumbnail opens the fullscreen zoomable lightbox (`- / 100% / +`).
+class AnticMessageAttachmentsStrip extends StatelessWidget {
+  const AnticMessageAttachmentsStrip({
+    super.key,
+    required this.attachments,
+    this.workspace,
+    this.onTapFile,
+  });
+
+  final List<PlaygroundAttachment> attachments;
+  final Workspace? workspace;
+  final ValueChanged<PlaygroundAttachment>? onTapFile;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    return Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final a in attachments)
+          if (a.kind == PlaygroundAttachmentKind.image)
+            _buildImagePreview(context, a)
+          else
+            ActionChip(
+              tooltip: onTapFile != null ? 'Download ${a.name}' : a.name,
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(
+                a.kind == PlaygroundAttachmentKind.audio
+                    ? Icons.audiotrack_rounded
+                    : (a.mimeType.startsWith('video/')
+                          ? Icons.movie_outlined
+                          : Icons.attach_file_rounded),
+                size: 13,
+              ),
+              label: Text(a.name, style: const TextStyle(fontSize: 11)),
+              onPressed: onTapFile != null ? () => onTapFile!(a) : () {},
+            ),
+      ],
+    );
+  }
+
+  Widget _buildImagePreview(BuildContext context, PlaygroundAttachment a) {
+    final img = _buildAttachmentImageWidget(
+      a,
+      workspace: workspace,
+      width: 68,
+      height: 68,
+      fit: BoxFit.cover,
+    );
+    if (img == null) {
+      return Chip(
+        visualDensity: VisualDensity.compact,
+        avatar: const Icon(Icons.image_outlined, size: 14),
+        label: Text(a.name, style: const TextStyle(fontSize: 11)),
+      );
+    }
+    return Tooltip(
+      message: '${a.name} — Click to enlarge',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => showAnticAttachmentImageLightbox(
+            context,
+            attachment: a,
+            workspace: workspace,
+          ),
+          child: Container(
+            width: 68,
+            height: 68,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AnticColors.emeraldLine),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: img,
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// Lightweight view-model for a queued follow-up message shared between
 /// Model Playground and Agent Chat (DRY).
@@ -284,55 +956,263 @@ class AnticAssistantReplyBody extends StatelessWidget {
   }
 }
 
-/// Shared DRY assistant message header (`✦ modelName` on the left, Copy / Speak
-/// / optional extra actions on the right) used identically in Model Chat and
-/// Agent Chat so both views have the exact same visual structure.
+/// Shared DRY assistant message header (`✦ modelName`) used identically in
+/// Model Chat and Agent Chat. Action controls (Copy / Speak / trailing actions)
+/// live in [AnticAssistantMessageFooter] at the bottom of the message.
 class AnticAssistantMessageHeader extends StatelessWidget {
   const AnticAssistantMessageHeader({
     super.key,
     required this.modelLabel,
+  });
+
+  final String modelLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    if (modelLabel.isEmpty) return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.auto_awesome_rounded,
+          size: 12.5,
+          color: AnticColors.emerald,
+        ),
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(
+            modelLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: AnticColors.emerald,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Small, unobtrusive optional debug pill showing the actual TTS provider,
+/// model, and voice used for playback (Requirements 5 & 10).
+class AnticTtsPlaybackDebugTag extends StatelessWidget {
+  const AnticTtsPlaybackDebugTag({
+    super.key,
+    required this.meta,
+    this.isActive = false,
+  });
+
+  final ActiveTtsPlaybackMeta meta;
+  final bool isActive;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final tooltipLines = <String>[
+      'TTS Provider: ${meta.providerName}',
+      if (meta.modelName.isNotEmpty) 'Model: ${meta.modelName}',
+      if (meta.voiceName.isNotEmpty) 'Voice: ${meta.voiceName}',
+      if (meta.dialectCode.isNotEmpty)
+        'Locale: ${meta.dialectCode}'
+      else if (meta.languageCode.isNotEmpty)
+        'Language: ${meta.languageCode}',
+      if (meta.wasFallback)
+        'Fallback triggered${meta.fallbackReason.isNotEmpty ? ': ${meta.fallbackReason}' : ''}',
+    ].join('\n');
+
+    return Tooltip(
+      message: tooltipLines,
+      child: Container(
+        key: ValueKey('tts-playback-debug-tag-${meta.messageId}'),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: isActive
+              ? AnticColors.emerald.withValues(alpha: 0.10)
+              : AnticColors.surfaceInput.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(AnticRadii.pill),
+          border: Border.all(
+            color: isActive
+                ? AnticColors.emerald.withValues(alpha: 0.35)
+                : AnticColors.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isActive) ...[
+              Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AnticColors.emerald,
+                ),
+              ),
+              const SizedBox(width: 5),
+            ],
+            SpeechBrandLogo(brandId: meta.brandId, size: 11),
+            const SizedBox(width: 5),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: Text(
+                meta.compactLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
+                  color: isActive
+                      ? AnticColors.textPrimary
+                      : AnticColors.textMuted,
+                ),
+              ),
+            ),
+            if (meta.wasFallback) ...[
+              const SizedBox(width: 4),
+              Text(
+                'fallback',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: AnticColors.heritageGold,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Small, unobtrusive optional debug pill showing the actual STT provider,
+/// model, detected language, and compute device used for transcription
+/// across Workspace Settings, Model Playground Chat, and Agent Overview Chat.
+class AnticSttDebugTag extends StatelessWidget {
+  const AnticSttDebugTag({
+    super.key,
+    required this.meta,
+    this.isActive = false,
+  });
+
+  final ActiveSttTranscriptionMeta meta;
+  final bool isActive;
+
+  @override
+  Widget build(BuildContext context) {
+    AnticColors.of(context);
+    final tooltipLines = <String>[
+      'STT Provider: ${meta.providerName}',
+      if (meta.modelName.isNotEmpty) 'Model: ${meta.modelName}',
+      if (meta.dialectCode.isNotEmpty)
+        'Locale: ${meta.dialectCode}'
+      else if (meta.languageCode.isNotEmpty)
+        'Language: ${meta.languageCode}',
+      if (meta.device.isNotEmpty) 'Device: ${meta.device}',
+      if (meta.wasAiCorrected) 'Post-transcription AI correction applied',
+      if (meta.wasFallback) 'Fallback engine used',
+    ].join('\n');
+
+    return Tooltip(
+      message: tooltipLines,
+      child: Container(
+        key: const ValueKey('stt-transcription-debug-tag'),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: isActive
+              ? AnticColors.emerald.withValues(alpha: 0.10)
+              : AnticColors.surfaceInput.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(AnticRadii.pill),
+          border: Border.all(
+            color: isActive
+                ? AnticColors.emerald.withValues(alpha: 0.35)
+                : AnticColors.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isActive) ...[
+              Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AnticColors.emerald,
+                ),
+              ),
+              const SizedBox(width: 5),
+            ],
+            SpeechBrandLogo(brandId: meta.brandId, size: 11),
+            const SizedBox(width: 5),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: Text(
+                meta.compactLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
+                  color: isActive
+                      ? AnticColors.textPrimary
+                      : AnticColors.textMuted,
+                ),
+              ),
+            ),
+            if (meta.wasFallback) ...[
+              const SizedBox(width: 4),
+              Text(
+                'fallback',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: AnticColors.heritageGold,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared DRY assistant message footer (`Copy`, `Play / Stop Speak`, and
+/// optional trailing actions) placed cleanly at the end of every assistant
+/// message across Model Chat and Agent Chat.
+class AnticAssistantMessageFooter extends StatelessWidget {
+  const AnticAssistantMessageFooter({
+    super.key,
     required this.onCopy,
     required this.isSpeaking,
     required this.ttsTooltip,
     this.onSpeak,
     required this.onStopSpeaking,
+    this.playbackDebugMeta,
     this.trailingActions = const [],
   });
 
-  final String modelLabel;
   final VoidCallback onCopy;
   final bool isSpeaking;
   final String ttsTooltip;
   final VoidCallback? onSpeak;
   final VoidCallback onStopSpeaking;
+  final ActiveTtsPlaybackMeta? playbackDebugMeta;
   final List<Widget> trailingActions;
 
   @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
-    return Row(
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (modelLabel.isNotEmpty) ...[
-          Icon(
-            Icons.auto_awesome_rounded,
-            size: 12.5,
-            color: AnticColors.emerald,
-          ),
-          const SizedBox(width: 5),
-          Flexible(
-            child: Text(
-              modelLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: AnticColors.emerald,
-              ),
-            ),
-          ),
-        ],
-        const Spacer(),
         Tooltip(
           message: 'Copy message',
           child: InkWell(
@@ -348,7 +1228,6 @@ class AnticAssistantMessageHeader extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 2),
         if (isSpeaking)
           Tooltip(
             message: 'Stop speaking',
@@ -392,6 +1271,11 @@ class AnticAssistantMessageHeader extends StatelessWidget {
                 color: AnticColors.textMuted.withValues(alpha: 0.45),
               ),
             ),
+          ),
+        if (playbackDebugMeta != null)
+          AnticTtsPlaybackDebugTag(
+            meta: playbackDebugMeta!,
+            isActive: isSpeaking,
           ),
         ...trailingActions,
       ],
@@ -599,6 +1483,7 @@ class AnticChatComposer extends StatefulWidget {
     this.inputKey,
     this.attachKey,
     this.micKey,
+    this.voiceSessionKey,
     this.stopKey,
     this.sendKey,
     this.queueKey,
@@ -615,6 +1500,7 @@ class AnticChatComposer extends StatefulWidget {
     this.mcpStatusLabel,
     this.leadingTrigger,
     this.onMicPressed,
+    this.onVoiceSessionPressed,
     this.onStopPressed,
     this.topSlot,
     this.commandItems = const [],
@@ -627,6 +1513,7 @@ class AnticChatComposer extends StatefulWidget {
   final Key? inputKey;
   final Key? attachKey;
   final Key? micKey;
+  final Key? voiceSessionKey;
   final Key? stopKey;
   final Key? sendKey;
   final Key? queueKey;
@@ -643,6 +1530,7 @@ class AnticChatComposer extends StatefulWidget {
   final String? mcpStatusLabel;
   final Widget? leadingTrigger;
   final VoidCallback? onMicPressed;
+  final VoidCallback? onVoiceSessionPressed;
   final VoidCallback? onStopPressed;
   final Widget? topSlot;
   final List<AnticChatCommandItem> commandItems;
@@ -1246,35 +2134,37 @@ class _AnticChatComposerState extends State<AnticChatComposer> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (widget.topSlot != null) widget.topSlot!,
-              TextField(
-                key: widget.inputKey,
-                controller: widget.controller,
-                focusNode: widget.focusNode,
-                enabled: widget.enabled,
-                onSubmitted: (_) {
-                  if (_filteredItems.isNotEmpty) {
-                    final chosen =
-                        _filteredItems[_selectedIdx.clamp(
-                          0,
-                          _filteredItems.length - 1,
-                        )];
-                    _selectItem(chosen);
-                    return;
-                  }
-                  widget.onSend?.call();
-                },
-                minLines: 1,
-                maxLines: 4,
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  filled: false,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 8,
+              SelectionContainer.disabled(
+                child: TextField(
+                  key: widget.inputKey,
+                  controller: widget.controller,
+                  focusNode: widget.focusNode,
+                  enabled: widget.enabled,
+                  onSubmitted: (_) {
+                    if (_filteredItems.isNotEmpty) {
+                      final chosen =
+                          _filteredItems[_selectedIdx.clamp(
+                            0,
+                            _filteredItems.length - 1,
+                          )];
+                      _selectItem(chosen);
+                      return;
+                    }
+                    widget.onSend?.call();
+                  },
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    filled: false,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 8,
+                    ),
+                    hintText: widget.hintText,
                   ),
-                  hintText: widget.hintText,
                 ),
               ),
               const SizedBox(height: 4),
@@ -1295,7 +2185,8 @@ class _AnticChatComposerState extends State<AnticChatComposer> {
                             ? AnticColors.emerald
                             : AnticColors.textSecondary,
                       ),
-                      onPressed: !widget.enabled
+                      onPressed: (!widget.enabled ||
+                              (!hasRichAddContext && widget.onAttach == null))
                           ? null
                           : () {
                               if (hasRichAddContext) {
@@ -1319,7 +2210,7 @@ class _AnticChatComposerState extends State<AnticChatComposer> {
                         ? 'Transcribing speech…'
                         : (widget.isRecording
                               ? 'Stop recording & transcribe'
-                              : 'Voice input'),
+                              : 'Dictate (Voice to text)'),
                     constraints: const BoxConstraints(),
                     padding: const EdgeInsets.all(6),
                     icon: widget.isTranscribing
@@ -1342,25 +2233,54 @@ class _AnticChatComposerState extends State<AnticChatComposer> {
                           ),
                     onPressed: widget.onMicPressed,
                   ),
+                  if (widget.onVoiceSessionPressed != null) ...[
+                    const SizedBox(width: 2),
+                    Tooltip(
+                      message: 'Start live voice mode',
+                      child: InkWell(
+                        key: widget.voiceSessionKey,
+                        onTap: widget.onVoiceSessionPressed,
+                        borderRadius: BorderRadius.circular(AnticRadii.pill),
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: AnticColors.surfaceInput,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AnticColors.hairline),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.graphic_eq_rounded,
+                            size: 16,
+                            color: AnticColors.emerald,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   if (widget.isSending) ...[
-                    InkWell(
-                      key: widget.stopKey,
-                      onTap: widget.onStopPressed,
-                      borderRadius: BorderRadius.circular(AnticRadii.pill),
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: AnticColors.surfaceInput,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: AnticColors.emeraldLine),
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          Icons.stop_rounded,
-                          size: 16,
-                          color: AnticColors.textPrimary,
+                    Tooltip(
+                      message: 'Stop generating',
+                      child: InkWell(
+                        key: widget.stopKey,
+                        onTap: widget.onStopPressed,
+                        borderRadius: BorderRadius.circular(AnticRadii.pill),
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: AnticColors.surfaceInput,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AnticColors.emeraldLine),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.stop_rounded,
+                            size: 16,
+                            color: AnticColors.textPrimary,
+                          ),
                         ),
                       ),
                     ),
@@ -1638,10 +2558,13 @@ class AnticChatMessageItem {
     this.ttsTooltip = 'Read aloud',
     this.onSpeak,
     this.onStopSpeaking,
+    this.playbackDebugMeta,
     this.trailingActions = const [],
+    this.userTopWidget,
     this.userFooter,
     this.assistantTopWidget,
     this.assistantBottomWidget,
+    this.usageWidget,
   });
 
   final String id;
@@ -1653,9 +2576,13 @@ class AnticChatMessageItem {
   final String ttsTooltip;
   final VoidCallback? onSpeak;
   final VoidCallback? onStopSpeaking;
+  final ActiveTtsPlaybackMeta? playbackDebugMeta;
   final List<Widget> trailingActions;
 
-  /// Optional extra widget rendered below the user text (e.g. image/file chips).
+  /// Optional extra widget rendered right above the user bubble (e.g. Antigravity-style image thumbnails).
+  final Widget? userTopWidget;
+
+  /// Optional extra widget rendered below the user text (e.g. file chips).
   final Widget? userFooter;
 
   /// Optional widget rendered above the assistant markdown body (e.g. Tool Activity card).
@@ -1663,6 +2590,9 @@ class AnticChatMessageItem {
 
   /// Optional widget rendered below the assistant markdown body (e.g. generated images).
   final Widget? assistantBottomWidget;
+
+  /// Optional compact expandable per-message AI usage summary widget.
+  final Widget? usageWidget;
 }
 
 /// Single unified DRY conversation message container used identically by both
@@ -1674,7 +2604,7 @@ class AnticChatMessageItem {
 /// - `SelectionArea` + `ListView.builder`
 /// - Human bubbles, Error bubbles, Assistant bubbles (`AnticAssistantMessageHeader`
 ///   + `AnticAssistantReplyBody`), and live Streaming/Thinking bubbles.
-class AnticChatConversationView extends StatelessWidget {
+class AnticChatConversationView extends StatefulWidget {
   const AnticChatConversationView({
     super.key,
     required this.scrollController,
@@ -1705,6 +2635,155 @@ class AnticChatConversationView extends StatelessWidget {
   final Set<String> knownSkillSlugs;
 
   @override
+  State<AnticChatConversationView> createState() =>
+      _AnticChatConversationViewState();
+}
+
+class _AnticChatConversationViewState extends State<AnticChatConversationView> {
+  final FocusNode _selectionFocusNode = FocusNode(
+    debugLabel: 'AnticChatSelection',
+  );
+  BuildContext? _selectionChildCtx;
+  FocusNode? _previousEmptyEditableFocus;
+  bool _selectedAllChat = false;
+  bool _selectingAllInFlight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    _selectionFocusNode.dispose();
+    super.dispose();
+  }
+
+  String _buildFullTranscript() {
+    final parts = <String>[];
+    for (final m in widget.messages) {
+      if (m.role == 'error') continue;
+      final body = m.role == 'user'
+          ? m.content.trim()
+          : splitThinkTags(m.content).body.trim();
+      if (body.isEmpty) continue;
+      final speaker = m.role == 'user'
+          ? 'USER'
+          : (m.modelLabel.trim().isNotEmpty
+                ? m.modelLabel.trim().toUpperCase()
+                : m.role.toUpperCase());
+      parts.add('$speaker:\n$body');
+    }
+    if (widget.isStreaming) {
+      final live = splitThinkTags(widget.streamingText).body.trim();
+      if (live.isNotEmpty) {
+        final speaker = widget.streamingModelLabel.trim().isNotEmpty
+            ? widget.streamingModelLabel.trim().toUpperCase()
+            : 'ASSISTANT';
+        parts.add('$speaker:\n$live');
+      }
+    }
+    return parts.join('\n\n');
+  }
+
+  bool _isEditableWithNonEmptyTextFocused() {
+    final primary = FocusManager.instance.primaryFocus;
+    final ctx = primary?.context;
+    if (ctx == null) return false;
+    final editable = ctx.findAncestorStateOfType<EditableTextState>();
+    if (editable == null) return false;
+    return editable.textEditingValue.text.isNotEmpty;
+  }
+
+  FocusNode? _focusedEmptyEditableNode() {
+    final primary = FocusManager.instance.primaryFocus;
+    final ctx = primary?.context;
+    if (ctx == null) return null;
+    final editable = ctx.findAncestorStateOfType<EditableTextState>();
+    if (editable == null || editable.textEditingValue.text.isNotEmpty) {
+      return null;
+    }
+    return primary;
+  }
+
+  bool _isVisibleOnActiveRoute() {
+    if (!mounted) return false;
+    if (widget.messages.isEmpty && !widget.isStreaming) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    final ro = context.findRenderObject();
+    if (ro is! RenderBox || !ro.hasSize || ro.size.width <= 0 || ro.size.height <= 0) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (!_isVisibleOnActiveRoute()) return false;
+    final hw = HardwareKeyboard.instance;
+    final hasPrimaryMod = (hw.isControlPressed || hw.isMetaPressed) &&
+        !hw.isAltPressed;
+
+    // If Ctrl+A selected the chat while an empty input field was focused,
+    // immediately restore focus back to that input field when the user starts
+    // deleting or typing (Backspace / Delete / Escape / printable character)
+    // so typing into chat composers or search inputs is never lost!
+    if (_selectedAllChat && !hasPrimaryMod) {
+      final prevNode = _previousEmptyEditableFocus;
+      final isTypingOrClear =
+          event.logicalKey == LogicalKeyboardKey.backspace ||
+          event.logicalKey == LogicalKeyboardKey.delete ||
+          event.logicalKey == LogicalKeyboardKey.escape ||
+          (event.character != null && event.character!.isNotEmpty);
+      if (isTypingOrClear) {
+        _selectedAllChat = false;
+        _previousEmptyEditableFocus = null;
+        final childCtx = _selectionChildCtx;
+        final region = childCtx != null && childCtx.mounted
+            ? childCtx.findAncestorStateOfType<SelectableRegionState>()
+            : null;
+        region?.clearSelection();
+        if (prevNode != null && prevNode.canRequestFocus && prevNode.context != null) {
+          prevNode.requestFocus();
+        }
+        return false;
+      }
+    }
+
+    if (!hasPrimaryMod) return false;
+
+    if (event.logicalKey == LogicalKeyboardKey.keyA) {
+      // Preserve normal Ctrl+A inside any text field that currently has text.
+      if (_isEditableWithNonEmptyTextFocused()) return false;
+      final childCtx = _selectionChildCtx;
+      final region = childCtx != null && childCtx.mounted
+          ? childCtx.findAncestorStateOfType<SelectableRegionState>()
+          : null;
+      if (region == null) return false;
+      _previousEmptyEditableFocus = _focusedEmptyEditableNode();
+      _selectingAllInFlight = true;
+      _selectedAllChat = true;
+      _selectionFocusNode.requestFocus();
+      region.selectAll();
+      scheduleMicrotask(() => _selectingAllInFlight = false);
+      return true;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.keyC && _selectedAllChat) {
+      if (_isEditableWithNonEmptyTextFocused()) return false;
+      final full = _buildFullTranscript();
+      if (full.isNotEmpty) {
+        unawaited(Clipboard.setData(ClipboardData(text: full)));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
   Widget build(BuildContext context) {
     AnticColors.of(context);
     return LayoutBuilder(
@@ -1715,13 +2794,15 @@ class AnticChatConversationView extends StatelessWidget {
         final minHumanW = contentMaxW < 220.0 ? contentMaxW : 220.0;
         final maxHumanW = (contentMaxW * 0.77).clamp(minHumanW, contentMaxW);
 
-        if (messages.isEmpty && !isStreaming) {
-          if (emptyWidget != null) return emptyWidget!;
+        if (widget.messages.isEmpty && !widget.isStreaming) {
+          _selectionChildCtx = null;
+          _selectedAllChat = false;
+          if (widget.emptyWidget != null) return widget.emptyWidget!;
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(Gap.lg),
               child: Text(
-                emptyText,
+                widget.emptyText,
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 13, color: AnticColors.textMuted),
               ),
@@ -1729,38 +2810,72 @@ class AnticChatConversationView extends StatelessWidget {
           );
         }
 
-        return AnticKeyboardScrollScope(
-          controller: scrollController,
-          builder: (context, ctrl) => SelectionArea(
-            child: ListView.builder(
-              controller: ctrl,
-              padding: const EdgeInsets.symmetric(
-                horizontal: Gap.lg,
-                vertical: Gap.lg,
-              ),
-              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
-              itemCount: messages.length + (isStreaming ? 1 : 0),
-              itemBuilder: (context, i) {
-                final Widget item;
-                if (i == messages.length && isStreaming) {
-                  item = _buildStreamingBubble();
-                } else {
-                  final m = messages[i];
-                  if (m.role == 'user') {
-                    item = _buildHumanBubble(m, maxHumanW);
-                  } else if (m.role == 'error') {
-                    item = _buildErrorBubble(m);
-                  } else {
-                    item = _buildAssistantBubble(m);
-                  }
-                }
-                return Center(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: contentMaxW),
-                    child: item,
-                  ),
-                );
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) {
+            if (_selectedAllChat) _selectedAllChat = false;
+          },
+          child: AnticKeyboardScrollScope(
+            controller: widget.scrollController,
+            builder: (context, ctrl) => Actions(
+              actions: <Type, Action<Intent>>{
+                CopySelectionTextIntent: _AnticCopyAllChatAction(
+                  isActive: () =>
+                      _selectedAllChat &&
+                      !_isEditableWithNonEmptyTextFocused(),
+                  onCopyAll: () {
+                    final full = _buildFullTranscript();
+                    if (full.isNotEmpty) {
+                      unawaited(Clipboard.setData(ClipboardData(text: full)));
+                    }
+                  },
+                ),
               },
+              child: SelectionArea(
+                focusNode: _selectionFocusNode,
+                onSelectionChanged: (sel) {
+                  if (!_selectingAllInFlight &&
+                      (sel == null || sel.plainText.isEmpty)) {
+                    _selectedAllChat = false;
+                  }
+                },
+                child: Builder(
+                  builder: (selCtx) {
+                    _selectionChildCtx = selCtx;
+                    return ListView.builder(
+                      controller: ctrl,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Gap.lg,
+                        vertical: Gap.lg,
+                      ),
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+                      itemCount:
+                          widget.messages.length + (widget.isStreaming ? 1 : 0),
+                      itemBuilder: (context, i) {
+                        final Widget item;
+                        if (i == widget.messages.length && widget.isStreaming) {
+                          item = _buildStreamingBubble();
+                        } else {
+                          final m = widget.messages[i];
+                          if (m.role == 'user') {
+                            item = _buildHumanBubble(m, maxHumanW);
+                          } else if (m.role == 'error') {
+                            item = _buildErrorBubble(m);
+                          } else {
+                            item = _buildAssistantBubble(m);
+                          }
+                        }
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: contentMaxW),
+                            child: item,
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
             ),
           ),
         );
@@ -1779,28 +2894,34 @@ class AnticChatConversationView extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
-                  color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
-                  border: Border.all(color: AnticColors.emeraldLine),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (m.content.isNotEmpty) _buildHumanRichText(m.content),
-                    if (m.userFooter != null) ...[
-                      if (m.content.isNotEmpty) const SizedBox(height: 6),
-                      m.userFooter!,
+              if (m.userTopWidget != null) ...[
+                m.userTopWidget!,
+                if (m.content.isNotEmpty || m.userFooter != null)
+                  const SizedBox(height: 6),
+              ],
+              if (m.content.isNotEmpty || m.userFooter != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    color: AnticColors.mutedEmerald.withValues(alpha: 0.38),
+                    border: Border.all(color: AnticColors.emeraldLine),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (m.content.isNotEmpty) _buildHumanRichText(m.content),
+                      if (m.userFooter != null) ...[
+                        if (m.content.isNotEmpty) const SizedBox(height: 6),
+                        m.userFooter!,
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
               if (m.content.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 4, right: 4),
@@ -1848,7 +2969,7 @@ class AnticChatConversationView extends StatelessWidget {
       final isBuiltin = AnticSlashCommandExpander.builtinDirectives.containsKey(
         slug,
       );
-      final isSkill = knownSkillSlugs.contains(slug);
+      final isSkill = widget.knownSkillSlugs.contains(slug);
       if (!isBuiltin && !isSkill) continue;
 
       final tokStart = match.end - rawToken.length;
@@ -1999,18 +3120,8 @@ class AnticChatConversationView extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            AnticAssistantMessageHeader(
-              modelLabel: m.modelLabel,
-              onCopy: () {
-                final clean = splitThinkTags(m.content).body.trim();
-                Clipboard.setData(ClipboardData(text: clean));
-              },
-              isSpeaking: m.isSpeaking,
-              ttsTooltip: m.ttsTooltip,
-              onSpeak: m.onSpeak,
-              onStopSpeaking: m.onStopSpeaking ?? () {},
-              trailingActions: m.trailingActions,
-            ),
+            if (m.modelLabel.isNotEmpty)
+              AnticAssistantMessageHeader(modelLabel: m.modelLabel),
             if (m.assistantTopWidget != null) ...[
               const SizedBox(height: 8),
               m.assistantTopWidget!,
@@ -2019,12 +3130,33 @@ class AnticChatConversationView extends StatelessWidget {
             AnticAssistantReplyBody(
               content: m.content,
               explicitThinking: m.explicitThinking,
-              onAction: onAction,
+              onAction: widget.onAction,
             ),
             if (m.assistantBottomWidget != null) ...[
               const SizedBox(height: 8),
               m.assistantBottomWidget!,
             ],
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                AnticAssistantMessageFooter(
+                  onCopy: () {
+                    final clean = splitThinkTags(m.content).body.trim();
+                    Clipboard.setData(ClipboardData(text: clean));
+                  },
+                  isSpeaking: m.isSpeaking,
+                  ttsTooltip: m.ttsTooltip,
+                  onSpeak: m.onSpeak,
+                  onStopSpeaking: m.onStopSpeaking ?? () {},
+                  playbackDebugMeta: m.playbackDebugMeta,
+                  trailingActions: m.trailingActions,
+                ),
+                if (m.usageWidget != null) m.usageWidget!,
+              ],
+            ),
           ],
         ),
       ),
@@ -2040,7 +3172,7 @@ class AnticChatConversationView extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (streamingModelLabel.isNotEmpty)
+            if (widget.streamingModelLabel.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Row(
@@ -2053,7 +3185,7 @@ class AnticChatConversationView extends StatelessWidget {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      streamingModelLabel,
+                      widget.streamingModelLabel,
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
@@ -2063,25 +3195,17 @@ class AnticChatConversationView extends StatelessWidget {
                   ],
                 ),
               ),
-            if (customStreamingBody != null) ...[
-              customStreamingBody!,
-              if (streamingText.trim().isEmpty) ...[
-                const SizedBox(height: 6),
-                AnticThinkingAccordion(
-                  thinkingText: streamingThinking,
-                  isStreaming: true,
-                  startedAt: streamingStartedAt,
-                ),
-              ],
-            ] else
+            if (widget.customStreamingBody != null)
+              widget.customStreamingBody!
+            else
               AnticAssistantReplyBody(
-                content: streamingText,
-                explicitThinking: streamingThinking,
-                isThinkingLive: splitThinkTags(streamingText).body
+                content: widget.streamingText,
+                explicitThinking: widget.streamingThinking,
+                isThinkingLive: splitThinkTags(widget.streamingText).body
                     .trim()
                     .isEmpty,
-                thinkingStartedAt: streamingStartedAt,
-                onAction: onAction,
+                thinkingStartedAt: widget.streamingStartedAt,
+                onAction: widget.onAction,
               ),
           ],
         ),
@@ -2105,6 +3229,28 @@ class AnticCopyChatButton extends StatefulWidget {
 
   @override
   State<AnticCopyChatButton> createState() => _AnticCopyChatButtonState();
+}
+
+class _AnticCopyAllChatAction extends Action<CopySelectionTextIntent> {
+  _AnticCopyAllChatAction({
+    required this.isActive,
+    required this.onCopyAll,
+  });
+
+  final bool Function() isActive;
+  final VoidCallback onCopyAll;
+
+  @override
+  bool isEnabled(CopySelectionTextIntent intent) => isActive();
+
+  @override
+  bool consumesKey(CopySelectionTextIntent intent) => isActive();
+
+  @override
+  Object? invoke(CopySelectionTextIntent intent) {
+    onCopyAll();
+    return null;
+  }
 }
 
 class _AnticCopyChatButtonState extends State<AnticCopyChatButton> {
@@ -2190,13 +3336,14 @@ typedef AnticWelcomeGenerator =
 /// - When [onGenerateGreeting] is provided (models exist), streams BOTH lines
 ///   live directly from the active model (cancelling automatically if the user
 ///   starts chatting).
-/// - When no model exists (or the model is offline), falls back to the built-in
-///   time-of-day + recent-conversation template.
+/// - When no model exists (or the model is offline), falls back to a curated
+///   pool of diversified greetings (rotating cleanly across the last 11).
 class AnticChatWelcomeView extends StatefulWidget {
   const AnticChatWelcomeView({
     super.key,
     required this.userName,
     this.subjectName,
+    this.modelLabel,
     this.recentConversationTitles = const [],
     this.cacheKey,
     this.onGenerateGreeting,
@@ -2205,10 +3352,36 @@ class AnticChatWelcomeView extends StatefulWidget {
 
   final String userName;
   final String? subjectName;
+  final String? modelLabel;
   final List<String> recentConversationTitles;
   final String? cacheKey;
   final AnticWelcomeGenerator? onGenerateGreeting;
   final DateTime? now;
+
+  /// Returns the cached welcome greeting text previously shown for this empty
+  /// chat (if any) so the model remembers the exact opening line it greeted
+  /// the user with on their first message.
+  static String? cachedGreetingText({
+    required String cacheKey,
+    required String userName,
+    String? subjectName,
+  }) {
+    final key = '$cacheKey|${userName.trim()}|${subjectName ?? ''}';
+    final hit = _AnticChatWelcomeViewState._greetingCache[key];
+    if (hit == null || hit.headline.isEmpty) return null;
+    return hit.subtitle.isNotEmpty
+        ? '${hit.headline} ${hit.subtitle}'
+        : hit.headline;
+  }
+
+  /// Clears cached welcome greetings whose key starts with [prefix] (called
+  /// when a user actually starts chatting so the next brand-new thread gets a
+  /// fresh diversified greeting).
+  static void invalidateCachePrefix(String prefix) {
+    _AnticChatWelcomeViewState._greetingCache.removeWhere(
+      (k, _) => k.startsWith(prefix),
+    );
+  }
 
   @override
   State<AnticChatWelcomeView> createState() => _AnticChatWelcomeViewState();
@@ -2218,6 +3391,8 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
     with SingleTickerProviderStateMixin {
   static final Map<String, ({String headline, String subtitle})>
   _greetingCache = {};
+  static int _fallbackVariantCursor = 0;
+  static final List<int> _recentFallbackIndices = [];
 
   CancelToken? _cancel;
   Timer? _typeTimer;
@@ -2242,61 +3417,162 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
   String _targetSubtitle = '';
   int _visibleTotal = 0;
 
-  static bool _isGenericTitle(String t) {
-    final low = t.trim().toLowerCase();
-    return low.isEmpty ||
-        low == 'new chat' ||
-        low == 'new model chat' ||
-        low == 'new conversation' ||
-        low == 'chat';
-  }
-
-  String _fallbackHeadline(DateTime dt, String name) {
-    final h = dt.hour;
+  ({String headline, String subtitle}) _nextFallbackPair(
+    DateTime dt,
+    String name,
+  ) {
     final hasName = name.isNotEmpty;
     final who = hasName ? ', $name' : '';
     final subj = (widget.subjectName ?? '').trim();
-    if (subj.isNotEmpty) {
-      if (h >= 5 && h < 12) return 'Good morning$who — $subj is ready.';
-      if (h >= 12 && h < 18) return 'Good afternoon$who — $subj is ready.';
-      if (h >= 18 && h < 23) return 'Good evening$who — $subj is ready.';
-      return 'Working late$who — $subj is ready.';
+
+    final pairs = subj.isNotEmpty
+        ? <({String headline, String subtitle})>[
+            (
+              headline: 'What should we build next$who?',
+              subtitle:
+                  'Drop a goal, attach context, or point $subj at the first move.',
+            ),
+            (
+              headline: 'Fresh canvas$who — $subj is standing by.',
+              subtitle:
+                  'Start a new thread, run a / action, or delegate a workflow.',
+            ),
+            (
+              headline: 'Where do we point $subj first$who?',
+              subtitle:
+                  'Tools, memory, and sub-agents are lined up and ready.',
+            ),
+            (
+              headline: 'All systems clear$who.',
+              subtitle:
+                  'Give $subj an objective and let it map the steps.',
+            ),
+            (
+              headline: 'New thread, zero clutter$who.',
+              subtitle:
+                  'Sketch an idea, upload files, or ask $subj to investigate.',
+            ),
+            (
+              headline: 'Ready to move$who — $subj has the floor.',
+              subtitle:
+                  'Share the outcome you want and work backward from it.',
+            ),
+            (
+              headline: 'What deserves focus right now$who?',
+              subtitle:
+                  'Ask directly, mention @ context, or kick off a multi-step plan.',
+            ),
+            (
+              headline: '$subj is synced and listening$who.',
+              subtitle:
+                  'Bring a rough thought or a concrete brief — either works.',
+            ),
+            (
+              headline: 'Pick the starting line$who.',
+              subtitle:
+                  'From quick questions to autonomous runs, $subj is ready.',
+            ),
+            (
+              headline: 'What problem are we cracking$who?',
+              subtitle:
+                  'Outline the constraints and let $subj explore options.',
+            ),
+            (
+              headline: 'Open workspace, clear runway$who.',
+              subtitle:
+                  'Prompt below, speak aloud, or attach context with +.',
+            ),
+            (
+              headline: 'Your move$who — $subj is ready when you are.',
+              subtitle:
+                  'Start small or hand off the entire workflow below.',
+            ),
+          ]
+        : <({String headline, String subtitle})>[
+            (
+              headline: 'What should we explore next$who?',
+              subtitle:
+                  'Ask anything in Raw Model mode or flip to Agentic Mode for tools.',
+            ),
+            (
+              headline: 'Fresh thread$who — drop a prompt to begin.',
+              subtitle:
+                  'Switch models anytime while keeping this conversation intact.',
+            ),
+            (
+              headline: 'Ready when you are$who.',
+              subtitle:
+                  'Attach files, speak aloud, or start straight from a rough idea.',
+            ),
+            (
+              headline: 'Clean slate$who — where should we start?',
+              subtitle:
+                  'Brainstorm, draft, analyze, or trigger live workspace tools.',
+            ),
+            (
+              headline: 'What are we figuring out$who?',
+              subtitle:
+                  'Start with a single question or bring full files into context.',
+            ),
+            (
+              headline: 'New conversation, open runway$who.',
+              subtitle:
+                  'Use / actions, @ mentions, or natural language below.',
+            ),
+            (
+              headline: 'Bring an idea or a tough question$who.',
+              subtitle:
+                  'Flip between direct answers and full agentic execution.',
+            ),
+            (
+              headline: 'Clear desk, fresh context$who.',
+              subtitle:
+                  'Drop a prompt below and steer the thread wherever it needs to go.',
+            ),
+            (
+              headline: 'What\'s first on the board$who?',
+              subtitle:
+                  'Compare approaches, refine drafts, or automate a task.',
+            ),
+            (
+              headline: 'Ready for the first prompt$who.',
+              subtitle:
+                  'Your chat history stays saved across every model switch.',
+            ),
+            (
+              headline: 'Let\'s sharpen an idea$who.',
+              subtitle:
+                  'Paste notes, attach folders, or start talking with voice mode.',
+            ),
+            (
+              headline: 'Start anywhere$who.',
+              subtitle:
+                  'Direct reasoning or tool-assisted action — pick your pace below.',
+            ),
+          ];
+
+    // Rotate cleanly without repeating any of the last 11 fallback picks.
+    var idx = _fallbackVariantCursor % pairs.length;
+    for (var tries = 0; tries < pairs.length; tries++) {
+      final candidate = (_fallbackVariantCursor + tries) % pairs.length;
+      if (!_recentFallbackIndices.contains(candidate)) {
+        idx = candidate;
+        break;
+      }
     }
-    if (h >= 5 && h < 12) {
-      return 'Good morning$who, what should we build today?';
+    _fallbackVariantCursor = (idx + 1) % pairs.length;
+    _recentFallbackIndices.remove(idx);
+    _recentFallbackIndices.add(idx);
+    while (_recentFallbackIndices.length > 11) {
+      _recentFallbackIndices.removeAt(0);
     }
-    if (h >= 12 && h < 18) {
-      return 'Good afternoon$who, what\'s on your mind?';
-    }
-    if (h >= 18 && h < 23) {
-      return 'Good evening$who, ready to dive in?';
-    }
-    return 'Working late$who — what are we tackling?';
+    return pairs[idx];
   }
 
-  String _fallbackSubtitle() {
-    final recent = widget.recentConversationTitles
-        .map((t) => t.trim())
-        .where((t) => !_isGenericTitle(t))
-        .firstOrNull;
-    if (recent != null) {
-      final clipped = recent.length > 44
-          ? '${recent.substring(0, 44)}…'
-          : recent;
-      return 'Picking up after "$clipped", or starting something new?';
-    }
-    final subj = (widget.subjectName ?? '').trim();
-    if (subj.isNotEmpty) {
-      return 'Ask $subj anything or delegate a task below.';
-    }
-    return 'Switch models anytime — your conversation history stays preserved.';
-  }
+  bool get _isCacheableConversation => (widget.cacheKey ?? '').trim().isNotEmpty;
 
-  String get _effectiveCacheKey {
-    final dt = widget.now ?? DateTime.now();
-    final bucket = dt.hour ~/ 3;
-    return '${widget.cacheKey ?? ''}|${widget.userName.trim()}|${widget.subjectName ?? ''}|$bucket';
-  }
+  String get _effectiveCacheKey =>
+      '${widget.cacheKey ?? ''}|${widget.userName.trim()}|${widget.subjectName ?? ''}';
 
   @override
   void initState() {
@@ -2307,9 +3583,13 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
   @override
   void didUpdateWidget(covariant AnticChatWelcomeView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final generatorBecameAvailable =
+        oldWidget.onGenerateGreeting == null &&
+        widget.onGenerateGreeting != null;
     if (oldWidget.cacheKey != widget.cacheKey ||
         oldWidget.subjectName != widget.subjectName ||
-        oldWidget.userName != widget.userName) {
+        oldWidget.userName != widget.userName ||
+        generatorBecameAvailable) {
       _cancel?.cancel('Welcome view updated');
       _typeTimer?.cancel();
       _initGreeting();
@@ -2318,10 +3598,11 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
 
   void _initGreeting() {
     final dt = widget.now ?? DateTime.now();
-    final fbH = _fallbackHeadline(dt, widget.userName.trim());
-    final fbS = _fallbackSubtitle();
+    final fb = _nextFallbackPair(dt, widget.userName.trim());
+    final fbH = fb.headline;
+    final fbS = fb.subtitle;
     final key = _effectiveCacheKey;
-    final cached = _greetingCache[key];
+    final cached = _isCacheableConversation ? _greetingCache[key] : null;
     if (cached != null && cached.headline.isNotEmpty) {
       _generating = false;
       _streamingLive = false;
@@ -2336,6 +3617,9 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
     if (gen == null) {
       _generating = false;
       _streamingLive = false;
+      if (_isCacheableConversation) {
+        _greetingCache[key] = (headline: fbH, subtitle: fbS);
+      }
       _startTypewriter(fbH, fbS);
       return;
     }
@@ -2360,7 +3644,9 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
       if (!mounted || token.isCancelled) return;
       if (produced != null && produced.headline.isNotEmpty) {
         final finalSub = produced.subtitle.isNotEmpty ? produced.subtitle : fbS;
-        _greetingCache[key] = (headline: produced.headline, subtitle: finalSub);
+        if (_isCacheableConversation) {
+          _greetingCache[key] = (headline: produced.headline, subtitle: finalSub);
+        }
         setState(() {
           _generating = false;
           _streamingLive = false;
@@ -2372,6 +3658,9 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
           _visibleTotal = produced.headline.length + finalSub.length;
         });
       } else {
+        if (_isCacheableConversation) {
+          _greetingCache[key] = (headline: fbH, subtitle: fbS);
+        }
         setState(() {
           _generating = false;
           _streamingLive = false;
@@ -2478,7 +3767,7 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
                     ),
                   ),
                   const SizedBox(height: Gap.md),
-                  if (_generating)
+                  if (_generating) ...[
                     AnimatedBuilder(
                       animation: _pulseCtrl,
                       builder: (_, _) => Row(
@@ -2500,7 +3789,22 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
                           );
                         }),
                       ),
-                    )
+                    ),
+                    const SizedBox(height: Gap.xs),
+                    Text(
+                      (widget.modelLabel ?? '').trim().isNotEmpty
+                          ? 'Initiating ${widget.modelLabel!.trim()}…'
+                          : 'Initiating model…',
+                      key: const ValueKey('antic-chat-welcome-initiating'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w400,
+                        letterSpacing: 0.2,
+                        color: AnticColors.textMuted,
+                      ),
+                    ),
+                  ]
                   else ...[
                     RichText(
                       key: const ValueKey('antic-chat-welcome-headline'),
@@ -2515,13 +3819,18 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
                         children: [
                           TextSpan(text: _headline),
                           if (cursorOnHeadline)
-                            TextSpan(
-                              text: '▍',
-                              style: TextStyle(
-                                color: AnticColors.emerald.withValues(
-                                  alpha: 0.8,
+                            WidgetSpan(
+                              alignment: PlaceholderAlignment.middle,
+                              child: Container(
+                                width: 2,
+                                height: 18,
+                                margin: const EdgeInsets.only(left: 2),
+                                decoration: BoxDecoration(
+                                  color: AnticColors.emerald.withValues(
+                                    alpha: 0.8,
+                                  ),
+                                  borderRadius: BorderRadius.circular(1),
                                 ),
-                                fontWeight: FontWeight.w300,
                               ),
                             ),
                         ],
@@ -2539,13 +3848,18 @@ class _AnticChatWelcomeViewState extends State<AnticChatWelcomeView>
                           children: [
                             TextSpan(text: _subtitle),
                             if (cursorOnSubtitle)
-                              TextSpan(
-                                text: '▍',
-                                style: TextStyle(
-                                  color: AnticColors.emerald.withValues(
-                                    alpha: 0.7,
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: Container(
+                                  width: 2,
+                                  height: 13,
+                                  margin: const EdgeInsets.only(left: 2),
+                                  decoration: BoxDecoration(
+                                    color: AnticColors.emerald.withValues(
+                                      alpha: 0.7,
+                                    ),
+                                    borderRadius: BorderRadius.circular(1),
                                   ),
-                                  fontWeight: FontWeight.w300,
                                 ),
                               ),
                           ],

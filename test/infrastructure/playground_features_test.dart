@@ -10,6 +10,7 @@ import 'package:antic/domain/model/model_capabilities.dart';
 import 'package:antic/domain/model/model_entities.dart';
 import 'package:antic/domain/model/model_types.dart';
 import 'package:antic/domain/platform/tts_service.dart';
+import 'package:antic/domain/playground/playground_tools.dart';
 import 'package:antic/infrastructure/model/attachment_processor.dart';
 import 'package:antic/infrastructure/model/drift_model_repository.dart';
 import 'package:antic/infrastructure/model/model_acquisition_service.dart';
@@ -201,6 +202,7 @@ void main() {
         temperature: 0.4,
         topP: 0.85,
         maxTokens: 1024,
+        mode: PlaygroundMode.rawModel,
       );
 
       // Turn 2: switch to llava:7b within the SAME conversation
@@ -211,6 +213,7 @@ void main() {
         temperature: 0.9,
         topP: 0.9,
         maxTokens: 3072,
+        mode: PlaygroundMode.rawModel,
       );
 
       final state = container.read(modelHubControllerProvider(wsId));
@@ -373,6 +376,7 @@ void main() {
         systemPrompt: '',
         temperature: 0.7,
         attachments: [imgAtt],
+        mode: PlaygroundMode.rawModel,
       );
       expect(
         container.read(modelHubControllerProvider(wsId)).playgroundError,
@@ -387,6 +391,7 @@ void main() {
         systemPrompt: '',
         temperature: 0.7,
         attachments: [docAtt, imgAtt],
+        mode: PlaygroundMode.rawModel,
       );
       expect(
         container.read(modelHubControllerProvider(wsId)).playgroundError,

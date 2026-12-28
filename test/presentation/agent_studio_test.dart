@@ -1,5 +1,9 @@
 import 'package:antic/app/app.dart';
+import 'package:antic/application/app_prefs_provider.dart';
 import 'package:antic/application/providers.dart';
+import 'package:antic/core/layout/edge_dock_layout.dart';
+import 'package:antic/core/theme/antic_theme.dart';
+import 'package:antic/domain/agent/agent_types.dart';
 import 'package:antic/domain/workspace/deployment.dart';
 import 'package:antic/domain/workspace/local_workspace_storage.dart';
 import 'package:antic/domain/workspace/remote_workspace_gateway.dart';
@@ -8,6 +12,7 @@ import 'package:antic/domain/workspace/workspace_manifest.dart';
 import 'package:antic/domain/workspace/workspace_query.dart';
 import 'package:antic/domain/workspace/workspace_repository.dart';
 import 'package:antic/infrastructure/workspace/ssh_workspace_provisioner_stub.dart';
+import 'package:antic/presentation/studio/widgets/floating_sidebar.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -269,6 +274,132 @@ void main() {
           isNull,
           reason: 'Agent Studio overflow at $label',
         );
+      }
+    },
+  );
+
+  test(
+    'EdgeDockResolver adapts floating sidebar position per screen without touching any other component',
+    () {
+      const bounds = Size(1440, 900);
+      Size barSize(bool horiz) => horiz ? const Size(188, 48) : const Size(184, 186);
+
+      // 1. Agent Overview: bottom-right sidebar clears the bottom-right "1 Agents · 0 Links" pill
+      final studioOcc = EdgeDockResolver.occupiedRectsForSection(
+        StudioSection.agentStudio,
+        bounds,
+      );
+      expect(studioOcc.length, 3);
+      final bottomRight = EdgeDockResolver.resolveSidebarSlot(
+        preferredSide: SidebarDockSide.bottom,
+        bounds: bounds,
+        sizeForOrientation: barSize,
+        edgeOffset: 1.0,
+        occupied: studioOcc,
+      );
+      for (final r in studioOcc) {
+        expect(bottomRight.rect.overlaps(r), isFalse);
+      }
+
+      // 2. Model Playground: top-left collapsed bar nudges right into the open top-header gap
+      //    next to Back to Models / Model Title, never covering header buttons or Model Chats
+      final pgOcc = EdgeDockResolver.occupiedRectsForSection(
+        StudioSection.models,
+        bounds,
+        isPlaygroundOpen: true,
+      );
+      final pgTopLeft = EdgeDockResolver.resolveSidebarSlot(
+        preferredSide: SidebarDockSide.top,
+        bounds: bounds,
+        sizeForOrientation: barSize,
+        edgeOffset: 0.0,
+        occupied: pgOcc,
+      );
+      expect(pgTopLeft.side, SidebarDockSide.top);
+      expect(pgTopLeft.rect.left, greaterThanOrEqualTo(340));
+      for (final r in pgOcc) {
+        expect(pgTopLeft.rect.overlaps(r), isFalse);
+      }
+
+      // 3. Model Playground: left-docked sidebar (collapsed OR expanded) docks cleanly
+      //    in the open empty channel directly to the right of Model Chats instead of
+      //    jumping across the viewport to the far right edge!
+      final pgLeft = EdgeDockResolver.resolveSidebarSlot(
+        preferredSide: SidebarDockSide.left,
+        bounds: bounds,
+        sizeForOrientation: barSize,
+        edgeOffset: 0.45,
+        occupied: pgOcc,
+      );
+      expect(pgLeft.side, SidebarDockSide.left);
+      expect(pgLeft.rect.left, greaterThanOrEqualTo(240));
+      expect(pgLeft.rect.right, lessThan(bounds.width * 0.5));
+      for (final r in pgOcc) {
+        expect(pgLeft.rect.overlaps(r), isFalse);
+      }
+
+      // 4. Models Hub & Workspace: sidebar stays clear of the centered content columns
+      for (final sec in [StudioSection.models, StudioSection.workspace]) {
+        final occ = EdgeDockResolver.occupiedRectsForSection(sec, bounds);
+        final res = EdgeDockResolver.resolveSidebarSlot(
+          preferredSide: SidebarDockSide.left,
+          bounds: bounds,
+          sizeForOrientation: barSize,
+          edgeOffset: 0.0,
+          occupied: occ,
+        );
+        for (final r in occ) {
+          expect(res.rect.overlaps(r), isFalse);
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'FloatingStudioSidebar keeps clean grip handle with descriptive expand/collapse tooltip across all 4 edges',
+    (tester) async {
+      for (final side in SidebarDockSide.values) {
+        for (final expanded in [true, false]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AnticTheme.fromPalette(const AppPrefsState().darkPalette),
+              home: Scaffold(
+                body: SizedBox(
+                  width: 1200,
+                  height: 800,
+                  child: Stack(
+                    children: [
+                      FloatingStudioSidebar(
+                        activeSection: StudioSection.agentStudio,
+                        dockSide: side,
+                        expanded: expanded,
+                        containerSize: const Size(1200, 800),
+                        occupiedRects: const [],
+                        onSectionSelected: (_) {},
+                        onToggleExpanded: () {},
+                        onDockChanged: (_, {double? edgeOffset}) {},
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(
+            find.byKey(const ValueKey('sidebar-toggle-expand')),
+            findsOneWidget,
+          );
+          expect(
+            find.byTooltip(
+              expanded
+                  ? 'Click to collapse · Drag to dock to any edge'
+                  : 'Click to expand · Drag to dock to any edge',
+            ),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+        }
       }
     },
   );

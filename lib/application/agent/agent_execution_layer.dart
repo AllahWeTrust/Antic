@@ -6,14 +6,18 @@ import 'package:uuid/uuid.dart';
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
 import '../../domain/model/interaction_contract.dart';
+import '../../domain/model/model_capabilities.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/playground/playground_tools.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../../infrastructure/agent/mcp_client_service.dart';
 import '../../infrastructure/model/model_provider_gateway.dart';
 import '../../infrastructure/playground/playground_tool_executor.dart';
 import '../chat/antic_platform_tools.dart';
+import '../chat/context_compactor.dart';
 import '../chat/historical_conversation_engine.dart';
 import '../chat/runtime_prompt_builder.dart';
+import '../usage/ai_usage_service.dart';
 
 /// Controlled execution contract for authorized agent tools.
 /// Provider adapters never invoke tools directly — all calls pass through
@@ -121,6 +125,7 @@ class AgentExecutionTurnResult {
     required this.retrievedKnowledgeNames,
     required this.iterations,
     this.toolRecords = const [],
+    this.recordedUsageIds = const [],
   });
 
   final AnticInteractionResponse finalResponse;
@@ -131,6 +136,7 @@ class AgentExecutionTurnResult {
   final List<String> retrievedKnowledgeNames;
   final int iterations;
   final List<PlaygroundToolExecutionRecord> toolRecords;
+  final List<String> recordedUsageIds;
 }
 
 /// Orchestrates real end-to-end agentic model interactions where EVERY
@@ -145,7 +151,7 @@ class AgentExecutionLayer {
     required this.gateway,
     required this.toolExecutor,
     this.repo,
-    this.maxIterations = 18,
+    this.maxIterations = 28,
   });
 
   final ModelProviderGateway gateway;
@@ -329,72 +335,28 @@ class AgentExecutionLayer {
   }
 
   /// Shapes the message history according to `brain.contextManagement` while
-  /// preserving the initial user goal and respecting a character budget.
+  /// preserving the initial user goal and respecting the model's real context
+  /// window budget (including tight 2048–4096 token low-end models).
   static List<AnticInteractionMessage> applyContextPolicy(
     List<AnticInteractionMessage> messages,
     String contextPolicy, {
     int maxCharsBudget = 24000,
     int? maxContextTokens,
+    int systemPromptChars = 0,
+    int toolSchemaChars = 0,
+    int maxOutputTokens = 1024,
+    bool aggressive = false,
   }) {
-    // Derive char budget (~3.5 chars/token, using ~70% of model context window
-    // so system prompt + tools + reply have headroom) when maxContextTokens is
-    // provided, instead of cutting off prematurely at a small fixed message count.
-    final effectiveBudget = maxContextTokens != null && maxContextTokens > 0
-        ? (maxContextTokens * 2.4).round().clamp(16000, 400000)
-        : maxCharsBudget;
-    final totalChars = messages.fold<int>(
-      0,
-      (sum, m) => sum + m.plainText.length,
-    );
-    if (contextPolicy == 'Full thread' && totalChars <= effectiveBudget * 2) {
-      return messages;
-    }
-    if (totalChars <= effectiveBudget &&
-        (maxContextTokens != null || messages.length <= 12)) {
-      return messages;
-    }
-
-    if (contextPolicy == 'Summary + recent' || contextPolicy == 'Adaptive') {
-      final keepRecent = messages.length > 8 ? 8 : messages.length;
-      final splitAt = messages.length - keepRecent;
-      final earlier = messages.sublist(0, splitAt);
-      final recent = messages.sublist(splitAt);
-      if (earlier.isEmpty) return recent;
-
-      // Preserve key highlights from earlier messages so important facts/goals
-      // are never silently dropped.
-      final firstUser = earlier
-          .where((m) => m.role == AnticMessageRole.human)
-          .firstOrNull;
-      final highlights = <String>[];
-      if (firstUser != null && firstUser.plainText.trim().isNotEmpty) {
-        final goal = firstUser.plainText.trim();
-        highlights.add(
-          'Initial goal: ${goal.length > 220 ? '${goal.substring(0, 220)}…' : goal}',
-        );
-      }
-      for (final m in earlier.skip(firstUser != null ? 1 : 0).take(6)) {
-        final t = m.plainText.replaceAll(RegExp(r'\s+'), ' ').trim();
-        if (t.isEmpty) continue;
-        final roleLabel = m.role == AnticMessageRole.human ? 'User' : 'Agent';
-        highlights.add(
-          '- $roleLabel: ${t.length > 120 ? '${t.substring(0, 120)}…' : t}',
-        );
-      }
-      final summaryText =
-          '[Earlier conversation summary (${earlier.length} messages condensed by $contextPolicy policy):\n'
-          '${highlights.join('\n')}]';
-      return [
-        AnticInteractionMessage.human(summaryText),
-        ...recent,
-      ];
-    }
-
-    // Sliding window: preserve first user message + most recent 11 messages.
-    if (messages.length <= 12) return messages;
-    final first = messages.first;
-    final tail = messages.sublist(messages.length - 11);
-    return [first, ...tail];
+    return AnticContextCompactor.compact(
+      messages,
+      policy: contextPolicy,
+      maxCharsBudget: maxCharsBudget,
+      maxContextTokens: maxContextTokens,
+      systemPromptChars: systemPromptChars,
+      toolSchemaChars: toolSchemaChars,
+      maxOutputTokens: maxOutputTokens,
+      aggressive: aggressive,
+    ).messages;
   }
 
   static String? _validateToolArguments(
@@ -450,6 +412,12 @@ class AgentExecutionLayer {
       required AgentEntity targetAgent,
       required String task,
     })? onDelegationApprovalRequired,
+    AiUsageService? usageService,
+    String? taskId,
+    String? taskTitle,
+    String taskCategory = 'agent_chat',
+    List<WorkspaceModel> availableModels = const [],
+    List<ProviderConnection> availableProviders = const [],
   }) async {
     final events = <String>[];
     final executedTools = <String>[];
@@ -738,7 +706,9 @@ class AgentExecutionLayer {
     final mcpToolTargets = <String, (AgentMcpServer server, String rawName)>{};
     if (toolsAllowed) {
       for (final srv in resources.mcpServers) {
-        if (srv.status != 'connected' || srv.discoveredToolsJson.trim().isEmpty) {
+        if (!srv.enabled ||
+            srv.status.trim().toLowerCase() != 'connected' ||
+            srv.discoveredToolsJson.trim().isEmpty) {
           continue;
         }
         try {
@@ -936,34 +906,145 @@ class AgentExecutionLayer {
     final toolIndex = {for (final t in enabledTools) t.name: t};
     final toolEntities = {for (final t in resources.tools) t.name: t};
 
-    // 6. Apply Context Management policy
-    final thread = <AnticInteractionMessage>[
-      ...applyContextPolicy(initialMessages, brain.contextManagement),
-    ];
+    // 6. Initialize conversation thread (compacted per-step below against the
+    // active model's true context window + system/tool schema overhead).
+    final thread = <AnticInteractionMessage>[...initialMessages];
+    final baseSystemText = systemParts.join('\n\n');
+    final toolSchemaChars =
+        AnticContextCompactor.estimateToolSchemaChars(enabledTools);
 
     var iteration = 0;
     var emptyContinuationRetries = 0;
+    final seenExactNoopCalls = <String, int>{};
     AnticInteractionResponse? lastResponse;
     final toolTimeline = <PlaygroundToolExecutionRecord>[];
     final accumulatedReasoning = StringBuffer();
+    final collectedImages = <AnticGeneratedImage>[];
+    final recordedUsageIds = <String>[];
+    var requestAttempt = 0;
+    final effectiveTaskId =
+        (taskId != null && taskId.trim().isNotEmpty) ? taskId.trim() : agent.id;
+    final effectiveTaskTitle =
+        (taskTitle != null && taskTitle.trim().isNotEmpty)
+            ? taskTitle.trim()
+            : 'Chat with ${agent.name}';
+    var activeModel = model;
+    var activeProvider = provider;
 
     while (iteration < effectiveMaxIterations) {
       iteration++;
       final stepStartedAt = DateTime.now();
+      var reroutedByBudget = false;
+
+      if (usageService != null) {
+        final decision = await usageService.evaluateBudgetBeforeRequest(
+          workspaceId: agent.workspaceId,
+          modelId: activeModel.id,
+          isCurrentlyLocal: AiUsageService.isProviderLocal(activeProvider.kind),
+          agentId: agent.id,
+          taskId: effectiveTaskId,
+        );
+        if (decision.action == BudgetEnforcementAction.block) {
+          final blocked = await usageService.recordRequestUsage(
+            workspaceId: agent.workspaceId,
+            agentId: agent.id,
+            agentName: agent.name,
+            taskId: effectiveTaskId,
+            taskTitle: effectiveTaskTitle,
+            taskCategory: taskCategory,
+            model: activeModel,
+            provider: activeProvider,
+            iterationNumber: iteration,
+            rawUsage: const AnticTokenUsage(),
+            durationMs: 0,
+            status: UsageRequestStatus.budgetBlocked,
+            errorMessage: decision.reason,
+          );
+          recordedUsageIds.add(blocked.id);
+          throw BudgetExceededException(
+            decision.reason,
+            rule: decision.triggeredRule,
+            currentSpendUsd: decision.currentSpendUsd,
+          );
+        } else if ((decision.action == BudgetEnforcementAction.rerouteModel ||
+                decision.action == BudgetEnforcementAction.fallbackLocal) &&
+            decision.fallbackModelId != null) {
+          final nextMod = availableModels
+              .where((m) => m.id == decision.fallbackModelId)
+              .firstOrNull;
+          final nextProv = nextMod?.providerConnectionId == null
+              ? null
+              : availableProviders
+                  .where((p) => p.id == nextMod!.providerConnectionId)
+                  .firstOrNull;
+          if (nextMod != null && nextProv != null) {
+            activeModel = nextMod;
+            activeProvider = nextProv;
+            reroutedByBudget = true;
+            events.add(
+              'Budget policy rerouted step $iteration to ${activeModel.name}: ${decision.reason}',
+            );
+          }
+        }
+      }
+
+      final activeCaps = ModelCapabilitiesResolver.resolve(
+        activeModel,
+        connection: activeProvider,
+      );
+      final stepMaxTokens = brain.maxTokens > activeCaps.maxContextTokens ~/ 2
+          ? (activeCaps.maxContextTokens ~/ 3).clamp(256, brain.maxTokens)
+          : brain.maxTokens;
+      final stepSysText = AnticContextCompactor.compactSystemInstructions(
+        baseSystemText,
+        maxContextTokens: activeCaps.maxContextTokens,
+        toolSchemaChars: toolSchemaChars,
+      );
+      final compactRes = AnticContextCompactor.compact(
+        thread,
+        policy: brain.contextManagement,
+        maxContextTokens: activeCaps.maxContextTokens,
+        systemPromptChars: stepSysText.length,
+        toolSchemaChars: toolSchemaChars,
+        maxOutputTokens: stepMaxTokens,
+      );
+      if (compactRes.wasCompacted) {
+        thread
+          ..clear()
+          ..addAll(compactRes.messages);
+        final summaryNote =
+            '${compactRes.humanSummary} (${activeCaps.maxContextTokens} ctx)';
+        events.add('Context compacted: $summaryNote');
+        toolTimeline.add(
+          PlaygroundToolExecutionRecord(
+            id: 'compact-$iteration-${stepStartedAt.millisecondsSinceEpoch}',
+            toolName: '_context_compacted',
+            arguments: {'summary': summaryNote},
+            status: ToolExecutionStatus.completed,
+            output: 'Compacted conversation to fit ${activeModel.name} '
+                '(${activeCaps.maxContextTokens}-token window): $summaryNote',
+            durationMs: 0,
+            timestamp: stepStartedAt,
+          ),
+        );
+        onToolTimelineUpdate?.call(List.unmodifiable(toolTimeline));
+      }
+
       events.add(
-        'Step $iteration: Invoking ${model.modelIdentifier} via ${provider.name}',
+        'Step $iteration: Invoking ${activeModel.modelIdentifier} via ${activeProvider.name}',
       );
 
       final req = AnticInteractionRequest(
-        modelIdentifier: model.modelIdentifier,
-        systemInstructions: systemParts.join('\n\n'),
+        modelIdentifier: activeModel.modelIdentifier,
+        systemInstructions: stepSysText,
         memoryContext: memoryLines,
         messages: List.unmodifiable(thread),
         tools: enabledTools,
         reasoning: reasoning ?? const AnticReasoningConfig(),
         temperature: brain.temperature,
         topP: brain.topP,
-        maxTokens: brain.maxTokens,
+        maxTokens: stepMaxTokens,
+        maxContextTokens: activeCaps.maxContextTokens,
         stream: stream,
       );
 
@@ -978,16 +1059,91 @@ class AgentExecutionLayer {
         onStreamEvent?.call(ev);
       }
 
+      Future<void> recordFailedAttempt(
+        WorkspaceModel failedModel,
+        ProviderConnection failedProvider,
+        DateTime attemptStart,
+        Object err,
+      ) async {
+        if (usageService == null) return;
+        try {
+          final rec = await usageService.recordRequestUsage(
+            workspaceId: agent.workspaceId,
+            agentId: agent.id,
+            agentName: agent.name,
+            taskId: effectiveTaskId,
+            taskTitle: effectiveTaskTitle,
+            taskCategory: taskCategory,
+            model: failedModel,
+            provider: failedProvider,
+            iterationNumber: ++requestAttempt,
+            rawUsage: const AnticTokenUsage(),
+            durationMs: DateTime.now().difference(attemptStart).inMilliseconds,
+            status: UsageRequestStatus.failed,
+            errorMessage: err.toString().replaceFirst('Exception: ', ''),
+          );
+          recordedUsageIds.add(rec.id);
+        } catch (_) {}
+      }
+
+      var attemptStartedAt = stepStartedAt;
       try {
         res = await gateway.executeInteraction(
           request: req,
-          provider: provider,
+          provider: activeProvider,
           templateOverride: templateOverride,
           cancelToken: cancelToken,
           onStreamEvent: onStreamEvent != null ? trackedStreamEvent : null,
         );
       } catch (e) {
+        await recordFailedAttempt(activeModel, activeProvider, attemptStartedAt, e);
         if (cancelToken?.isCancelled == true || emittedStreamOutput) rethrow;
+        if (AnticContextCompactor.isContextOverflowError(e)) {
+          final aggrSys = AnticContextCompactor.compactSystemInstructions(
+            baseSystemText,
+            maxContextTokens: activeCaps.maxContextTokens,
+            toolSchemaChars: toolSchemaChars,
+            aggressive: true,
+          );
+          final aggrCompact = AnticContextCompactor.compact(
+            thread,
+            policy: brain.contextManagement,
+            maxContextTokens: activeCaps.maxContextTokens,
+            systemPromptChars: aggrSys.length,
+            toolSchemaChars: toolSchemaChars,
+            maxOutputTokens: stepMaxTokens,
+            aggressive: true,
+          );
+          thread
+            ..clear()
+            ..addAll(aggrCompact.messages);
+          final recNote =
+              'Overflow recovery: ${aggrCompact.humanSummary} (${activeCaps.maxContextTokens} ctx)';
+          events.add('Context overflow detected; compacted conversation and retrying…');
+          toolTimeline.add(
+            PlaygroundToolExecutionRecord(
+              id: 'compact-ovf-$iteration-${DateTime.now().millisecondsSinceEpoch}',
+              toolName: '_context_compacted',
+              arguments: {'summary': recNote},
+              status: ToolExecutionStatus.completed,
+              output: recNote,
+              durationMs: 0,
+              timestamp: DateTime.now(),
+            ),
+          );
+          onToolTimelineUpdate?.call(List.unmodifiable(toolTimeline));
+          attemptStartedAt = DateTime.now();
+          res = await gateway.executeInteraction(
+            request: req.copyWith(
+              systemInstructions: aggrSys,
+              messages: List.unmodifiable(thread),
+            ),
+            provider: activeProvider,
+            templateOverride: templateOverride,
+            cancelToken: cancelToken,
+            onStreamEvent: onStreamEvent != null ? trackedStreamEvent : null,
+          );
+        } else {
         final allowRetry = brain.errorHandling == 'Retry once' ||
             brain.errorHandling == 'Retry + Fallback';
         final allowFallback = (brain.errorHandling == 'Fallback model' ||
@@ -996,20 +1152,30 @@ class AgentExecutionLayer {
             fallbackProvider != null;
         if (allowRetry) {
           events.add('Primary call failed; retrying once per Brain policy…');
+          attemptStartedAt = DateTime.now();
           try {
             res = await gateway.executeInteraction(
               request: req,
-              provider: provider,
+              provider: activeProvider,
               templateOverride: templateOverride,
               cancelToken: cancelToken,
               onStreamEvent: onStreamEvent,
             );
           } catch (retryErr) {
+            await recordFailedAttempt(
+              activeModel,
+              activeProvider,
+              attemptStartedAt,
+              retryErr,
+            );
             if (cancelToken?.isCancelled == true) rethrow;
             if (allowFallback) {
               events.add(
                 'Retry failed; switching to fallback model ${fallbackModel.modelIdentifier}…',
               );
+              activeModel = fallbackModel;
+              activeProvider = fallbackProvider;
+              attemptStartedAt = DateTime.now();
               res = await gateway.executeInteraction(
                 request: AnticInteractionRequest(
                   modelIdentifier: fallbackModel.modelIdentifier,
@@ -1035,6 +1201,9 @@ class AgentExecutionLayer {
           events.add(
             'Primary call failed; switching to fallback model ${fallbackModel.modelIdentifier}…',
           );
+          activeModel = fallbackModel;
+          activeProvider = fallbackProvider;
+          attemptStartedAt = DateTime.now();
           res = await gateway.executeInteraction(
             request: AnticInteractionRequest(
               modelIdentifier: fallbackModel.modelIdentifier,
@@ -1055,8 +1224,40 @@ class AgentExecutionLayer {
         } else {
           rethrow;
         }
+        }
       }
       lastResponse = res;
+      if (usageService != null) {
+        try {
+          final stepDurationMs =
+              DateTime.now().difference(attemptStartedAt).inMilliseconds;
+          final fallbackPrompt =
+              '${req.systemInstructions}\n${thread.map((m) => m.plainText).join('\n')}';
+          final rec = await usageService.recordRequestUsage(
+            workspaceId: agent.workspaceId,
+            agentId: agent.id,
+            agentName: agent.name,
+            taskId: effectiveTaskId,
+            taskTitle: effectiveTaskTitle,
+            taskCategory: taskCategory,
+            model: activeModel,
+            provider: activeProvider,
+            iterationNumber: ++requestAttempt,
+            rawUsage: res.usage,
+            fallbackPromptText: fallbackPrompt,
+            fallbackOutputText: '${res.reasoningText}\n${res.text}',
+            toolNames: res.toolCalls.map((c) => c.name).toList(growable: false),
+            durationMs: stepDurationMs,
+            status: reroutedByBudget
+                ? UsageRequestStatus.budgetRerouted
+                : UsageRequestStatus.completed,
+          );
+          recordedUsageIds.add(rec.id);
+        } catch (_) {}
+      }
+      if (res.generatedImages.isNotEmpty) {
+        collectedImages.addAll(res.generatedImages);
+      }
       if (res.reasoningText.trim().isNotEmpty) {
         if (accumulatedReasoning.isNotEmpty) {
           accumulatedReasoning.write('\n\n');
@@ -1115,18 +1316,24 @@ class AgentExecutionLayer {
         final hasChronologicalPhases =
             toolTimeline.any((r) => r.toolName == '_thinking_phase');
         final fullReasoning = accumulatedReasoning.toString().trim();
-        final mergedRes = !hasChronologicalPhases &&
-                fullReasoning.isNotEmpty &&
-                fullReasoning != res.reasoningText.trim()
-            ? AnticInteractionResponse(
-                text: res.text,
-                reasoningText: fullReasoning,
-                toolCalls: res.toolCalls,
-                finishReason: res.finishReason,
-                usage: res.usage,
-                rawProviderMetadata: res.rawProviderMetadata,
-              )
-            : res;
+        final finalTextWithMedia = AnticGeneratedImage.appendBlocks(
+          res.text,
+          collectedImages,
+        );
+        final mergedRes = AnticInteractionResponse(
+          text: finalTextWithMedia,
+          reasoningText: !hasChronologicalPhases &&
+                  fullReasoning.isNotEmpty &&
+                  fullReasoning != res.reasoningText.trim()
+              ? fullReasoning
+              : res.reasoningText,
+          toolCalls: res.toolCalls,
+          generatedImages: List.unmodifiable(collectedImages),
+          structuredOutput: res.structuredOutput,
+          finishReason: res.finishReason,
+          usage: res.usage,
+          rawProviderMetadata: res.rawProviderMetadata,
+        );
         return AgentExecutionTurnResult(
           finalResponse: mergedRes,
           timelineEvents: events,
@@ -1137,6 +1344,7 @@ class AgentExecutionLayer {
               retrievedKnowledge.map((k) => k.name).toList(),
           iterations: iteration,
           toolRecords: List.unmodifiable(toolTimeline),
+          recordedUsageIds: List.unmodifiable(recordedUsageIds),
         );
       }
 
@@ -1535,6 +1743,42 @@ class AgentExecutionLayer {
             }
           }
 
+          final callSig = '${call.name}:${jsonEncode(call.arguments)}';
+          final targetSig =
+              '${call.name}:${call.arguments['action'] ?? ''}:${call.arguments['target'] ?? ''}:${call.arguments['scope'] ?? ''}';
+          if ((seenExactNoopCalls[callSig] ?? 0) >= 2 ||
+              (seenExactNoopCalls[targetSig] ?? 0) >= 3) {
+            final loopMsg =
+                'ALREADY_APPLIED: "${call.name}" already returned 0 diff or failed repeatedly on this target. Do NOT repeat it — move immediately to the next uncompleted step or summarize your work.';
+            toolSw.stop();
+            toolTimeline.removeAt(recIdx);
+            onToolTimelineUpdate?.call(List.unmodifiable(toolTimeline));
+            thread.add(
+              AnticInteractionMessage.toolResult(
+                AnticToolResult(
+                  toolCallId: call.id,
+                  toolName: call.name,
+                  output: loopMsg,
+                ),
+              ),
+            );
+            continue;
+          }
+
+          final isMediaGenCall =
+              (call.name == 'antic_manage_models_and_runtime' ||
+                  call.name == 'antic_manage_models') &&
+              (call.arguments['action']?.toString().trim().toLowerCase() ==
+                  'generate_media');
+          if (isMediaGenCall) {
+            onStreamEvent?.call(
+              const AnticStreamEvent(
+                type: AnticStreamEventType.mediaGenerating,
+                text: 'Generating image…',
+              ),
+            );
+          }
+
           String out;
           try {
             out = await invokeToolOnce();
@@ -1550,8 +1794,44 @@ class AgentExecutionLayer {
             } else {
               rethrow;
             }
+          } finally {
+            if (isMediaGenCall) {
+              onStreamEvent?.call(
+                const AnticStreamEvent(
+                  type: AnticStreamEventType.mediaGenerated,
+                ),
+              );
+            }
+          }
+          if (isMediaGenCall) {
+            try {
+              final decoded = jsonDecode(out.trim());
+              if (decoded is Map<String, dynamic> &&
+                  decoded['generated'] == true) {
+                final img = AnticGeneratedImage(
+                  base64Data: decoded['base64Data']?.toString(),
+                  filePath: decoded['filePath']?.toString(),
+                  mimeType: decoded['mimeType']?.toString() ?? 'image/png',
+                  modelName: decoded['model']?.toString() ?? '',
+                  width: (decoded['width'] as num?)?.toInt(),
+                  height: (decoded['height'] as num?)?.toInt(),
+                );
+                if (img.hasRenderableSource) {
+                  collectedImages.add(img);
+                }
+              }
+            } catch (_) {}
           }
           toolSw.stop();
+          final isZeroDiffNoop = capturedDiff != null &&
+              capturedDiff!.addedLines == 0 &&
+              capturedDiff!.removedLines == 0;
+          if (isZeroDiffNoop) {
+            seenExactNoopCalls[callSig] =
+                (seenExactNoopCalls[callSig] ?? 0) + 1;
+            seenExactNoopCalls[targetSig] =
+                (seenExactNoopCalls[targetSig] ?? 0) + 1;
+          }
           toolTimeline[recIdx] = toolTimeline[recIdx].copyWith(
             output: out,
             status: ToolExecutionStatus.completed,
@@ -1579,6 +1859,8 @@ class AgentExecutionLayer {
           );
         } catch (e) {
           toolSw.stop();
+          final failSig = '${call.name}:${jsonEncode(call.arguments)}';
+          seenExactNoopCalls[failSig] = (seenExactNoopCalls[failSig] ?? 0) + 1;
           final errMsg = e.toString().replaceFirst('Exception: ', '');
           toolTimeline[recIdx] = toolTimeline[recIdx].copyWith(
             output: errMsg,
@@ -1613,6 +1895,10 @@ class AgentExecutionLayer {
           );
         }
       }
+      // Reset the next thinking phase timer after tools / approvals complete.
+      onStreamEvent?.call(
+        const AnticStreamEvent(type: AnticStreamEventType.reasoningReset),
+      );
     }
 
     // If the tool loop hit effectiveMaxIterations while still emitting tool
@@ -1631,9 +1917,10 @@ class AgentExecutionLayer {
         ),
       );
       try {
+        final synthStart = DateTime.now();
         final finalSynth = await gateway.executeInteraction(
           request: AnticInteractionRequest(
-            modelIdentifier: model.modelIdentifier,
+            modelIdentifier: activeModel.modelIdentifier,
             systemInstructions: systemParts.join('\n\n'),
             memoryContext: memoryLines,
             messages: List.unmodifiable(thread),
@@ -1644,7 +1931,7 @@ class AgentExecutionLayer {
             maxTokens: brain.maxTokens,
             stream: stream,
           ),
-          provider: provider,
+          provider: activeProvider,
           templateOverride: templateOverride,
           cancelToken: cancelToken,
           onStreamEvent: onStreamEvent,
@@ -1652,14 +1939,49 @@ class AgentExecutionLayer {
         if (finalSynth.text.trim().isNotEmpty) {
           lastResponse = finalSynth;
           iteration++;
+          if (usageService != null) {
+            try {
+              final rec = await usageService.recordRequestUsage(
+                workspaceId: agent.workspaceId,
+                agentId: agent.id,
+                agentName: agent.name,
+                taskId: effectiveTaskId,
+                taskTitle: effectiveTaskTitle,
+                taskCategory: taskCategory,
+                model: activeModel,
+                provider: activeProvider,
+                iterationNumber: iteration,
+                rawUsage: finalSynth.usage,
+                fallbackOutputText: finalSynth.text,
+                durationMs: DateTime.now().difference(synthStart).inMilliseconds,
+              );
+              recordedUsageIds.add(rec.id);
+            } catch (_) {}
+          }
         }
       } catch (e) {
         events.add('Final synthesis turn failed: $e');
       }
     }
 
+    final baseFinal = lastResponse ?? const AnticInteractionResponse();
+    final enrichedFinal = collectedImages.isNotEmpty
+        ? AnticInteractionResponse(
+            text: AnticGeneratedImage.appendBlocks(
+              baseFinal.text,
+              collectedImages,
+            ),
+            reasoningText: baseFinal.reasoningText,
+            toolCalls: baseFinal.toolCalls,
+            generatedImages: List.unmodifiable(collectedImages),
+            structuredOutput: baseFinal.structuredOutput,
+            finishReason: baseFinal.finishReason,
+            usage: baseFinal.usage,
+            rawProviderMetadata: baseFinal.rawProviderMetadata,
+          )
+        : baseFinal;
     return AgentExecutionTurnResult(
-      finalResponse: lastResponse ?? const AnticInteractionResponse(),
+      finalResponse: enrichedFinal,
       timelineEvents: [...events, 'Completed after $iteration step(s)'],
       executedToolNames: executedTools,
       retrievedMemories: retrievedMemories,
@@ -1668,6 +1990,7 @@ class AgentExecutionLayer {
           retrievedKnowledge.map((k) => k.name).toList(),
       iterations: iteration,
       toolRecords: List.unmodifiable(toolTimeline),
+      recordedUsageIds: List.unmodifiable(recordedUsageIds),
     );
   }
 }

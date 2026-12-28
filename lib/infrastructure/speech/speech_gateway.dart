@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 
 import '../../domain/platform/tts_service.dart';
@@ -15,39 +17,59 @@ class WorkspaceSpeechGateway {
   final Dio _dio;
   final TtsService _osTts;
 
-  TtsProviderAdapter? _ttsAdapterFor(SpeechProviderKind kind) => switch (kind) {
-    SpeechProviderKind.osNative ||
-    SpeechProviderKind.espeakNg => OsNativeTtsAdapter(_osTts),
-    SpeechProviderKind.elevenLabs => ElevenLabsTtsAdapter(_dio),
-    SpeechProviderKind.openai ||
-    SpeechProviderKind.kokoro => OpenAiSpeechAdapter(_dio),
-    SpeechProviderKind.deepgram => DeepgramSpeechAdapter(_dio),
-    SpeechProviderKind.googleCloud => GoogleCloudSpeechAdapter(_dio),
-    SpeechProviderKind.azureSpeech => AzureSpeechAdapter(_dio),
-    SpeechProviderKind.piper ||
-    SpeechProviderKind.coquiTts ||
-    SpeechProviderKind.sherpaOnnx => PiperHttpTtsAdapter(_dio),
-    SpeechProviderKind.cartesia ||
-    SpeechProviderKind.playHt => OpenAiSpeechAdapter(_dio),
-    _ => null,
-  };
+  Dio _effectiveDio(Map<String, String> proxyHeaders) {
+    if (proxyHeaders.isEmpty) return _dio;
+    final cloned = Dio(
+      _dio.options.copyWith(
+        headers: {..._dio.options.headers, ...proxyHeaders},
+      ),
+    );
+    cloned.httpClientAdapter = _dio.httpClientAdapter;
+    return cloned;
+  }
 
-  SttProviderAdapter? _sttAdapterFor(SpeechProviderKind kind) => switch (kind) {
-    SpeechProviderKind.osNative => const OsNativeSttAdapter(),
-    SpeechProviderKind.openai ||
-    SpeechProviderKind.fasterWhisper ||
-    SpeechProviderKind.whisper ||
-    SpeechProviderKind.sherpaOnnx => OpenAiSpeechAdapter(_dio),
-    SpeechProviderKind.whisperCpp ||
-    SpeechProviderKind.vosk => WhisperCppSttAdapter(_dio),
-    SpeechProviderKind.deepgram => DeepgramSpeechAdapter(_dio),
-    SpeechProviderKind.googleCloud => GoogleCloudSpeechAdapter(_dio),
-    SpeechProviderKind.azureSpeech => AzureSpeechAdapter(_dio),
-    SpeechProviderKind.assemblyAi ||
-    SpeechProviderKind.speechmatics ||
-    SpeechProviderKind.gladia => AssemblyAiSttAdapter(_dio),
-    _ => null,
-  };
+  TtsProviderAdapter? _ttsAdapterFor(SpeechProviderKind kind, Dio dio) =>
+      switch (kind) {
+        SpeechProviderKind.osNative ||
+        SpeechProviderKind.espeakNg => OsNativeTtsAdapter(_osTts),
+        SpeechProviderKind.elevenLabs => ElevenLabsTtsAdapter(dio),
+        SpeechProviderKind.openai ||
+        SpeechProviderKind.kokoro => OpenAiSpeechAdapter(dio),
+        SpeechProviderKind.deepgram => DeepgramSpeechAdapter(dio),
+        SpeechProviderKind.googleCloud => GoogleCloudSpeechAdapter(dio),
+        SpeechProviderKind.azureSpeech => AzureSpeechAdapter(dio),
+        SpeechProviderKind.piper ||
+        SpeechProviderKind.coquiTts ||
+        SpeechProviderKind.sherpaOnnx => PiperHttpTtsAdapter(dio),
+        SpeechProviderKind.cartesia ||
+        SpeechProviderKind.playHt ||
+        SpeechProviderKind.voxcpm2 ||
+        SpeechProviderKind.seamlessM4tV2 => OpenAiSpeechAdapter(dio),
+        SpeechProviderKind.customLocal ||
+        SpeechProviderKind.customHttp => CustomHttpSpeechAdapter(dio),
+        _ => null,
+      };
+
+  SttProviderAdapter? _sttAdapterFor(SpeechProviderKind kind, Dio dio) =>
+      switch (kind) {
+        SpeechProviderKind.osNative => const OsNativeSttAdapter(),
+        SpeechProviderKind.openai ||
+        SpeechProviderKind.fasterWhisper ||
+        SpeechProviderKind.seamlessM4tV2 ||
+        SpeechProviderKind.whisper ||
+        SpeechProviderKind.sherpaOnnx => OpenAiSpeechAdapter(dio),
+        SpeechProviderKind.whisperCpp ||
+        SpeechProviderKind.vosk => WhisperCppSttAdapter(dio),
+        SpeechProviderKind.deepgram => DeepgramSpeechAdapter(dio),
+        SpeechProviderKind.googleCloud => GoogleCloudSpeechAdapter(dio),
+        SpeechProviderKind.azureSpeech => AzureSpeechAdapter(dio),
+        SpeechProviderKind.assemblyAi ||
+        SpeechProviderKind.speechmatics ||
+        SpeechProviderKind.gladia => AssemblyAiSttAdapter(dio),
+        SpeechProviderKind.customLocal ||
+        SpeechProviderKind.customHttp => CustomHttpSpeechAdapter(dio),
+        _ => null,
+      };
 
   void _ensureExecutable(SpeechProviderConnection conn) {
     if (!conn.kind.maturity.isExecutable) {
@@ -63,10 +85,14 @@ class WorkspaceSpeechGateway {
   Future<AnticTtsResult> synthesize({
     required SpeechProviderConnection connection,
     required AnticTtsRequest request,
+    Map<String, String> proxyHeaders = const {},
     CancelToken? cancelToken,
   }) async {
     _ensureExecutable(connection);
-    final adapter = _ttsAdapterFor(connection.kind);
+    final adapter = _ttsAdapterFor(
+      connection.kind,
+      _effectiveDio(proxyHeaders),
+    );
     if (adapter == null || !connection.kind.supportsTts) {
       throw Exception('${connection.kind.label} does not support TTS.');
     }
@@ -100,10 +126,14 @@ class WorkspaceSpeechGateway {
   Future<AnticSttResult> transcribe({
     required SpeechProviderConnection connection,
     required AnticSttRequest request,
+    Map<String, String> proxyHeaders = const {},
     CancelToken? cancelToken,
   }) async {
     _ensureExecutable(connection);
-    final adapter = _sttAdapterFor(connection.kind);
+    final adapter = _sttAdapterFor(
+      connection.kind,
+      _effectiveDio(proxyHeaders),
+    );
     if (adapter == null || !connection.kind.supportsStt) {
       throw Exception('${connection.kind.label} does not support STT.');
     }
@@ -122,16 +152,18 @@ class WorkspaceSpeechGateway {
   }
 
   Future<SpeechCapabilitiesDiscovery> discoverCapabilities(
-    SpeechProviderConnection connection,
-  ) async {
+    SpeechProviderConnection connection, {
+    Map<String, String> proxyHeaders = const {},
+  }) async {
     _ensureExecutable(connection);
+    final dio = _effectiveDio(proxyHeaders);
     try {
       if (connection.kind.supportsTts) {
-        final tts = _ttsAdapterFor(connection.kind);
+        final tts = _ttsAdapterFor(connection.kind, dio);
         if (tts != null) return await tts.discoverCapabilities(connection);
       }
       if (connection.kind.supportsStt) {
-        final stt = _sttAdapterFor(connection.kind);
+        final stt = _sttAdapterFor(connection.kind, dio);
         if (stt != null) return await stt.discoverCapabilities(connection);
       }
       return const SpeechCapabilitiesDiscovery(
@@ -144,6 +176,36 @@ class WorkspaceSpeechGateway {
 
   String _friendlyDioError(SpeechProviderConnection conn, DioException e) {
     final code = e.response?.statusCode;
+    final body = e.response?.data;
+    String? serverMsg;
+    try {
+      if (body is Map) {
+        final errVal = body['error'];
+        if (errVal is Map) {
+          serverMsg = errVal['message']?.toString();
+        } else if (errVal != null) {
+          serverMsg = errVal.toString();
+        }
+      } else if (body is List<int> && body.isNotEmpty) {
+        final txt = utf8.decode(body, allowMalformed: true).trim();
+        if (txt.startsWith('{')) {
+          final parsed = jsonDecode(txt);
+          if (parsed is Map && parsed['error'] != null) {
+            serverMsg = parsed['error'] is Map
+                ? (parsed['error'] as Map)['message']?.toString()
+                : parsed['error'].toString();
+          }
+        }
+      } else if (body is String && body.trim().startsWith('{')) {
+        final parsed = jsonDecode(body.trim());
+        if (parsed is Map && parsed['error'] != null) {
+          serverMsg = parsed['error'].toString();
+        }
+      }
+    } catch (_) {}
+    if (serverMsg != null && serverMsg.trim().isNotEmpty) {
+      return serverMsg.trim();
+    }
     if (code != null) {
       return '${conn.name} returned HTTP $code.';
     }

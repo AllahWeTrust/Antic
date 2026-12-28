@@ -34,13 +34,6 @@ class ManagedDiffusersMediaAdapter {
     Map<String, String> remoteProxyHeaders = const {},
     String? remoteOutputDir,
   }) async {
-    if (request.task.isVideo) {
-      throw Exception(
-        'Video generation (${request.task.label}) is not yet operational in '
-        'ANTIC Managed Diffusers Runtime. Video pipeline compatibility is '
-        'tracked in the compatibility registry pending end-to-end validation.',
-      );
-    }
     if (request.checkpointName.trim().isEmpty) {
       throw Exception('Select a local Diffusers model directory or repo first.');
     }
@@ -104,6 +97,9 @@ class ManagedDiffusersMediaAdapter {
         if (request.seed != null) 'seed': request.seed,
         'batch_size': request.batchSize.clamp(1, 4),
         'denoise_strength': request.denoiseStrength,
+        if (request.task.isVideo) 'fps': request.fps,
+        if (request.task.isVideo) 'duration_seconds': request.durationSeconds,
+        if (request.task.isVideo) 'num_frames': request.frameCount,
         if (request.task.needsInputImage)
           'input_image_path': request.inputImagePath,
         'cpu_offload': request.cpuOffload,
@@ -178,13 +174,16 @@ class ManagedDiffusersMediaAdapter {
           for (final item in (job['output_paths'] as List? ?? const []))
             item.toString(),
         ];
-        final b64Images = job['output_images_b64'];
-        if (!kIsWeb && !viaHostProxy && b64Images is List && b64Images.isNotEmpty) {
+        final b64Assets = request.task.isVideo
+            ? job['output_videos_b64']
+            : job['output_images_b64'];
+        if (!kIsWeb && !viaHostProxy && b64Assets is List && b64Assets.isNotEmpty) {
           final ts = DateTime.now().millisecondsSinceEpoch;
+          final ext = request.task.isVideo ? 'mp4' : 'png';
           final savedLocal = <String>[];
-          for (var idx = 0; idx < b64Images.length; idx++) {
-            final bytes = base64Decode(b64Images[idx].toString());
-            final localFile = File(p.join(outputDirPath, 'antic_${ts}_$idx.png'));
+          for (var idx = 0; idx < b64Assets.length; idx++) {
+            final bytes = base64Decode(b64Assets[idx].toString());
+            final localFile = File(p.join(outputDirPath, 'antic_${ts}_$idx.$ext'));
             await localFile.writeAsBytes(bytes, flush: true);
             savedLocal.add(localFile.path);
           }
@@ -233,6 +232,7 @@ class ManagedDiffusersMediaAdapter {
       if (!kIsWeb && !viaHostProxy && !await File(path).exists()) {
         throw Exception('Expected generated output file not found: $path');
       }
+      final isMp4 = request.task.isVideo || path.toLowerCase().endsWith('.mp4');
       items.add(
         GeneratedMediaItem(
           id: _uuid.v4(),
@@ -243,9 +243,11 @@ class ManagedDiffusersMediaAdapter {
           prompt: request.prompt,
           negativePrompt: request.negativePrompt,
           filePath: path,
-          mimeType: 'image/png',
+          mimeType: isMp4 ? 'video/mp4' : 'image/png',
           width: request.width,
           height: request.height,
+          durationSeconds: request.task.isVideo ? request.durationSeconds : 0,
+          fps: request.task.isVideo ? request.fps : 0,
           paramsJson: paramsJson,
           createdAt: now,
         ),
@@ -254,7 +256,8 @@ class ManagedDiffusersMediaAdapter {
 
     onProgress?.call(
       MediaGenerationProgress(
-        stage: 'Saved ${items.length} image(s) to workspace media.',
+        stage:
+            'Saved ${items.length} ${request.task.isVideo ? 'video(s)' : 'image(s)'} to workspace media.',
         progress: 1.0,
         promptId: jobId,
       ),

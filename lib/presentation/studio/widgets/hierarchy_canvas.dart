@@ -848,12 +848,15 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              InkWell(
-                                onTap: widget.onCancelConnection,
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 16,
-                                  color: AnticColors.textSecondary,
+                              Tooltip(
+                                message: 'Cancel connection',
+                                child: InkWell(
+                                  onTap: widget.onCancelConnection,
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 16,
+                                    color: AnticColors.textSecondary,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1004,16 +1007,19 @@ class _CanvasZoomControls extends StatelessWidget {
             ),
             const VerticalDivider(width: 8, indent: 6, endIndent: 6),
           ],
-          InkWell(
-            key: const ValueKey('canvas-zoom-out'),
-            onTap: onZoomOut,
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Icon(
-                Icons.remove_rounded,
-                size: 15,
-                color: AnticColors.marble,
+          Tooltip(
+            message: 'Zoom out',
+            child: InkWell(
+              key: const ValueKey('canvas-zoom-out'),
+              onTap: onZoomOut,
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  Icons.remove_rounded,
+                  size: 15,
+                  color: AnticColors.marble,
+                ),
               ),
             ),
           ),
@@ -1028,16 +1034,19 @@ class _CanvasZoomControls extends StatelessWidget {
               ),
             ),
           ),
-          InkWell(
-            key: const ValueKey('canvas-zoom-in'),
-            onTap: onZoomIn,
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Icon(
-                Icons.add_rounded,
-                size: 15,
-                color: AnticColors.marble,
+          Tooltip(
+            message: 'Zoom in',
+            child: InkWell(
+              key: const ValueKey('canvas-zoom-in'),
+              onTap: onZoomIn,
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  Icons.add_rounded,
+                  size: 15,
+                  color: AnticColors.marble,
+                ),
               ),
             ),
           ),

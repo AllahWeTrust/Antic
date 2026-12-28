@@ -232,49 +232,94 @@ abstract final class AnticChangeDiffEngine {
           for (var j = i + 1; j < records.length; j++)
             if (records[j].toolName != 'update_plan') records[j],
         ];
-        if (subsequent.isEmpty) return parsed;
-        return [
-          for (final step in parsed)
-            _syncPlanStepWithRecords(step, subsequent),
-        ];
+        final annotated = <({
+          AnticPlanStep step,
+          int origIndex,
+          int execOrder,
+        })>[];
+        for (var idx = 0; idx < parsed.length; idx++) {
+          final synced = subsequent.isEmpty
+              ? (step: parsed[idx], execOrder: -1)
+              : _syncPlanStepWithRecords(parsed[idx], subsequent);
+          annotated.add((
+            step: synced.step,
+            origIndex: idx,
+            execOrder: synced.execOrder,
+          ));
+        }
+
+        int statusBucket(String raw) {
+          final s = raw.toLowerCase();
+          if (s == 'done' || s == 'completed' || s == 'skipped') return 0;
+          if (s == 'in_progress' || s == 'running') return 1;
+          if (s == 'failed' || s == 'error') return 2;
+          return 3;
+        }
+
+        // Order cleanly by execution progression (done in completion order ->
+        // in_progress -> failed -> pending) so checklists never interleave
+        // completed and incomplete rows in a zebra pattern when a model batches
+        // tool calls out of order.
+        annotated.sort((a, b) {
+          final ba = statusBucket(a.step.status);
+          final bb = statusBucket(b.step.status);
+          if (ba != bb) return ba.compareTo(bb);
+          if (ba == 0 && a.execOrder != b.execOrder) {
+            return a.execOrder.compareTo(b.execOrder);
+          }
+          return a.origIndex.compareTo(b.origIndex);
+        });
+        return [for (final item in annotated) item.step];
       }
     }
     return const [];
   }
 
-  static AnticPlanStep _syncPlanStepWithRecords(
+  static ({AnticPlanStep step, int execOrder}) _syncPlanStepWithRecords(
     AnticPlanStep step,
     List<PlaygroundToolExecutionRecord> subsequent,
   ) {
     final s = step.status.toLowerCase();
     if (s == 'done' || s == 'completed' || s == 'failed' || s == 'error') {
-      return step;
+      return (step: step, execOrder: -1);
     }
     final titleLower = step.title.toLowerCase();
     bool sawRunning = false;
     bool sawCompleted = false;
     bool sawFailed = false;
-    for (final rec in subsequent) {
+    int firstCompletedIdx = -1;
+    for (var k = 0; k < subsequent.length; k++) {
+      final rec = subsequent[k];
       if (!_toolMatchesPlanStep(rec, titleLower)) continue;
       if (rec.status == ToolExecutionStatus.running) {
         sawRunning = true;
       } else if (rec.status == ToolExecutionStatus.completed) {
         sawCompleted = true;
+        if (firstCompletedIdx == -1) firstCompletedIdx = k;
       } else if (rec.status == ToolExecutionStatus.failed ||
           rec.status == ToolExecutionStatus.denied) {
         sawFailed = true;
       }
     }
     if (sawRunning) {
-      return AnticPlanStep(title: step.title, status: 'in_progress');
+      return (
+        step: AnticPlanStep(title: step.title, status: 'in_progress'),
+        execOrder: 100000,
+      );
     }
     if (sawCompleted) {
-      return AnticPlanStep(title: step.title, status: 'done');
+      return (
+        step: AnticPlanStep(title: step.title, status: 'done'),
+        execOrder: firstCompletedIdx,
+      );
     }
     if (sawFailed) {
-      return AnticPlanStep(title: step.title, status: 'failed');
+      return (
+        step: AnticPlanStep(title: step.title, status: 'failed'),
+        execOrder: 100000,
+      );
     }
-    return step;
+    return (step: step, execOrder: 100000);
   }
 
   static bool _toolMatchesPlanStep(

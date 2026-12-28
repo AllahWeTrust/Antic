@@ -619,7 +619,8 @@ void main() {
       expect(eval.blockingIssues.join(' '), contains('NOT yet operational'));
     }
 
-    // Adapter also refuses video tasks honestly instead of pretending to run them
+    // Video generation is wired through ManagedDiffusersMediaAdapter and
+    // requires an installed managed runtime before running.
     final env = _FakeRuntimeEnv(tempRoot.path);
     final mgr = ManagedRuntimeManager(
       dio: Dio(),
@@ -642,7 +643,9 @@ void main() {
         ),
       ),
       throwsA(
-        predicate<Object>((e) => e.toString().contains('not yet operational')),
+        predicate<Object>(
+          (e) => e.toString().contains('ANTIC Managed Runtime is not installed'),
+        ),
       ),
     );
   });

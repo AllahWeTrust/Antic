@@ -719,6 +719,7 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
                         onPressed: () => _startEditing(t),
                       ),
                       IconButton(
+                        tooltip: 'Delete tool',
                         icon: Icon(
                           Icons.delete_outline_rounded,
                           size: 15,
@@ -1032,6 +1033,7 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
                   decoration: InputDecoration(
                     labelText: 'Bearer token / Auth header (optional)',
                     suffixIcon: IconButton(
+                      tooltip: _showAuth ? 'Hide auth token' : 'Show auth token',
                       icon: Icon(
                         _showAuth
                             ? Icons.visibility_off_outlined
@@ -1121,7 +1123,7 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
               final tools = _decodeList(s.discoveredToolsJson);
               final resources = _decodeList(s.discoveredResourcesJson);
               final prompts = _decodeList(s.discoveredPromptsJson);
-              final ok = s.status == 'Connected';
+              final ok = s.status.trim().toLowerCase() == 'connected';
               return Container(
                 margin: const EdgeInsets.only(bottom: 8),
                 padding: const EdgeInsets.all(10),
@@ -1176,6 +1178,7 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
                           onPressed: () => _startEditing(s),
                         ),
                         IconButton(
+                          tooltip: 'Delete MCP server',
                           icon: Icon(
                             Icons.delete_outline_rounded,
                             size: 15,
@@ -1402,6 +1405,7 @@ class _AgentKnowledgeSectionState extends ConsumerState<AgentKnowledgeSection> {
                           ),
                         ),
                         IconButton(
+                          tooltip: 'Delete knowledge file',
                           icon: Icon(
                             Icons.delete_outline_rounded,
                             size: 15,

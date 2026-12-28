@@ -897,10 +897,23 @@ class ManagedRuntimeManager {
           await scriptFile.writeAsString(kAnticDiffusersWorkerScript);
         }
       }
+      final baseDir = await _env.defaultBaseDirectory();
+      final managedBinDir = p.join(baseDir, 'bin');
+      final workerEnv = Map<String, String>.from(Platform.environment);
+      final sep = Platform.isWindows ? ';' : ':';
+      final pathKey = workerEnv.keys.firstWhere(
+        (k) => k.toLowerCase() == 'path',
+        orElse: () => 'PATH',
+      );
+      final prevPath = workerEnv[pathKey] ?? '';
+      workerEnv[pathKey] = prevPath.isEmpty
+          ? managedBinDir
+          : '$managedBinDir$sep$prevPath';
       final proc = await _env.spawnWorker(
         pythonExecutable: _state.pythonExecutable,
         workerScriptPath: _state.workerScriptPath,
         port: _state.port,
+        environment: workerEnv,
       );
       _workerProcess = proc;
       await _workerLogSub?.cancel();

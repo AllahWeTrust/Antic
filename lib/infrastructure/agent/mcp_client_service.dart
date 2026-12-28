@@ -102,6 +102,7 @@ class McpClientService {
                 }
               } catch (_) {}
             });
+        var stdinChain = Future<void>.value();
         Future<Map<String, dynamic>> rpc(
           int id,
           String method,
@@ -109,15 +110,18 @@ class McpClientService {
         ) async {
           final c = Completer<Map<String, dynamic>>();
           pending[id] = c;
-          proc!.stdin.writeln(
-            jsonEncode({
-              'jsonrpc': '2.0',
-              'id': id,
-              'method': method,
-              'params': params,
-            }),
-          );
-          await proc.stdin.flush();
+          final line = jsonEncode({
+            'jsonrpc': '2.0',
+            'id': id,
+            'method': method,
+            'params': params,
+          });
+          final writeOp = stdinChain.then((_) async {
+            proc!.stdin.writeln(line);
+            await proc.stdin.flush();
+          });
+          stdinChain = writeOp.catchError((_) {});
+          await writeOp;
           final res = await c.future.timeout(const Duration(seconds: 20));
           if (res['error'] != null) {
             throw Exception('MCP $method error: ${res['error']}');
@@ -387,6 +391,7 @@ class McpClientService {
             } catch (_) {}
           });
 
+      var stdinChain = Future<void>.value();
       Future<Map<String, dynamic>> rpc(
         int id,
         String method, [
@@ -394,15 +399,18 @@ class McpClientService {
       ]) async {
         final c = Completer<Map<String, dynamic>>();
         pending[id] = c;
-        proc!.stdin.writeln(
-          jsonEncode({
-            'jsonrpc': '2.0',
-            'id': id,
-            'method': method,
-            'params': params,
-          }),
-        );
-        await proc.stdin.flush();
+        final line = jsonEncode({
+          'jsonrpc': '2.0',
+          'id': id,
+          'method': method,
+          'params': params,
+        });
+        final writeOp = stdinChain.then((_) async {
+          proc!.stdin.writeln(line);
+          await proc.stdin.flush();
+        });
+        stdinChain = writeOp.catchError((_) {});
+        await writeOp;
         final res = await c.future.timeout(const Duration(seconds: 6));
         if (res['error'] != null) {
           throw Exception('MCP $method error: ${res['error']}');

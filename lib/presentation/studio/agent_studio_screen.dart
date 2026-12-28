@@ -17,6 +17,7 @@ import '../../core/theme/antic_theme.dart';
 import '../../core/widgets/antic_brand.dart';
 import '../../core/widgets/antic_button.dart';
 import '../../core/widgets/antic_confirm_dialog.dart';
+import '../../core/widgets/antic_keyboard_scroll.dart';
 import '../../core/widgets/antic_panel.dart';
 import '../../core/widgets/antic_segmented.dart';
 import '../../core/widgets/deployment_style.dart';
@@ -481,8 +482,20 @@ class _StudioBody extends StatefulWidget {
 class _StudioBodyState extends State<_StudioBody> {
   AgentPanelDock? _snapPreview;
   final GlobalKey _bodyKey = GlobalKey();
+  final GlobalKey _canvasKey = GlobalKey();
   double? _draggingDockWidth;
   double? _draggingDockHeight;
+  bool _isPlaygroundOpen = false;
+
+  @override
+  void didUpdateWidget(covariant _StudioBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.studio.activeSection == StudioSection.models &&
+        widget.studio.activeSection != StudioSection.models &&
+        _isPlaygroundOpen) {
+      _isPlaygroundOpen = false;
+    }
+  }
 
   Workspace get workspace => widget.workspace;
   StudioState get studio => widget.studio;
@@ -503,10 +516,13 @@ class _StudioBodyState extends State<_StudioBody> {
 
     return LayoutBuilder(
       builder: (context, box) {
-        // Canvas + floating sidebar measure their own remaining box so docking
-        // automatically resizes BOTH the hierarchy canvas and sidebar bounds.
+        // Canvas + floating sidebar measure their own remaining box so the
+        // sidebar stays strictly inside the canvas (NEVER on top of docked
+        // chat), tracks 1:1 with the cursor via `_canvasKey`, and avoids the
+        // canvas zoom/pill HUD cleanly on all 4 edges.
         final canvasArea = LayoutBuilder(
           builder: (context, canvasBox) => Stack(
+            key: _canvasKey,
             children: [
               Positioned.fill(child: _buildMainContent(context)),
               FloatingStudioSidebar(
@@ -515,6 +531,14 @@ class _StudioBodyState extends State<_StudioBody> {
                 expanded: studio.sidebarExpanded,
                 activeSection: studio.activeSection,
                 containerSize: canvasBox.biggest,
+                boundsKey: _canvasKey,
+                occupiedRects: EdgeDockResolver.occupiedRectsForSection(
+                  studio.activeSection,
+                  canvasBox.biggest,
+                  isPlaygroundOpen:
+                      studio.activeSection == StudioSection.models &&
+                      _isPlaygroundOpen,
+                ),
                 onDockChanged: controller.setSidebarDock,
                 onToggleExpanded: controller.toggleSidebarExpanded,
                 onSectionSelected: controller.setSection,
@@ -761,7 +785,14 @@ class _StudioBodyState extends State<_StudioBody> {
 
   Widget _buildMainContent(BuildContext context) {
     if (studio.activeSection == StudioSection.models) {
-      return ModelsHubView(workspace: workspace);
+      return ModelsHubView(
+        workspace: workspace,
+        onPlaygroundOpenChanged: (open) {
+          if (_isPlaygroundOpen != open && mounted) {
+            setState(() => _isPlaygroundOpen = open);
+          }
+        },
+      );
     }
     if (studio.activeSection == StudioSection.workspace) {
       return WorkspaceSectionView(
@@ -937,8 +968,9 @@ class _StudioBodyState extends State<_StudioBody> {
             content: SizedBox(
               width: 320,
               height: ((candidates.length + 1) * 48.0).clamp(56.0, 320.0),
-              child: ListView.builder(
-                scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+              child: AnticInfiniteScrollList(
+                pageSize: 25,
+                cacheExtent: 160,
                 itemCount: candidates.length + 1,
                 itemBuilder: (ctx, i) {
                   if (i == 0) {
@@ -1225,6 +1257,9 @@ class _RemoteSyncBlockedViewState
                     labelText: 'Access Token',
                     hintText: 'Paste Access Token from Desktop App Settings',
                     suffixIcon: IconButton(
+                      tooltip: _obscureToken
+                          ? 'Show access token'
+                          : 'Hide access token',
                       icon: Icon(
                         _obscureToken
                             ? Icons.visibility_outlined

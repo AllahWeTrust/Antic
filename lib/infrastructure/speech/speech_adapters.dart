@@ -9,6 +9,7 @@ import '../../domain/platform/tts_service.dart';
 import '../../domain/speech/language_detector.dart';
 import '../../domain/speech/speech_entities.dart';
 import '../../domain/speech/speech_types.dart';
+import 'audio_io_services.dart';
 
 /// Unified STT adapter contract — each provider implements its own real HTTP
 /// or local protocol while returning ANTIC's normalized [AnticSttResult].
@@ -39,6 +40,29 @@ abstract interface class TtsProviderAdapter {
 }
 
 String _cleanBase(String url) => url.trim().replaceAll(RegExp(r'/+$'), '');
+
+double? _extractSpeechResponseCostUsd(Headers headers, [dynamic data]) {
+  for (final h in const [
+    'x-cost-usd',
+    'x-litellm-response-cost',
+    'x-billing-cost',
+    'x-response-cost',
+    'x-openai-cost-usd',
+  ]) {
+    final raw = headers.value(h)?.trim();
+    if (raw != null && raw.isNotEmpty) {
+      final parsed = double.tryParse(raw.replaceAll(RegExp(r'[^0-9.]'), ''));
+      if (parsed != null && parsed >= 0) return parsed;
+    }
+  }
+  if (data is Map) {
+    for (final k in const ['cost_usd', 'cost', 'total_cost']) {
+      final v = data[k];
+      if (v is num && v >= 0) return v.toDouble();
+    }
+  }
+  return null;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. OS NATIVE TTS ADAPTER (Windows System.Speech / macOS say / Linux eSpeak)
@@ -152,33 +176,74 @@ class OsNativeSttAdapter implements SttProviderAdapter {
     await tmp.writeAsBytes(request.audioBytes, flush: true);
     try {
       final safePath = tmp.path.replaceAll("'", "''");
-      final langHint = request.autoDetectLanguage
-          ? ''
-          : request.language.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+      final langHint =
+          request.language.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+      final autoFlag = request.autoDetectLanguage ? r'$true' : r'$false';
       final script = '''
+\$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Speech
-\$culture = \$null
+\$installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
 \$hint = '$langHint'
-if (\$hint.Length -gt 0) {
-  \$rec = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() |
-    Where-Object { \$_.Culture.Name -like "\$hint*" } | Select-Object -First 1
-  if (\$rec) { \$culture = \$rec.Culture }
-}
-if (\$culture) {
-  \$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine(\$culture)
+\$auto = $autoFlag
+\$uiLang = [System.Globalization.CultureInfo]::CurrentUICulture.Name
+\$candidates = @()
+if (\$auto) {
+  \$candidates = @(\$installed | Select-Object -First 4)
 } else {
-  \$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+  if (\$hint.Length -gt 0) {
+    \$m = \$installed | Where-Object { \$_.Culture.Name -like "\$hint*" } | Select-Object -First 1
+    if (\$m) { \$candidates = @(\$m) }
+  }
+  if (\$candidates.Count -eq 0 -and \$installed.Count -gt 0) {
+    \$candidates = @(\$installed[0])
+  }
 }
-\$engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-\$engine.SetInputToWaveFile('$safePath')
-\$sb = New-Object System.Text.StringBuilder
-while (\$true) {
-  \$r = \$engine.Recognize()
-  if (\$null -eq \$r) { break }
-  if (\$r.Text) { [void]\$sb.Append(\$r.Text).Append(' ') }
+\$bestScore = -1.0
+\$bestText = ""
+\$bestLang = ""
+\$bestConf = 0.0
+foreach (\$ri in \$candidates) {
+  try {
+    \$eng = New-Object System.Speech.Recognition.SpeechRecognitionEngine(\$ri.Culture)
+    \$eng.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+    \$eng.SetInputToWaveFile('$safePath')
+    \$texts = @()
+    \$confs = @()
+    \$wconfs = @()
+    while (\$true) {
+      try { \$r = \$eng.Recognize() } catch { break }
+      if (\$null -eq \$r) { break }
+      if (\$r.Text) {
+        \$texts += \$r.Text
+        \$confs += [double]\$r.Confidence
+        foreach (\$w in \$r.Words) { \$wconfs += [double]\$w.Confidence }
+      }
+    }
+    \$eng.Dispose()
+    \$joined = (\$texts -join ' ').Trim()
+    if (\$joined.Length -gt 0) {
+      \$avgC = if (\$confs.Count -gt 0) { (\$confs | Measure-Object -Average).Average } else { 0.0 }
+      \$avgW = if (\$wconfs.Count -gt 0) { (\$wconfs | Measure-Object -Average).Average } else { \$avgC }
+      \$prior = 0.0
+      \$cName = \$ri.Culture.Name
+      if ((\$hint.Length -gt 0 -and \$cName -like "\$hint*") -or \$cName -eq \$uiLang -or \$cName -like "en*") {
+        \$prior = 0.04
+      }
+      \$score = 0.70 * \$avgC + 0.30 * \$avgW + \$prior
+      if (\$score -gt \$bestScore) {
+        \$bestScore = \$score
+        \$bestText = \$joined
+        \$bestLang = \$cName
+        \$bestConf = \$avgC
+      }
+    }
+  } catch {}
 }
-\$engine.Dispose()
-[Console]::Out.WriteLine(\$sb.ToString().Trim())
+if (\$bestScore -lt 0.12) { \$bestText = "" }
+\$b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(\$bestText))
+\$cStr = \$bestConf.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture)
+[Console]::Out.WriteLine("{`"lang`":`"\$bestLang`",`"conf`":\$cStr,`"textB64`":`"\$b64`"}")
 ''';
       final res = await Process.run('powershell', [
         '-NoProfile',
@@ -194,10 +259,30 @@ while (\$true) {
               : err,
         );
       }
-      final text = res.stdout.toString().trim();
+      final rawOut = res.stdout.toString().trim();
+      String text = '';
+      String? detectedLang = langHint.isEmpty ? null : langHint;
+      double? conf;
+      final jsonLine = rawOut
+          .split(RegExp(r'\r?\n'))
+          .map((l) => l.trim())
+          .where((l) => l.startsWith('{'))
+          .lastOrNull;
+      if (jsonLine != null) {
+        try {
+          final map = jsonDecode(jsonLine) as Map<String, dynamic>;
+          text = decodeSttUtf8Base64(map['textB64']?.toString() ?? '');
+          final l = map['lang']?.toString().trim() ?? '';
+          if (l.isNotEmpty) detectedLang = l;
+          conf = (map['conf'] as num?)?.toDouble();
+        } catch (_) {
+          text = rawOut;
+        }
+      }
       return AnticSttResult(
-        text: text,
-        detectedLanguage: langHint.isEmpty ? null : langHint,
+        text: text.trim(),
+        detectedLanguage: detectedLang,
+        confidence: conf,
         providerMetadata: const {'engine': 'windows_system_speech'},
       );
     } finally {
@@ -357,34 +442,59 @@ class OpenAiSpeechAdapter implements TtsProviderAdapter, SttProviderAdapter {
     CancelToken? cancelToken,
   }) async {
     final base = _cleanBase(connection.endpointUrl);
+    final cfgModel =
+        (connection.extraConfig['ttsModel'] ??
+                connection.extraConfig['modelId'])
+            ?.toString()
+            .trim() ??
+        '';
     final model = request.model.trim().isNotEmpty
         ? request.model.trim()
-        : (connection.kind == SpeechProviderKind.kokoro ? 'kokoro' : 'tts-1');
+        : (cfgModel.isNotEmpty
+              ? cfgModel
+              : (connection.kind == SpeechProviderKind.kokoro
+                    ? 'kokoro'
+                    : (connection.kind == SpeechProviderKind.voxcpm2
+                          ? 'openbmb/VoxCPM2'
+                          : (connection.kind == SpeechProviderKind.seamlessM4tV2
+                                ? 'facebook/seamless-m4t-v2-large'
+                                : 'gpt-4o-mini-tts'))));
     final voice = request.voiceId.trim().isNotEmpty
         ? request.voiceId.trim()
-        : (connection.kind == SpeechProviderKind.kokoro ? 'af_heart' : 'alloy');
+        : (connection.kind == SpeechProviderKind.kokoro ? 'af_heart' : 'coral');
     final fmt = request.audioFormat.isEmpty ? 'mp3' : request.audioFormat;
 
+    final isLoopback =
+        base.contains('127.0.0.1') || base.contains('localhost');
     final res = await _dio.post<List<int>>(
       '$base/audio/speech',
       cancelToken: cancelToken,
       options: Options(
         responseType: ResponseType.bytes,
         headers: {..._headers(connection), 'Content-Type': 'application/json'},
-        receiveTimeout: const Duration(seconds: 60),
+        receiveTimeout: isLoopback
+            ? const Duration(minutes: 15)
+            : const Duration(seconds: 90),
       ),
       data: {
         'model': model,
         'input': request.text,
         'voice': voice,
+        if (request.language.trim().isNotEmpty) 'language': request.language,
         'speed': request.speed.clamp(0.25, 4.0),
         'response_format': fmt,
       },
     );
+    final reportedCost = _extractSpeechResponseCostUsd(res.headers);
     return AnticTtsResult(
       audioBytes: Uint8List.fromList(res.data ?? const []),
       audioFormat: fmt,
-      playbackMetadata: {'provider': connection.kind.wireName, 'voice': voice},
+      playbackMetadata: {
+        'provider': connection.kind.wireName,
+        'voice': voice,
+        'model': model,
+        'providerReportedCostUsd': ?reportedCost,
+      },
     );
   }
 
@@ -395,9 +505,15 @@ class OpenAiSpeechAdapter implements TtsProviderAdapter, SttProviderAdapter {
     CancelToken? cancelToken,
   }) async {
     final base = _cleanBase(connection.endpointUrl);
+    final cfgModel =
+        (connection.extraConfig['sttModel'] ??
+                connection.extraConfig['modelId'])
+            ?.toString()
+            .trim() ??
+        '';
     final model = request.model.trim().isNotEmpty
         ? request.model.trim()
-        : (connection.extraConfig['sttModel']?.toString() ?? 'whisper-1');
+        : (cfgModel.isNotEmpty ? cfgModel : 'whisper-1');
 
     final form = FormData.fromMap({
       'file': MultipartFile.fromBytes(
@@ -410,21 +526,31 @@ class OpenAiSpeechAdapter implements TtsProviderAdapter, SttProviderAdapter {
         'language': request.language.trim(),
     });
 
+    final isLoopback =
+        base.contains('127.0.0.1') || base.contains('localhost');
     final res = await _dio.post<Map<String, dynamic>>(
       '$base/audio/transcriptions',
       cancelToken: cancelToken,
       options: Options(
         headers: _headers(connection),
-        receiveTimeout: const Duration(seconds: 60),
+        receiveTimeout: isLoopback
+            ? const Duration(minutes: 15)
+            : const Duration(seconds: 90),
       ),
       data: form,
     );
     final data = res.data ?? const <String, dynamic>{};
     final rawSegs = (data['segments'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>();
+    final conf =
+        (data['confidence'] as num?)?.toDouble() ??
+        (data['language_probability'] as num?)?.toDouble();
+    final reportedModel = data['model']?.toString().trim() ?? '';
+    final reportedDevice = data['device']?.toString().trim() ?? '';
     return AnticSttResult(
       text: (data['text']?.toString() ?? '').trim(),
       detectedLanguage: data['language']?.toString(),
+      confidence: conf,
       segments: [
         for (final s in rawSegs)
           AnticSttSegment(
@@ -433,7 +559,10 @@ class OpenAiSpeechAdapter implements TtsProviderAdapter, SttProviderAdapter {
             endSeconds: (s['end'] as num?)?.toDouble(),
           ),
       ],
-      providerMetadata: {'model': model},
+      providerMetadata: {
+        'model': reportedModel.isNotEmpty ? reportedModel : model,
+        if (reportedDevice.isNotEmpty) 'device': reportedDevice,
+      },
     );
   }
 
@@ -954,6 +1083,31 @@ class PiperHttpTtsAdapter implements TtsProviderAdapter {
     SpeechProviderConnection connection,
   ) async {
     final base = _cleanBase(connection.endpointUrl);
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '$base/voices',
+        options: Options(receiveTimeout: const Duration(seconds: 8)),
+      );
+      final raw = res.data?['voices'];
+      if (raw is List) {
+        final voices = [
+          for (final v in raw.whereType<Map>())
+            DiscoveredSpeechVoice(
+              id: v['id']?.toString() ?? '',
+              name: v['name']?.toString() ?? 'Voice',
+              language: v['language']?.toString() ?? '',
+            ),
+        ];
+        return SpeechCapabilitiesDiscovery(
+          voices: voices,
+          audioFormats: const ['wav'],
+          supportsSpeed: true,
+          supportsMultilingual: true,
+          discoveryNote:
+              'Local Piper Neural TTS ready (${voices.length} voice(s) installed; additional languages download on demand).',
+        );
+      }
+    } catch (_) {}
     await _dio.get<dynamic>(
       base,
       options: Options(receiveTimeout: const Duration(seconds: 8)),
@@ -961,6 +1115,7 @@ class PiperHttpTtsAdapter implements TtsProviderAdapter {
     return const SpeechCapabilitiesDiscovery(
       audioFormats: ['wav'],
       supportsSpeed: true,
+      supportsMultilingual: true,
       discoveryNote: 'Piper local HTTP server reachable.',
     );
   }
@@ -1059,6 +1214,209 @@ class AssemblyAiSttAdapter implements SttProviderAdapter {
       supportsLanguageDetection: true,
       supportsMultilingual: true,
       discoveryNote: 'AssemblyAI API key verified.',
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 10. PASSE-PARTOUT CUSTOM HTTP SPEECH ADAPTER (ANY TTS / STT ENDPOINT)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Universal custom HTTP connector for ANY local or cloud TTS/STT API.
+/// Configurable via `extraConfig`:
+/// - `authHeader`: header name (default `Authorization`)
+/// - `authPrefix`: header prefix (default `Bearer `)
+/// - `authQueryParam`: optional query parameter name (e.g. `key`)
+/// - `ttsPath`: path appended to endpoint (default `/v1/audio/speech`; use `""` for exact URL)
+/// - `ttsTextField`: JSON key for input text (default `input`)
+/// - `ttsVoiceField`: JSON key for voice (default `voice`)
+/// - `ttsModel`: optional model string
+/// - `audioFormat`: response format (default `mp3`)
+/// - `sttPath`: path appended to endpoint (default `/v1/audio/transcriptions`)
+/// - `sttFileField`: multipart file field name (default `file`)
+/// - `sttTextField`: response JSON key for transcript (default `text`)
+class CustomHttpSpeechAdapter
+    implements TtsProviderAdapter, SttProviderAdapter {
+  CustomHttpSpeechAdapter(this._dio);
+
+  final Dio _dio;
+
+  Map<String, String> _authHeaders(SpeechProviderConnection c) {
+    final key = c.apiKey.trim();
+    if (key.isEmpty) return const {};
+    final queryParam = c.extraConfig['authQueryParam']?.toString().trim() ?? '';
+    if (queryParam.isNotEmpty) return const {};
+    final headerName =
+        c.extraConfig['authHeader']?.toString().trim().isNotEmpty == true
+        ? c.extraConfig['authHeader'].toString().trim()
+        : 'Authorization';
+    final prefix = c.extraConfig.containsKey('authPrefix')
+        ? (c.extraConfig['authPrefix']?.toString() ?? '')
+        : 'Bearer ';
+    return {headerName: '$prefix$key'};
+  }
+
+  Map<String, dynamic> _authQuery(SpeechProviderConnection c) {
+    final key = c.apiKey.trim();
+    final queryParam = c.extraConfig['authQueryParam']?.toString().trim() ?? '';
+    if (key.isEmpty || queryParam.isEmpty) return const {};
+    return {queryParam: key};
+  }
+
+  String _joinUrl(String base, String path) {
+    final b = _cleanBase(base);
+    final pth = path.trim();
+    if (pth.isEmpty || pth == '/') return b;
+    if (pth.startsWith('http://') || pth.startsWith('https://')) return pth;
+    return pth.startsWith('/') ? '$b$pth' : '$b/$pth';
+  }
+
+  @override
+  Future<AnticTtsResult> synthesize({
+    required SpeechProviderConnection connection,
+    required AnticTtsRequest request,
+    CancelToken? cancelToken,
+  }) async {
+    final cfg = connection.extraConfig;
+    final ttsPath = cfg.containsKey('ttsPath')
+        ? (cfg['ttsPath']?.toString() ?? '')
+        : '/v1/audio/speech';
+    final textField =
+        cfg['ttsTextField']?.toString().trim().isNotEmpty == true
+        ? cfg['ttsTextField'].toString().trim()
+        : 'input';
+    final voiceField =
+        cfg['ttsVoiceField']?.toString().trim().isNotEmpty == true
+        ? cfg['ttsVoiceField'].toString().trim()
+        : 'voice';
+    final fmt =
+        cfg['audioFormat']?.toString().trim().isNotEmpty == true
+        ? cfg['audioFormat'].toString().trim()
+        : (request.audioFormat.isEmpty ? 'mp3' : request.audioFormat);
+    final model = request.model.trim().isNotEmpty
+        ? request.model.trim()
+        : (cfg['ttsModel']?.toString().trim() ?? '');
+
+    final payload = <String, dynamic>{
+      textField: request.text,
+      if (request.voiceId.trim().isNotEmpty) voiceField: request.voiceId.trim(),
+      if (model.isNotEmpty) 'model': model,
+      'speed': request.speed.clamp(0.25, 4.0),
+    };
+    if (cfg['extraBody'] is Map) {
+      payload.addAll(Map<String, dynamic>.from(cfg['extraBody'] as Map));
+    }
+
+    final res = await _dio.post<List<int>>(
+      _joinUrl(connection.endpointUrl, ttsPath),
+      queryParameters: _authQuery(connection),
+      cancelToken: cancelToken,
+      options: Options(
+        responseType: ResponseType.bytes,
+        headers: {
+          ..._authHeaders(connection),
+          'Content-Type': 'application/json',
+        },
+        receiveTimeout: const Duration(seconds: 60),
+      ),
+      data: payload,
+    );
+    final costUsd = _extractSpeechResponseCostUsd(res.headers);
+    final ctype = (res.headers.value('content-type') ?? '').toLowerCase();
+    final detectedFmt = ctype.contains('wav') ? 'wav' : fmt;
+    return AnticTtsResult(
+      audioBytes: Uint8List.fromList(res.data ?? const []),
+      audioFormat: detectedFmt,
+      playbackMetadata: {
+        'provider': 'custom_http',
+        if (model.isNotEmpty) 'model': model,
+        'providerReportedCostUsd': ?costUsd,
+      },
+    );
+  }
+
+  @override
+  Future<AnticSttResult> transcribe({
+    required SpeechProviderConnection connection,
+    required AnticSttRequest request,
+    CancelToken? cancelToken,
+  }) async {
+    final cfg = connection.extraConfig;
+    final sttPath = cfg.containsKey('sttPath')
+        ? (cfg['sttPath']?.toString() ?? '')
+        : '/v1/audio/transcriptions';
+    final fileField =
+        cfg['sttFileField']?.toString().trim().isNotEmpty == true
+        ? cfg['sttFileField'].toString().trim()
+        : 'file';
+    final textKey =
+        cfg['sttTextField']?.toString().trim().isNotEmpty == true
+        ? cfg['sttTextField'].toString().trim()
+        : 'text';
+    final model = request.model.trim().isNotEmpty
+        ? request.model.trim()
+        : (cfg['sttModel']?.toString().trim() ?? '');
+
+    final form = FormData.fromMap({
+      fileField: MultipartFile.fromBytes(
+        request.audioBytes,
+        filename: request.fileName,
+      ),
+      if (model.isNotEmpty) 'model': model,
+      if (!request.autoDetectLanguage && request.language.isNotEmpty)
+        'language': request.language,
+    });
+    final res = await _dio.post<dynamic>(
+      _joinUrl(connection.endpointUrl, sttPath),
+      queryParameters: _authQuery(connection),
+      cancelToken: cancelToken,
+      options: Options(
+        headers: _authHeaders(connection),
+        receiveTimeout: const Duration(seconds: 90),
+      ),
+      data: form,
+    );
+    final data = res.data;
+    final costUsd = _extractSpeechResponseCostUsd(res.headers, data);
+    final text = data is Map
+        ? (data[textKey]?.toString() ?? data['text']?.toString() ?? '').trim()
+        : (data?.toString() ?? '').trim();
+    final lang = data is Map ? data['language']?.toString() : null;
+    return AnticSttResult(
+      text: text,
+      detectedLanguage: lang,
+      providerMetadata: {
+        'provider': 'custom_http',
+        if (model.isNotEmpty) 'model': model,
+        'providerReportedCostUsd': ?costUsd,
+      },
+    );
+  }
+
+  @override
+  Future<SpeechCapabilitiesDiscovery> discoverCapabilities(
+    SpeechProviderConnection connection,
+  ) async {
+    final base = _cleanBase(connection.endpointUrl);
+    final cfg = connection.extraConfig;
+    final healthPath = cfg['healthPath']?.toString().trim() ?? '';
+    final probeUrl = healthPath.isNotEmpty ? _joinUrl(base, healthPath) : base;
+    final res = await _dio.get<dynamic>(
+      probeUrl,
+      queryParameters: _authQuery(connection),
+      options: Options(
+        headers: _authHeaders(connection),
+        receiveTimeout: const Duration(seconds: 10),
+        validateStatus: (s) => s != null && s < 500,
+      ),
+    );
+    return SpeechCapabilitiesDiscovery(
+      audioFormats: const ['mp3', 'wav'],
+      supportsLanguageDetection: true,
+      supportsMultilingual: true,
+      supportsSpeed: true,
+      discoveryNote:
+          'Custom Speech API reachable at $base (HTTP ${res.statusCode}).',
     );
   }
 }

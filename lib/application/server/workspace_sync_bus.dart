@@ -7,6 +7,8 @@ import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
 import '../../domain/speech/speech_entities.dart';
 import '../../domain/speech/speech_repository.dart';
+import '../../domain/speech/speech_types.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../domain/workspace/workspace.dart';
 import '../../domain/workspace/workspace_query.dart';
@@ -644,6 +646,15 @@ class SyncingSpeechRepository implements SpeechRepository {
   }
 
   @override
+  Future<List<String>> listWorkspaceIdsUsingKind(
+    SpeechProviderKind kind, {
+    String? excludeWorkspaceId,
+  }) => _inner.listWorkspaceIdsUsingKind(
+    kind,
+    excludeWorkspaceId: excludeWorkspaceId,
+  );
+
+  @override
   Future<WorkspaceSpeechSettings> getSettings(String workspaceId) =>
       _inner.getSettings(workspaceId);
 
@@ -695,5 +706,106 @@ class SyncingWorkspaceRepository implements WorkspaceRepository {
   Future<void> delete(String id) async {
     await _inner.delete(id);
     WorkspaceSyncBus.instance.emitHostWorkspacesChanged();
+  }
+}
+
+/// Decorator over [UsageRepository] that notifies [WorkspaceSyncBus] on writes.
+class SyncingUsageRepository implements UsageRepository {
+  SyncingUsageRepository(this._inner);
+
+  final UsageRepository _inner;
+
+  @override
+  Future<void> saveUsageRecord(AiUsageRecord record) async {
+    await _inner.saveUsageRecord(record);
+    WorkspaceSyncBus.instance.emit(record.workspaceId);
+  }
+
+  @override
+  Future<void> linkRecordsToMessage({
+    required List<String> recordIds,
+    required String messageId,
+    String? taskTitle,
+  }) async {
+    await _inner.linkRecordsToMessage(
+      recordIds: recordIds,
+      messageId: messageId,
+      taskTitle: taskTitle,
+    );
+    if (recordIds.isNotEmpty) {
+      WorkspaceSyncBus.instance.emit('*');
+    }
+  }
+
+  @override
+  Future<List<AiUsageRecord>> listUsageRecords({
+    String? workspaceId,
+    String? taskId,
+    String? messageId,
+    String? modelId,
+    String? agentId,
+    bool? isLocal,
+    DateTime? from,
+    DateTime? to,
+    int? limit,
+    int offset = 0,
+  }) => _inner.listUsageRecords(
+    workspaceId: workspaceId,
+    taskId: taskId,
+    messageId: messageId,
+    modelId: modelId,
+    agentId: agentId,
+    isLocal: isLocal,
+    from: from,
+    to: to,
+    limit: limit,
+    offset: offset,
+  );
+
+  @override
+  Future<void> deleteUsageRecordsForWorkspace(String workspaceId) async {
+    await _inner.deleteUsageRecordsForWorkspace(workspaceId);
+    WorkspaceSyncBus.instance.emit(workspaceId);
+  }
+
+  @override
+  Future<List<ModelPricingRate>> listPricingRates() => _inner.listPricingRates();
+
+  @override
+  Future<void> savePricingRate(ModelPricingRate rate) async {
+    await _inner.savePricingRate(rate);
+    WorkspaceSyncBus.instance.emit('*');
+  }
+
+  @override
+  Future<void> deletePricingRate(String id) async {
+    await _inner.deletePricingRate(id);
+    WorkspaceSyncBus.instance.emit('*');
+  }
+
+  @override
+  Future<List<UsageBudgetRule>> listBudgetRules({String? workspaceId}) =>
+      _inner.listBudgetRules(workspaceId: workspaceId);
+
+  @override
+  Future<void> saveBudgetRule(UsageBudgetRule rule) async {
+    await _inner.saveBudgetRule(rule);
+    WorkspaceSyncBus.instance.emit(rule.workspaceId);
+  }
+
+  @override
+  Future<void> deleteBudgetRule(String id) async {
+    String? targetWsId;
+    try {
+      final existing = await _inner.listBudgetRules();
+      for (final r in existing) {
+        if (r.id == id) {
+          targetWsId = r.workspaceId;
+          break;
+        }
+      }
+    } catch (_) {}
+    await _inner.deleteBudgetRule(id);
+    WorkspaceSyncBus.instance.emit(targetWsId ?? '*');
   }
 }

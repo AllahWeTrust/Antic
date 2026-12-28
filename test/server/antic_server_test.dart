@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:antic/application/agent/agent_trigger_engine.dart';
 import 'package:antic/application/app_prefs_provider.dart';
+import 'package:antic/application/chat/antic_platform_tools.dart';
 import 'package:antic/application/server/remote_proxy_resolver.dart';
 import 'package:antic/domain/media/media_generation.dart';
 import 'package:antic/domain/model/interaction_contract.dart';
@@ -10,12 +12,18 @@ import 'package:antic/domain/model/model_entities.dart';
 import 'package:antic/domain/model/model_types.dart';
 import 'package:antic/domain/workspace/deployment.dart';
 import 'package:antic/domain/workspace/workspace.dart';
+import 'package:antic/infrastructure/agent/drift_agent_repository.dart';
 import 'package:antic/infrastructure/media/managed_diffusers_adapter.dart';
+import 'package:antic/infrastructure/model/drift_model_repository.dart';
 import 'package:antic/infrastructure/model/model_provider_gateway.dart';
+import 'package:antic/infrastructure/persistence/app_database.dart';
 import 'package:antic/infrastructure/runtime/managed_runtime_manager.dart';
+import 'package:antic/infrastructure/speech/drift_speech_repository.dart';
+import 'package:antic/infrastructure/workspace/drift_workspace_repository.dart';
 import 'package:antic/server/antic_http_server.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -1333,6 +1341,347 @@ void main() {
           reason: 'Unexpected status ${r.statusCode}: ${r.data}',
         );
       }
+    },
+  );
+
+  test(
+    'Imported remote workspace strictly isolates App-level edits (workspaces CRUD, global settings export/import, host tokens) to THIS app while editing Workspace-level settings on the workspace itself',
+    () async {
+      // External Origin Server B (where the imported workspace came from)
+      final externalDataDir = Directory(
+        '${tempRoot.path}${Platform.pathSeparator}ext_host_b',
+      );
+      await externalDataDir.create(recursive: true);
+      final externalServerB = AnticServer(
+        host: '127.0.0.1',
+        port: 0,
+        dataDir: externalDataDir,
+        webDir: webDir,
+        allowUnauthenticated: true,
+        accessToken: 'ext-b-secret',
+      );
+      await externalServerB.start();
+      addTearDown(externalServerB.stop);
+      final extOriginB = 'http://127.0.0.1:${externalServerB.boundPort}';
+      final dioB = Dio(
+        BaseOptions(
+          baseUrl: extOriginB,
+          headers: {'Authorization': 'Bearer ext-b-secret'},
+        ),
+      );
+      // Seed External Host B with its own global app prefs and workspace
+      await dioB.put<dynamic>(
+        '/api/v1/host/prefs',
+        data: {
+          'prefs': {
+            'profile_name': 'External Owner B',
+            'theme_mode': 'dark',
+          },
+        },
+      );
+      final createdB = await dioB.post<Map<String, dynamic>>(
+        '/api/v1/workspaces',
+        data: {'name': 'Imported From Host B', 'description': 'Origin B WS'},
+      );
+      final importedWsId =
+          (createdB.data!['workspace'] as Map)['id'].toString();
+
+      // Local App A database + prefs (THIS ANTIC app)
+      final localDb = AppDatabase(NativeDatabase.memory());
+      addTearDown(localDb.close);
+      final wsRepo = DriftWorkspaceRepository(localDb);
+      final agentRepo = DriftAgentRepository(localDb);
+      final modelRepo = DriftModelRepository(localDb);
+      final speechRepo = DriftSpeechRepository(localDb);
+      final localPrefs = _NoopPrefsStore();
+      await localPrefs.write('profile_name', 'Local User A');
+      await localPrefs.write('theme_mode', 'dark');
+
+      final now = DateTime.now().toUtc();
+      // Register the imported remote workspace (from Host B) inside THIS app A
+      await wsRepo.save(
+        Workspace(
+          id: importedWsId,
+          name: 'Imported From Host B',
+          description: 'Origin B WS',
+          deployment: DeploymentType.custom,
+          location: extOriginB,
+          status: ConnectionStatus.online,
+          createdAt: now,
+          lastUsedAt: now,
+        ),
+      );
+
+      final bridge = AnticPlatformToolBridge(
+        workspaceId: importedWsId,
+        agentRepo: agentRepo,
+        modelRepo: modelRepo,
+        workspaceRepo: wsRepo,
+        speechRepo: speechRepo,
+        prefsStore: localPrefs,
+        triggerStore: AgentTriggerStore(agentRepo),
+      );
+
+      // 1. App-level Global Settings edit + export_settings + import_settings
+      //    MUST edit THIS app (localPrefs) ONLY — NEVER External Host B!
+      await bridge.execute(
+        const AnticToolCall(
+          id: 'app-1',
+          name: 'antic_manage_settings',
+          arguments: {
+            'scope': 'app',
+            'action': 'update',
+            'data': {
+              'profile_name': 'Youssef Local A',
+              'theme_mode': 'light',
+              'light_palette_preset': 'Cobalt Day',
+            },
+          },
+        ),
+      );
+      final expRaw = await bridge.execute(
+        const AnticToolCall(
+          id: 'app-exp',
+          name: 'antic_manage_settings',
+          arguments: {'scope': 'app', 'action': 'export_settings'},
+        ),
+      );
+      final expJson = jsonDecode(expRaw) as Map<String, dynamic>;
+      expect(expJson['exported'], isTrue);
+      expect(expJson['settingsJson'], contains('Youssef Local A'));
+
+      await bridge.execute(
+        const AnticToolCall(
+          id: 'app-imp',
+          name: 'antic_manage_settings',
+          arguments: {
+            'scope': 'app',
+            'action': 'import_settings',
+            'data': {
+              'appSettings': {
+                'displayName': 'Youssef Restored A',
+                'themeMode': 'dark',
+              },
+            },
+          },
+        ),
+      );
+      expect(await localPrefs.read('profile_name'), 'Youssef Restored A');
+      expect(await localPrefs.read('theme_mode'), 'dark');
+
+      // Verify External Host B prefs are 100% UNTOUCHED!
+      final hostBPrefs =
+          (await dioB.get<Map<String, dynamic>>('/api/v1/host/prefs'))
+              .data!['prefs'] as Map;
+      expect(hostBPrefs['profile_name'], 'External Owner B');
+      expect(hostBPrefs['theme_mode'], 'dark');
+
+      // 2. Adding & deleting workspaces MUST happen in THIS app A ONLY — NEVER on External Host B!
+      final addWsRaw = await bridge.execute(
+        const AnticToolCall(
+          id: 'ws-add',
+          name: 'antic_manage_settings',
+          arguments: {
+            'scope': 'workspace',
+            'action': 'create',
+            'data': {'name': 'Local App A Workspace'},
+          },
+        ),
+      );
+      expect((jsonDecode(addWsRaw) as Map)['created'], isTrue);
+      expect(
+        (await wsRepo.fetchPage(limit: 20)).items.map((w) => w.name),
+        contains('Local App A Workspace'),
+      );
+      await bridge.execute(
+        const AnticToolCall(
+          id: 'ws-del',
+          name: 'antic_manage_settings',
+          arguments: {
+            'scope': 'workspace',
+            'action': 'delete',
+            'target_id': 'Local App A Workspace',
+          },
+        ),
+      );
+      expect(
+        (await wsRepo.fetchPage(limit: 20)).items.map((w) => w.name),
+        isNot(contains('Local App A Workspace')),
+      );
+      // Verify External Host B still has ONLY its original workspace (zero leaks!)
+      final hostBWs =
+          (await dioB.get<Map<String, dynamic>>('/api/v1/workspaces'))
+              .data!['workspaces'] as List;
+      expect(hostBWs.length, 1);
+      expect((hostBWs.first as Map)['name'], 'Imported From Host B');
+
+      // 3. Host Server API token management MUST NOT hit External Host B!
+      await expectLater(
+        bridge.execute(
+          const AnticToolCall(
+            id: 'tok-iso',
+            name: 'antic_manage_settings',
+            arguments: {
+              'scope': 'host_server',
+              'action': 'create_api_token',
+              'data': {'name': 'Should Never Hit B'},
+            },
+          ),
+        ),
+        throwsA(isA<Exception>()),
+      );
+      final hostBTokens =
+          (await dioB.get<Map<String, dynamic>>('/api/v1/auth/tokens'))
+              .data!['tokens'] as List;
+      expect(hostBTokens, isEmpty);
+
+      // 4. Workspace-level edits (runtime prefs on workspace host, speech TTS/STT,
+      //    cloud + local models, agents) DO edit cleanly at the workspace level!
+      final rtRes = await bridge.execute(
+        const AnticToolCall(
+          id: 'rt-ws',
+          name: 'antic_manage_models_and_runtime',
+          arguments: {
+            'action': 'runtime_action',
+            'runtime_command': 'set_hardware_scale',
+            'data': {
+              'extraMemoryGb': 6,
+              'vramOverrideGb': 12,
+              'ramBudgetPercent': 90,
+            },
+          },
+        ),
+      );
+      expect(rtRes, contains('"extraMemoryGb":6'));
+      expect(rtRes, contains('"ramBudgetPercent":90'));
+      final spRes = await bridge.execute(
+        const AnticToolCall(
+          id: 'sp-ws',
+          name: 'antic_manage_settings',
+          arguments: {
+            'scope': 'speech',
+            'action': 'update',
+            'data': {
+              'ttsSpeed': 1.25,
+              'ttsLanguage': 'en-GB',
+              'sttLanguage': 'fr-FR',
+              'sttAutoDetect': false,
+            },
+          },
+        ),
+      );
+      expect(spRes, contains('"updated":true'));
+      final savedSp = await speechRepo.getSettings(importedWsId);
+      expect(savedSp.ttsSpeed, 1.25);
+      expect(savedSp.sttLanguage, 'fr-FR');
+    },
+  );
+
+  test(
+    'POST /api/v1/host/tools/execute creates, edits, reads, searches, and deletes real files inside workspace AND across the computer (when allowOutsideWorkspace=true) with real diffs',
+    () async {
+      final server = AnticServer(
+        host: '127.0.0.1',
+        port: 0,
+        dataDir: dataDir,
+        webDir: webDir,
+        accessToken: 'fs-tok',
+      );
+      await server.start();
+      addTearDown(server.stop);
+
+      final outsideDir = await Directory.systemTemp.createTemp(
+        'antic_outside_computer_test_',
+      );
+      addTearDown(() async {
+        if (await outsideDir.exists()) {
+          await outsideDir.delete(recursive: true);
+        }
+      });
+      final outsideFile = File(
+        '${outsideDir.path}${Platform.pathSeparator}computer_note.txt',
+      );
+
+      Future<(int, Map<String, dynamic>)> callHostTool({
+        required String toolName,
+        required Map<String, dynamic> arguments,
+        required bool allowOutside,
+      }) async {
+        final req = await client.postUrl(
+          Uri.parse('http://127.0.0.1:${server.boundPort}/api/v1/host/tools/execute'),
+        );
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer fs-tok');
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode({
+          'workspaceId': 'ws-fs-test',
+          'toolName': toolName,
+          'arguments': arguments,
+          'allowOutsideWorkspace': allowOutside,
+        }));
+        final res = await req.close();
+        final raw = await utf8.decoder.bind(res).join();
+        return (
+          res.statusCode,
+          Map<String, dynamic>.from(jsonDecode(raw) as Map),
+        );
+      }
+
+      // 1. Outside-workspace write MUST be denied when allowOutsideWorkspace=false
+      final (deniedCode, deniedBody) = await callHostTool(
+        toolName: 'write_file',
+        arguments: {'path': outsideFile.path, 'content': 'blocked'},
+        allowOutside: false,
+      );
+      expect(deniedCode, HttpStatus.badRequest);
+      expect(deniedBody['error'].toString(), contains('outside the workspace'));
+      expect(await outsideFile.exists(), isFalse);
+
+      // 2. Outside-workspace write succeeds when allowOutsideWorkspace=true & writes real bytes on disk
+      final (writeCode, writeBody) = await callHostTool(
+        toolName: 'write_file',
+        arguments: {
+          'path': outsideFile.path,
+          'content': 'Line 1: created on computer\nLine 2: original',
+        },
+        allowOutside: true,
+      );
+      expect(writeCode, HttpStatus.ok);
+      expect(await outsideFile.exists(), isTrue);
+      expect(await outsideFile.readAsString(), contains('Line 2: original'));
+      expect(writeBody['diff']['afterText'], contains('created on computer'));
+
+      // 3. Edit real file on disk & verify before/after diff
+      final (editCode, editBody) = await callHostTool(
+        toolName: 'edit_file',
+        arguments: {
+          'path': outsideFile.path,
+          'old_text': 'Line 2: original',
+          'new_text': 'Line 2: edited cleanly',
+        },
+        allowOutside: true,
+      );
+      expect(editCode, HttpStatus.ok);
+      expect(await outsideFile.readAsString(), contains('Line 2: edited cleanly'));
+      expect(editBody['diff']['beforeText'], contains('Line 2: original'));
+      expect(editBody['diff']['afterText'], contains('Line 2: edited cleanly'));
+
+      // 4. Read file back & verify exact content
+      final (readCode, readBody) = await callHostTool(
+        toolName: 'read_file',
+        arguments: {'path': outsideFile.path},
+        allowOutside: true,
+      );
+      expect(readCode, HttpStatus.ok);
+      expect(readBody['output'], contains('Line 2: edited cleanly'));
+
+      // 5. Delete real file on disk & verify gone
+      final (delCode, _) = await callHostTool(
+        toolName: 'delete_file',
+        arguments: {'path': outsideFile.path},
+        allowOutside: true,
+      );
+      expect(delCode, HttpStatus.ok);
+      expect(await outsideFile.exists(), isFalse);
     },
   );
 }

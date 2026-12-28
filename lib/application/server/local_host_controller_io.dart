@@ -9,10 +9,14 @@ import 'package:uuid/uuid.dart';
 
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_types.dart';
+import '../../domain/media/media_generation.dart';
 import '../../domain/model/interaction_contract.dart';
+import '../../domain/model/model_entities.dart';
 import '../../domain/playground/playground_tools.dart';
-import '../../domain/runtime/hardware_profile.dart';
+import '../../domain/runtime/host_runtime_suite.dart';
 import '../../domain/runtime/managed_runtime.dart';
+import '../../domain/speech/speech_routing.dart';
+import '../../domain/usage/usage_entities.dart';
 import '../../domain/workspace/deployment.dart';
 import '../../infrastructure/agent/mcp_client_service.dart';
 import '../../infrastructure/playground/playground_tool_executor.dart';
@@ -353,6 +357,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
             prefsStore: ref.read(appPrefsStoreProvider),
             speechRepo: ref.read(speechRepositoryProvider),
             workspaceRepo: ref.read(workspaceRepositoryProvider),
+            usageRepo: ref.read(usageRepositoryProvider),
           );
           await sync.importSnapshot(ws.id, rewritten);
           WorkspaceSyncBus.instance.notifyRemoteHostWorkspacesApplied();
@@ -534,6 +539,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
               prefsStore: ref.read(appPrefsStoreProvider),
               speechRepo: ref.read(speechRepositoryProvider),
               workspaceRepo: ref.read(workspaceRepositoryProvider),
+              usageRepo: ref.read(usageRepositoryProvider),
             );
             final data = await sync.exportSnapshot(wsId);
             _exportCache[wsId] = (at: DateTime.now(), data: data);
@@ -555,6 +561,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
             prefsStore: ref.read(appPrefsStoreProvider),
             speechRepo: ref.read(speechRepositoryProvider),
             workspaceRepo: ref.read(workspaceRepositoryProvider),
+            usageRepo: ref.read(usageRepositoryProvider),
           );
           await sync.importSnapshot(wsId, snapshot);
         },
@@ -620,37 +627,35 @@ class _IoLocalHostController extends LocalHostControllerBase {
               await mgr.checkForUpdates(applyIfAutoUpdate: false);
               break;
             case 'set_version_prefs':
-              final rawPrefs = params['preferences'];
-              if (rawPrefs is Map) {
-                await mgr.setVersionPreferences(
-                  RuntimeVersionPreferences.fromJson(
-                    Map<String, dynamic>.from(rawPrefs),
-                  ),
-                );
-              }
+              final rawPrefs = params['preferences'] is Map
+                  ? Map<String, dynamic>.from(params['preferences'] as Map)
+                  : (Map<String, dynamic>.from(params)..remove('action'));
+              await mgr.setVersionPreferences(
+                mgr.state.versionPreferences.mergeJson(rawPrefs),
+              );
               break;
             case 'upgrade_packages':
-              final rawPrefs = params['preferences'];
-              final prefs = rawPrefs is Map
-                  ? RuntimeVersionPreferences.fromJson(
-                      Map<String, dynamic>.from(rawPrefs),
-                    )
+              final rawPrefs = params['preferences'] is Map
+                  ? Map<String, dynamic>.from(params['preferences'] as Map)
+                  : (Map<String, dynamic>.from(params)..remove('action'));
+              final prefs = rawPrefs.isNotEmpty
+                  ? mgr.state.versionPreferences.mergeJson(rawPrefs)
                   : null;
               await mgr.upgradePackages(preferences: prefs);
               break;
             case 'set_hardware_scale':
-              final rawScale = params['hardwareScale'];
-              if (rawScale is Map) {
-                await mgr.setHardwareScale(
-                  HardwareScaleConfig.fromJson(
-                    Map<String, dynamic>.from(rawScale),
-                  ),
-                );
-              }
+              final rawScale = params['hardwareScale'] is Map
+                  ? Map<String, dynamic>.from(params['hardwareScale'] as Map)
+                  : (Map<String, dynamic>.from(params)..remove('action'));
+              await mgr.setHardwareScale(
+                mgr.state.hardwareScale.mergeJson(rawScale),
+              );
               break;
             case 'connect_remote':
               final url = params['url']?.toString().trim() ?? '';
-              final apiKey = params['apiKey']?.toString().trim() ?? '';
+              final apiKey =
+                  (params['apiKey'] ?? params['api_key'])?.toString().trim() ??
+                      '';
               await mgr.connectRemoteGpuWorker(url: url, apiKey: apiKey);
               break;
             case 'disconnect_remote':
@@ -661,6 +666,96 @@ class _IoLocalHostController extends LocalHostControllerBase {
           }
           _server?.broadcastRuntimeChanged();
           return _serializeRuntimeState(mgr.state);
+        },
+        onGetRuntimeSuite: () async {
+          final prov = ref.read(hostRuntimeProvisionerProvider);
+          final snap = await prov.refreshAll();
+          return snap.toJson();
+        },
+        onRunRuntimeSuiteAction: (component, action, params) async {
+          final prov = ref.read(hostRuntimeProvisionerProvider);
+          if (action == 'refresh_all' ||
+              (action == 'refresh' && component.isEmpty)) {
+            final snap = await prov.refreshAll();
+            return snap.toJson();
+          }
+          final kind = HostRuntimeKind.tryFromWire(component);
+          if (kind == null) {
+            throw Exception('Unknown runtime component: "$component".');
+          }
+          if (kind == HostRuntimeKind.diffusers) {
+            final mgr = ref.read(managedRuntimeManagerProvider);
+            switch (action) {
+              case 'install':
+              case 'repair':
+                await mgr.installOrReuse(forceReinstall: action == 'repair');
+                if (params['autoStart'] != false && mgr.state.status.isInstalled) {
+                  await mgr.start();
+                }
+                break;
+              case 'start':
+                await mgr.start();
+                break;
+              case 'stop':
+                await mgr.stop();
+                break;
+              case 'uninstall':
+                await mgr.uninstall();
+                break;
+              case 'refresh':
+                await mgr.initialize();
+                break;
+            }
+            await prov.refresh(kind);
+          } else {
+            switch (action) {
+              case 'install':
+              case 'repair':
+                await prov.install(
+                  kind,
+                  autoStart: params['autoStart'] != false,
+                );
+                break;
+              case 'start':
+                await prov.start(kind);
+                break;
+              case 'stop':
+                await prov.stop(kind);
+                break;
+              case 'uninstall':
+                final speechSpec = SpeechCatalog.recommendedLocalModels
+                    .where((m) => m.runtimeComponentWire == kind.wireName)
+                    .firstOrNull;
+                if (speechSpec != null) {
+                  final excludeWs = params['workspaceId']?.toString().trim();
+                  final otherUsers = await ref
+                      .read(speechRepositoryProvider)
+                      .listWorkspaceIdsUsingKind(
+                        speechSpec.providerKind,
+                        excludeWorkspaceId: (excludeWs != null &&
+                                excludeWs.isNotEmpty)
+                            ? excludeWs
+                            : null,
+                      );
+                  if (otherUsers.isNotEmpty) {
+                    break;
+                  }
+                }
+                await prov.uninstall(
+                  kind,
+                  includeSystem: params['includeSystem'] == true,
+                );
+                break;
+              case 'refresh':
+              case 'status':
+                await prov.refresh(kind);
+                break;
+              default:
+                throw Exception('Unsupported runtime suite action: "$action".');
+            }
+          }
+          _server?.broadcastRuntimeChanged();
+          return prov.snapshot.toJson();
         },
         onWorkspaceStreamDelta: (wsId, payload) {
           final snap = LiveAgentStreamSnapshot.tryFromJson(payload);
@@ -674,6 +769,20 @@ class _IoLocalHostController extends LocalHostControllerBase {
             _handleHostAgentTurn(wsId, payload),
         onCancelHostExecution: (wsId, payload) =>
             _handleCancelHostExecution(wsId, payload),
+        onUsageApi: ({
+          workspaceId,
+          required method,
+          required subPath,
+          required query,
+          body,
+        }) =>
+            _handleHostUsageApi(
+              workspaceId: workspaceId,
+              method: method,
+              subPath: subPath,
+              query: query,
+              body: body,
+            ),
       );
       await srv.start();
       _server = srv;
@@ -709,44 +818,21 @@ class _IoLocalHostController extends LocalHostControllerBase {
   }
 
   Future<String> _ensureCloudflaredBinary() async {
-    // 1. Check PATH first
-    final checkCmd = Platform.isWindows ? 'where' : 'which';
-    final check = await Process.run(checkCmd, ['cloudflared']);
-    if (check.exitCode == 0) {
-      final found = check.stdout.toString().trim().split(RegExp(r'\r?\n')).first;
-      if (found.isNotEmpty && await File(found).exists()) return found;
-    }
-
-    // 2. Check ANTIC's managed bin directory; download automatically if missing
-    final support = await getApplicationSupportDirectory();
-    final binDir = Directory(p.join(support.path, 'bin'));
-    if (!await binDir.exists()) await binDir.create(recursive: true);
-    final exeName = Platform.isWindows ? 'cloudflared.exe' : 'cloudflared';
-    final localBin = File(p.join(binDir.path, exeName));
-    if (await localBin.exists()) return localBin.path;
-
-    final String url;
-    if (Platform.isWindows) {
-      url =
-          'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe';
-    } else if (Platform.isLinux) {
-      url =
-          'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64';
-    } else {
-      throw Exception(
-        'Install cloudflared via Homebrew (`brew install cloudflared`) to expose on macOS.',
-      );
-    }
+    final prov = ref.read(hostRuntimeProvisionerProvider);
+    final existing = await prov.resolvedBinaryPath(HostRuntimeKind.cloudflared);
+    if (existing != null && existing.isNotEmpty) return existing;
 
     state = state.copyWith(
-      tunnelStatus: 'Downloading cloudflared binary (~35 MB, one-time)…',
+      tunnelStatus: 'Downloading cloudflared binary (~40 MB, one-time)…',
     );
-    final dio = Dio();
-    await dio.download(url, localBin.path);
-    if (!Platform.isWindows) {
-      await Process.run('chmod', ['+x', localBin.path]);
+    final installed = await prov.install(
+      HostRuntimeKind.cloudflared,
+      autoStart: false,
+    );
+    if (installed.binaryPath.isEmpty) {
+      throw Exception('Failed to install cloudflared binary.');
     }
-    return localBin.path;
+    return installed.binaryPath;
   }
 
   @override
@@ -1323,10 +1409,10 @@ class _IoLocalHostController extends LocalHostControllerBase {
     if (model == null) {
       throw Exception('No registered model found in workspace "$wsId".');
     }
-    final modeRaw = (payload['mode']?.toString() ?? 'rawModel').trim();
-    final mode = modeRaw == 'agentic'
-        ? PlaygroundMode.agentic
-        : PlaygroundMode.rawModel;
+    final modeRaw = (payload['mode']?.toString() ?? 'agentic').trim();
+    final mode = (modeRaw == 'rawModel' || modeRaw == 'raw_model')
+        ? PlaygroundMode.rawModel
+        : PlaygroundMode.agentic;
     final systemPrompt = payload['systemPrompt']?.toString() ?? '';
     final temperature = (payload['temperature'] as num?)?.toDouble() ?? 0.6;
     final topP = (payload['topP'] as num?)?.toDouble() ?? 0.95;
@@ -1550,6 +1636,22 @@ class _IoLocalHostController extends LocalHostControllerBase {
             label: m.name,
             summary: '${m.modelIdentifier} (${m.category.wireName})',
           ),
+        for (final k in res.knowledgeFiles)
+          AnticChatMentionRef(
+            slug: AnticSlashCommandExpander.slugify(k.name),
+            kind: 'Knowledge',
+            label: k.name,
+            summary: k.contentExcerpt.length > 400
+                ? '${k.contentExcerpt.substring(0, 400)}…'
+                : k.contentExcerpt,
+          ),
+        for (final mcp in res.mcpServers)
+          AnticChatMentionRef(
+            slug: AnticSlashCommandExpander.slugify(mcp.name),
+            kind: 'MCP',
+            label: mcp.name,
+            summary: '${mcp.endpoint} (${mcp.transport}, enabled=${mcp.enabled})',
+          ),
       ];
       final convMessages = await agentRepo.listMessages(convId);
       final interactionMessages = convMessages
@@ -1577,6 +1679,8 @@ class _IoLocalHostController extends LocalHostControllerBase {
         retrievalService: retrievalService,
       );
       final mcpClient = McpClientService(Dio());
+      final usageRepo = ref.read(usageRepositoryProvider);
+      final usageSvc = ref.read(aiUsageServiceProvider);
       final platformBridge = AnticPlatformToolBridge(
         workspaceId: wsId,
         activeAgentId: targetAgent.id,
@@ -1587,6 +1691,7 @@ class _IoLocalHostController extends LocalHostControllerBase {
         prefsStore: prefsStore,
         triggerStore: triggerStore,
         runtimeManager: runtimeManager,
+        runtimeProvisioner: ref.read(hostRuntimeProvisionerProvider),
         modelGateway: gateway,
         modelAcquisition: modelAcq,
         mcpClient: mcpClient,
@@ -1594,6 +1699,77 @@ class _IoLocalHostController extends LocalHostControllerBase {
         hostPanelSync: hostPanelSync,
         localHostController: this,
         speechController: speechCtrl,
+        usageRepo: usageRepo,
+        usageService: usageSvc,
+        onGenerateMedia: ws == null
+            ? null
+            : ({
+                required modelId,
+                required prompt,
+                negativePrompt,
+                width,
+                height,
+                task = MediaGenerationTask.textToImage,
+                steps,
+                cfgScale,
+                seed,
+                batchSize,
+                denoiseStrength,
+                durationSeconds,
+                fps,
+                inputImagePath,
+                backend,
+                endpointUrl,
+                checkpointName,
+              }) {
+                final targetM = models
+                    .where((m) => m.id == modelId)
+                    .firstOrNull;
+                final resolvedEndpoint =
+                    (endpointUrl != null && endpointUrl.trim().isNotEmpty)
+                        ? endpointUrl.trim()
+                        : (targetM?.providerConnectionId != null
+                              ? (providers
+                                        .where(
+                                          (p) =>
+                                              p.id ==
+                                              targetM!.providerConnectionId,
+                                        )
+                                        .firstOrNull
+                                        ?.endpointUrl ??
+                                    'http://127.0.0.1:18420')
+                              : 'http://127.0.0.1:18420');
+                return hubCtrl.generateMedia(
+                  workspace: ws,
+                  modelId: modelId,
+                  request: MediaGenerationRequest(
+                    endpointUrl: resolvedEndpoint,
+                    checkpointName:
+                        (checkpointName != null &&
+                            checkpointName.trim().isNotEmpty)
+                        ? checkpointName.trim()
+                        : (targetM?.localPath.isNotEmpty == true
+                              ? targetM!.localPath
+                              : (targetM?.modelIdentifier ?? modelId)),
+                    prompt: prompt,
+                    negativePrompt: negativePrompt ?? '',
+                    task: task,
+                    backend:
+                        backend ??
+                        MediaGenerationBackendKind.anticManagedDiffusers,
+                    width: width ?? 1024,
+                    height: height ?? 1024,
+                    steps: steps ?? 20,
+                    cfgScale: cfgScale ?? 7.0,
+                    seed: seed,
+                    batchSize: batchSize ?? 1,
+                    denoiseStrength: denoiseStrength ?? 0.75,
+                    durationSeconds: durationSeconds ?? 2,
+                    fps: fps ?? 8,
+                    inputImagePath: inputImagePath,
+                  ),
+                );
+              },
         onMutated: (area, {agentId}) {
           if (area == 'agents' || area == 'agent_resources') {
             if (ref.mounted) {
@@ -1605,6 +1781,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
             if (ref.mounted) unawaited(hubCtrl.refresh());
             WorkspaceSyncBus.instance.notifyRemoteApplied(wsId);
           } else if (area == 'speech') {
+            WorkspaceSyncBus.instance.notifyRemoteApplied(wsId);
+          } else if (area == 'usage') {
+            if (ref.mounted) {
+              ref.read(usageRefreshTickProvider.notifier).bump();
+            }
             WorkspaceSyncBus.instance.notifyRemoteApplied(wsId);
           } else if (area == 'app_prefs') {
             WorkspaceSyncBus.instance.emitHostPrefsChanged();
@@ -1623,6 +1804,11 @@ class _IoLocalHostController extends LocalHostControllerBase {
         toolExecutor: BuiltinAgentToolExecutor(agentRepo),
         repo: agentRepo,
       );
+      final convTitle = res.conversations
+              .where((c) => c.id == convId)
+              .firstOrNull
+              ?.title ??
+          '${targetAgent.name} Chat';
       final turn = await execLayer.runTurn(
         agent: targetAgent,
         model: matchedModel,
@@ -1640,6 +1826,12 @@ class _IoLocalHostController extends LocalHostControllerBase {
         workspaceName: ws?.name ?? '',
         childAgents: children,
         workspaceAgents: allAgents,
+        usageService: usageSvc,
+        taskId: convId,
+        taskTitle: convTitle,
+        taskCategory: 'agent_chat',
+        availableModels: models,
+        availableProviders: providers,
         onStreamEvent: (ev) {
           if (cancelToken.isCancelled || ev.text.isEmpty) return;
           if (ev.type == AnticStreamEventType.reasoningDelta) {
@@ -1682,6 +1874,14 @@ class _IoLocalHostController extends LocalHostControllerBase {
           createdAt: DateTime.now(),
         ),
       );
+      if (turn.recordedUsageIds.isNotEmpty) {
+        await usageSvc.linkRecordsToMessage(
+          recordIds: turn.recordedUsageIds,
+          messageId: msgId,
+          taskTitle: convTitle,
+        );
+        if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+      }
       if (turn.toolRecords.isNotEmpty) {
         final raw = await agentRepo.readStudioPref(
           wsId,
@@ -1807,6 +2007,127 @@ class _IoLocalHostController extends LocalHostControllerBase {
     }
   }
 
+  Future<({int statusCode, Map<String, dynamic> body})> _handleHostUsageApi({
+    String? workspaceId,
+    required String method,
+    required String subPath,
+    required Map<String, String> query,
+    Map<String, dynamic>? body,
+  }) async {
+    final usageSvc = ref.read(aiUsageServiceProvider);
+    final usageRepo = ref.read(usageRepositoryProvider);
+
+    final preset = UsageDatePreset.fromWire(query['preset']);
+    final customFrom = DateTime.tryParse(query['from'] ?? '');
+    final customTo = DateTime.tryParse(query['to'] ?? '');
+    final range = (preset == UsageDatePreset.custom &&
+            customFrom != null &&
+            customTo != null)
+        ? UsageDateRange(
+            start: customFrom,
+            end: customTo,
+            preset: UsageDatePreset.custom,
+          )
+        : UsageDateRange.forPreset(preset);
+
+    if (subPath == 'pricing' && method == 'GET') {
+      final rates = await usageSvc.ensureAndListPricingRates();
+      return (
+        statusCode: HttpStatus.ok,
+        body: {'rates': rates.map((r) => r.toJson()).toList()},
+      );
+    }
+    if (subPath == 'pricing' && method == 'POST') {
+      if (body == null) {
+        return (statusCode: HttpStatus.badRequest, body: {'error': 'JSON body required.'});
+      }
+      final now = DateTime.now().toUtc();
+      final rate = ModelPricingRate.fromJson({
+        'id': _uuid.v4(),
+        'effectiveFrom': now.toIso8601String(),
+        'updatedAt': now.toIso8601String(),
+        ...body,
+      });
+      await usageRepo.savePricingRate(rate);
+      if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+      return (statusCode: HttpStatus.ok, body: {'rate': rate.toJson()});
+    }
+    if (subPath == 'summary' && method == 'GET') {
+      final summary = await usageSvc.summarizeGlobal(
+        workspaceId: workspaceId,
+        range: range,
+      );
+      return (statusCode: HttpStatus.ok, body: summary.toJson());
+    }
+    if (subPath == 'records' && method == 'GET') {
+      final limit = int.tryParse(query['limit'] ?? '') ?? 200;
+      final records = await usageRepo.listUsageRecords(
+        workspaceId: workspaceId,
+        taskId: query['taskId'],
+        messageId: query['messageId'],
+        modelId: query['modelId'],
+        agentId: query['agentId'],
+        from: customFrom,
+        to: customTo,
+        limit: limit,
+      );
+      return (
+        statusCode: HttpStatus.ok,
+        body: {'records': records.map((r) => r.toJson()).toList()},
+      );
+    }
+    if (subPath.startsWith('models/') && method == 'GET') {
+      final modelId = Uri.decodeComponent(subPath.substring('models/'.length)).trim();
+      final models = workspaceId != null
+          ? await ref.read(modelRepositoryProvider).listModels(workspaceId)
+          : const <WorkspaceModel>[];
+      final mName = models.where((m) => m.id == modelId).firstOrNull?.name ?? modelId;
+      final summary = await usageSvc.summarizeModel(
+        workspaceId: workspaceId ?? '',
+        modelId: modelId,
+        modelName: mName,
+        range: range,
+      );
+      return (statusCode: HttpStatus.ok, body: summary.toJson());
+    }
+    if (subPath == 'budgets' && method == 'GET') {
+      final rules = await usageRepo.listBudgetRules(workspaceId: workspaceId);
+      return (
+        statusCode: HttpStatus.ok,
+        body: {'budgets': rules.map((r) => r.toJson()).toList()},
+      );
+    }
+    if (subPath == 'budgets' && method == 'POST') {
+      if (body == null) {
+        return (statusCode: HttpStatus.badRequest, body: {'error': 'JSON body required.'});
+      }
+      final now = DateTime.now().toUtc();
+      final rule = UsageBudgetRule.fromJson({
+        'id': _uuid.v4(),
+        'workspaceId': workspaceId ?? '*',
+        'createdAt': now.toIso8601String(),
+        'updatedAt': now.toIso8601String(),
+        ...body,
+      });
+      await usageRepo.saveBudgetRule(rule);
+      if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+      return (statusCode: HttpStatus.ok, body: {'budget': rule.toJson()});
+    }
+    if (subPath.startsWith('budgets/') && method == 'DELETE') {
+      final id = Uri.decodeComponent(subPath.substring('budgets/'.length)).trim();
+      if (id.isEmpty) {
+        return (statusCode: HttpStatus.badRequest, body: {'error': 'Budget rule ID required.'});
+      }
+      await usageRepo.deleteBudgetRule(id);
+      if (ref.mounted) ref.read(usageRefreshTickProvider.notifier).bump();
+      return (statusCode: HttpStatus.ok, body: {'deleted': id});
+    }
+    return (
+      statusCode: HttpStatus.notFound,
+      body: {'error': 'Unknown usage route: $subPath'},
+    );
+  }
+
   Future<bool> _handleCancelHostExecution(
     String wsId,
     Map<String, dynamic> payload,
@@ -1835,6 +2156,15 @@ class _IoLocalHostController extends LocalHostControllerBase {
 
   @override
   void notifyWorkspaceChanged(String workspaceId) {
+    if (workspaceId == '*') {
+      final cachedIds = _exportCache.keys.toList(growable: false);
+      _exportCache.clear();
+      if (_server == null) return;
+      for (final id in cachedIds) {
+        notifyWorkspaceChanged(id);
+      }
+      return;
+    }
     _exportCache.remove(workspaceId);
     if (_server == null || workspaceId.isEmpty) return;
     _wsBroadcastDebounces[workspaceId]?.cancel();
