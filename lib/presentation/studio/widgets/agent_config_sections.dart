@@ -6,9 +6,11 @@ import 'package:uuid/uuid.dart';
 import '../../../application/agent/agent_execution_layer.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_rich_text_editor.dart';
+import '../../../core/widgets/antic_undo_redo.dart';
 import '../../../core/widgets/provider_logo.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/model/model_entities.dart';
@@ -412,32 +414,82 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
     List<String> items,
     ValueChanged<String> onChanged, {
     String? helperText,
+    Map<String, String>? optionTooltips,
     Key? fieldKey,
   }) {
-    return DropdownButtonFormField<String>(
-      key: fieldKey ?? ValueKey('brain-drop-$label-$value'),
+    final activeTip = optionTooltips?[value] ?? helperText;
+    final dropdown = DropdownButtonFormField<String>(
+      key: ValueKey('${fieldKey ?? label}-$value'),
       isExpanded: true,
       initialValue: value,
       dropdownColor: AnticColors.obsidian,
       decoration: InputDecoration(
         labelText: label,
-        helperText: helperText,
-        helperMaxLines: 2,
-        helperStyle: TextStyle(fontSize: 11, color: AnticColors.textMuted),
+        suffixIcon: activeTip == null
+            ? null
+            : Tooltip(
+                message: activeTip,
+                waitDuration: const Duration(milliseconds: 220),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Icon(
+                    Icons.info_outline_rounded,
+                    size: 15,
+                    color: AnticColors.textMuted,
+                  ),
+                ),
+              ),
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: 28,
+          minHeight: 28,
+        ),
       ),
       items: [
         for (final item in items)
-          DropdownMenuItem(value: item, child: Text(item)),
+          DropdownMenuItem(
+            value: item,
+            child: optionTooltips?[item] != null
+                ? Tooltip(
+                    message: optionTooltips![item]!,
+                    waitDuration: const Duration(milliseconds: 220),
+                    child: Text(item, overflow: TextOverflow.ellipsis),
+                  )
+                : Text(item, overflow: TextOverflow.ellipsis),
+          ),
       ],
       onChanged: (v) {
-        if (v != null) {
+        if (v != null && v != value) {
+          final prev = value;
           setState(() {
             onChanged(v);
             _dirty = true;
           });
+          AnticParamUndoManager.instance.record(
+            AnticUndoableAction(
+              label: label,
+              undo: () {
+                if (!mounted) return;
+                setState(() {
+                  onChanged(prev);
+                  _dirty = true;
+                });
+              },
+              redo: () {
+                if (!mounted) return;
+                setState(() {
+                  onChanged(v);
+                  _dirty = true;
+                });
+              },
+            ),
+          );
         }
       },
     );
+    if (fieldKey != null) {
+      return KeyedSubtree(key: fieldKey, child: dropdown);
+    }
+    return dropdown;
   }
 
   Widget _optionCard({
@@ -706,13 +758,12 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
           _delegationModes,
           (v) => _delegation = v,
           fieldKey: const ValueKey('brain-delegation-primary'),
-          helperText: switch (_delegation) {
-            'Disabled' =>
-              'This agent cannot delegate tasks to subordinate agents.',
-            'Automatic' =>
-              'Automatically delegates subtasks to specialized child agents when authorized.',
-            _ =>
-              'Asks for your confirmation before delegating a subtask to a child agent.',
+          optionTooltips: const {
+            'Disabled': 'This agent cannot delegate tasks to subordinate agents.',
+            'Automatic':
+                'Automatically delegates subtasks to specialized child agents when authorized.',
+            'Ask first':
+                'Asks for your confirmation before delegating a subtask to a child agent.',
           },
         ),
         if (!widget.canDelegatePermission && _delegation != 'Disabled') ...[
@@ -760,8 +811,12 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
                   _planningModes,
                   (v) => _planning = v,
                   fieldKey: const ValueKey('brain-adv-planning'),
-                  helperText:
-                      'Adaptive runs simple questions directly and plans complex tasks.',
+                  optionTooltips: const {
+                    'Adaptive': 'Plans complex tasks; answers simple questions directly.',
+                    'Direct': 'Executes immediately without upfront planning.',
+                    'Outline-first': 'Creates a concise plan before executing multi-step work.',
+                    'Step-by-step': 'Plans and confirms each step sequentially.',
+                  },
                 ),
                 const SizedBox(height: Gap.sm),
                 _drop(
@@ -770,8 +825,11 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
                   _decompModes,
                   (v) => _decomp = v,
                   fieldKey: const ValueKey('brain-adv-decomposition'),
-                  helperText:
-                      'Automatic breaks down multi-part tasks only when subtasks help.',
+                  optionTooltips: const {
+                    'Automatic': 'Splits multi-part tasks only when subtasks help.',
+                    'Always split': 'Breaks every task into explicit subtasks.',
+                    'Single pass': 'Handles tasks in one continuous pass.',
+                  },
                 ),
                 const SizedBox(height: Gap.sm),
                 _drop(
@@ -780,8 +838,11 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
                   _delegationModes,
                   (v) => _delegation = v,
                   fieldKey: const ValueKey('brain-adv-delegation'),
-                  helperText:
-                      'Synced with primary Delegation control above.',
+                  optionTooltips: const {
+                    'Automatic': 'Delegates to child specialists when appropriate.',
+                    'Ask first': 'Confirms before delegating to child agents.',
+                    'Disabled': 'Never delegates; handles all work directly.',
+                  },
                 ),
                 const SizedBox(height: Gap.sm),
                 _drop(
@@ -790,8 +851,11 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
                   _contextModes,
                   (v) => _context = v,
                   fieldKey: const ValueKey('brain-adv-context'),
-                  helperText:
-                      'Adaptive preserves your initial goal, summarizes older turns, and respects context limits.',
+                  optionTooltips: const {
+                    'Adaptive': 'Keeps goal intact and summarizes older turns near limits.',
+                    'Full history': 'Sends full conversation history up to context cap.',
+                    'Sliding window': 'Retains only the most recent turns.',
+                  },
                 ),
                 const SizedBox(height: Gap.sm),
                 _drop(
@@ -800,8 +864,11 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
                   _decisionModes,
                   (v) => _decision = v,
                   fieldKey: const ValueKey('brain-adv-decision'),
-                  helperText:
-                      'Adaptive balances consistency and exploration based on the task.',
+                  optionTooltips: const {
+                    'Adaptive': 'Balances consistency and exploration per task.',
+                    'Conservative': 'Prefers safe, deterministic actions.',
+                    'Exploratory': 'Explores multiple approaches before deciding.',
+                  },
                 ),
                 const SizedBox(height: Gap.sm),
                 _drop(
@@ -810,8 +877,11 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
                   _errorModes,
                   (v) => _errorHandling = v,
                   fieldKey: const ValueKey('brain-adv-error'),
-                  helperText:
-                      'Retries recoverable tool/model failures, switches to fallback model if configured, and reports unresolved errors.',
+                  optionTooltips: const {
+                    'Retry + Fallback': 'Retries recoverable errors, then tries fallback model.',
+                    'Retry once': 'Retries a failed call once before reporting.',
+                    'Fail fast': 'Stops immediately and reports the error.',
+                  },
                 ),
                 const SizedBox(height: Gap.sm),
                 _drop(
@@ -820,8 +890,12 @@ class _AgentBrainSectionState extends State<AgentBrainSection> {
                   _responseStyles,
                   (v) => _response = v,
                   fieldKey: const ValueKey('brain-adv-response'),
-                  helperText:
-                      'Match Soul defers tone and verbosity to the agent\'s Soul.',
+                  optionTooltips: const {
+                    'Match Soul': 'Defers tone and verbosity to the agent\'s Soul.',
+                    'Concise': 'Short, direct answers with minimal filler.',
+                    'Detailed': 'Thorough explanations with full context.',
+                    'Structured': 'Organized with headings, lists, and tables.',
+                  },
                 ),
               ],
             ),
@@ -1097,14 +1171,14 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
           runSpacing: 6,
           children: [
             _FilterPill(
-              label: 'All (${widget.items.length})',
+              label: 'All (${formatCompactCount(widget.items.length)})',
               selected: _tierFilter == null,
               onTap: () => setState(() => _tierFilter = null),
             ),
             for (final t in MemoryTier.values)
               _FilterPill(
                 label:
-                    '${t.label} (${widget.items.where((m) => m.tier == t).length})',
+                    '${t.label} (${formatCompactCount(widget.items.where((m) => m.tier == t).length)})',
                 selected: _tierFilter == t,
                 onTap: () => setState(() => _tierFilter = t),
               ),
@@ -1153,13 +1227,11 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
             style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
           )
         else
-          SizedBox(
-            height: (filtered.length * 88.0).clamp(88.0, 420.0),
-            child: AnticInfiniteScrollList(
-              pageSize: 25,
-              cacheExtent: 220,
-              itemCount: filtered.length,
-              itemBuilder: (context, idx) {
+          AnticBoundedListContainer(
+            itemCount: filtered.length,
+            estimatedItemHeight: 88.0,
+            maxHeight: 420.0,
+            itemBuilder: (context, idx) {
                 final m = filtered[idx];
                 return Container(
                   margin: const EdgeInsets.only(bottom: 6),
@@ -1232,7 +1304,6 @@ class _AgentMemorySectionState extends State<AgentMemorySection> {
                 );
               },
             ),
-          ),
       ],
     );
   }
@@ -1460,14 +1531,46 @@ class _AgentModelsSectionState extends State<AgentModelsSection> {
           min: 0.0,
           max: 2.0,
           divisions: 20,
-          onChanged: (v) => setState(() => _temp = v),
+          onChanged: (v) {
+            final prev = _temp;
+            setState(() => _temp = v);
+            if ((v - prev).abs() >= 0.01) {
+              AnticParamUndoManager.instance.record(
+                AnticUndoableAction(
+                  label: 'Temperature',
+                  undo: () {
+                    if (mounted) setState(() => _temp = prev);
+                  },
+                  redo: () {
+                    if (mounted) setState(() => _temp = v);
+                  },
+                ),
+              );
+            }
+          },
         ),
         Slider(
           value: _topP.clamp(0.1, 1.0),
           min: 0.1,
           max: 1.0,
           divisions: 9,
-          onChanged: (v) => setState(() => _topP = v),
+          onChanged: (v) {
+            final prev = _topP;
+            setState(() => _topP = v);
+            if ((v - prev).abs() >= 0.01) {
+              AnticParamUndoManager.instance.record(
+                AnticUndoableAction(
+                  label: 'Top-p',
+                  undo: () {
+                    if (mounted) setState(() => _topP = prev);
+                  },
+                  redo: () {
+                    if (mounted) setState(() => _topP = v);
+                  },
+                ),
+              );
+            }
+          },
         ),
         const SizedBox(height: Gap.xs),
         DropdownButtonFormField<int>(
@@ -1487,7 +1590,21 @@ class _AgentModelsSectionState extends State<AgentModelsSection> {
             DropdownMenuItem(value: 32768, child: Text('32,768')),
           ],
           onChanged: (v) {
-            if (v != null) setState(() => _maxTokens = v);
+            if (v != null && v != _maxTokens) {
+              final prev = _maxTokens;
+              setState(() => _maxTokens = v);
+              AnticParamUndoManager.instance.record(
+                AnticUndoableAction(
+                  label: 'Max output tokens',
+                  undo: () {
+                    if (mounted) setState(() => _maxTokens = prev);
+                  },
+                  redo: () {
+                    if (mounted) setState(() => _maxTokens = v);
+                  },
+                ),
+              );
+            }
           },
         ),
         SwitchListTile.adaptive(
@@ -1502,7 +1619,21 @@ class _AgentModelsSectionState extends State<AgentModelsSection> {
             style: TextStyle(fontSize: 11),
           ),
           value: _toolCalling,
-          onChanged: (v) => setState(() => _toolCalling = v),
+          onChanged: (v) {
+            final prev = _toolCalling;
+            setState(() => _toolCalling = v);
+            AnticParamUndoManager.instance.record(
+              AnticUndoableAction(
+                label: 'Enable tool calling',
+                undo: () {
+                  if (mounted) setState(() => _toolCalling = prev);
+                },
+                redo: () {
+                  if (mounted) setState(() => _toolCalling = v);
+                },
+              ),
+            );
+          },
         ),
         const SizedBox(height: Gap.sm),
         Row(
@@ -1639,7 +1770,17 @@ class AgentPermissionsSection extends StatelessWidget {
         style: TextStyle(fontSize: 10.5, color: AnticColors.textMuted),
       ),
       value: value,
-      onChanged: onChanged,
+      onChanged: (next) {
+        final prev = value;
+        onChanged(next);
+        AnticParamUndoManager.instance.record(
+          AnticUndoableAction(
+            label: title,
+            undo: () => onChanged(prev),
+            redo: () => onChanged(next),
+          ),
+        );
+      },
     );
   }
 

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../application/agent/studio_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_types.dart';
 import '../layouts/hierarchy_layouts.dart';
@@ -393,12 +394,19 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
               Positioned.fill(
                 child: Listener(
                   onPointerSignal: (event) {
-                    if (event is PointerScrollEvent) {
-                      final factor = event.scrollDelta.dy > 0 ? 0.9 : 1.11;
-                      _setZoom(
-                        _zoom * factor,
-                        focal: event.localPosition,
-                        size: size,
+                    if (event is PointerScrollEvent &&
+                        event.scrollDelta.dy != 0) {
+                      GestureBinding.instance.pointerSignalResolver.register(
+                        event,
+                        (ev) {
+                          if (ev is! PointerScrollEvent || !mounted) return;
+                          final factor = ev.scrollDelta.dy > 0 ? 0.9 : 1.11;
+                          _setZoom(
+                            _zoom * factor,
+                            focal: ev.localPosition,
+                            size: size,
+                          );
+                        },
                       );
                     }
                   },
@@ -592,8 +600,7 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                                                     for (final gid in group) {
                                                       final cur =
                                                           _dragOverrides[gid] ??
-                                                          layout
-                                                              .positions[gid] ??
+                                                          positions[gid] ??
                                                           Offset.zero;
                                                       _dragOverrides[gid] =
                                                           cur + dWorld;
@@ -906,8 +913,8 @@ class _HierarchyCanvasState extends State<HierarchyCanvas>
                 child: _CanvasPill(
                   icon: Icons.hub_outlined,
                   label:
-                      '${widget.agents.length} Agents  ·  '
-                      '${widget.relationships.length} Links',
+                      '${formatCompactCount(widget.agents.length)} Agents  ·  '
+                      '${formatCompactCount(widget.relationships.length)} Links',
                 ),
               ),
             ],
@@ -1434,7 +1441,7 @@ class _BulkSelectionBar extends StatelessWidget {
               borderRadius: BorderRadius.circular(AnticRadii.pill),
             ),
             child: Text(
-              '$count selected',
+              '${formatCompactCount(count)} selected',
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,

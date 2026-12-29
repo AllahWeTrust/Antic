@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:uuid/uuid.dart';
 
+import '../../core/utils/antic_number_format.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
 import '../../domain/model/model_repository.dart';
@@ -1101,11 +1102,7 @@ class AiUsageService {
     return '\$${usd.toStringAsFixed(2)}';
   }
 
-  static String formatTokens(int n) {
-    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(2)}M';
-    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}k';
-    return '$n';
-  }
+  static String formatTokens(int n) => formatCompactCount(n);
 
   static String _dayKey(DateTime dt) =>
       '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';

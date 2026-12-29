@@ -39,7 +39,29 @@ enum ToolExecutionStatus {
       );
 }
 
-enum ToolRiskLevel { low, medium, destructive }
+enum ToolRiskLevel {
+  readOnly('read_only', 'Read-Only'),
+  ordinary('ordinary', 'Ordinary'),
+  sensitive('sensitive', 'Sensitive'),
+  destructive('destructive', 'Destructive');
+
+  const ToolRiskLevel(this.wireName, this.label);
+
+  final String wireName;
+  final String label;
+
+  /// Backward-compatible aliases for legacy call sites.
+  static const ToolRiskLevel low = ToolRiskLevel.readOnly;
+  static const ToolRiskLevel medium = ToolRiskLevel.sensitive;
+
+  static ToolRiskLevel fromWire(String? v) => switch ((v ?? '').trim().toLowerCase()) {
+    'read_only' || 'readonly' || 'low' => ToolRiskLevel.readOnly,
+    'ordinary' => ToolRiskLevel.ordinary,
+    'sensitive' || 'medium' => ToolRiskLevel.sensitive,
+    'destructive' || 'high' => ToolRiskLevel.destructive,
+    _ => ToolRiskLevel.ordinary,
+  };
+}
 
 /// Workspace-scoped permission policy controlling what tools Agentic Mode
 /// may execute and which operations require explicit user approval.

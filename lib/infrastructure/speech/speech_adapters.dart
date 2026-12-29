@@ -473,7 +473,7 @@ class OpenAiSpeechAdapter implements TtsProviderAdapter, SttProviderAdapter {
         responseType: ResponseType.bytes,
         headers: {..._headers(connection), 'Content-Type': 'application/json'},
         receiveTimeout: isLoopback
-            ? const Duration(minutes: 15)
+            ? const Duration(seconds: 90)
             : const Duration(seconds: 90),
       ),
       data: {
@@ -534,7 +534,7 @@ class OpenAiSpeechAdapter implements TtsProviderAdapter, SttProviderAdapter {
       options: Options(
         headers: _headers(connection),
         receiveTimeout: isLoopback
-            ? const Duration(minutes: 15)
+            ? const Duration(seconds: 90)
             : const Duration(seconds: 90),
       ),
       data: form,

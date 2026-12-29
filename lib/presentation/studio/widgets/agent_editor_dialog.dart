@@ -248,10 +248,22 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                               : null,
                           isExpanded: true,
                           dropdownColor: AnticColors.obsidian,
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             labelText: 'Parent agent',
-                            helperText:
-                                'Role is derived automatically from hierarchy position.',
+                            suffixIcon: Tooltip(
+                              message:
+                                  'Role is derived automatically from hierarchy position.',
+                              waitDuration: const Duration(milliseconds: 220),
+                              child: Icon(
+                                Icons.info_outline_rounded,
+                                size: 15,
+                                color: AnticColors.textMuted,
+                              ),
+                            ),
+                            suffixIconConstraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
                           ),
                           items: [
                             const DropdownMenuItem<String?>(
@@ -279,10 +291,23 @@ class _AgentEditorDialogState extends State<_AgentEditorDialog> {
                               isExpanded: true,
                               menuMaxHeight: 280,
                               dropdownColor: AnticColors.obsidian,
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 labelText: 'Registered workspace model',
-                                helperText:
-                                    'Only models registered in this workspace.',
+                                suffixIcon: Tooltip(
+                                  message:
+                                      'Only models registered in this workspace.',
+                                  waitDuration:
+                                      const Duration(milliseconds: 220),
+                                  child: Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 15,
+                                    color: AnticColors.textMuted,
+                                  ),
+                                ),
+                                suffixIconConstraints: const BoxConstraints(
+                                  minWidth: 28,
+                                  minHeight: 28,
+                                ),
                               ),
                               items: [
                                 for (final m in widget.workspaceModels)

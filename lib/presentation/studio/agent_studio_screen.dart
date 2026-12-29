@@ -66,14 +66,22 @@ class AgentStudioScreen extends ConsumerWidget {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
         final key = event.logicalKey;
         if (key == LogicalKeyboardKey.escape) {
+          if (isEditingText() ||
+              studio.activeSection != StudioSection.agentStudio) {
+            return KeyEventResult.ignored;
+          }
           if (studio.connectingFromId != null) {
             controller.cancelConnecting();
-          } else {
-            controller.selectAgent(null);
+            return KeyEventResult.handled;
           }
-          return KeyEventResult.handled;
+          if (studio.selectedAgentId != null) {
+            controller.selectAgent(null);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
         }
-        if (isEditingText() ||
+        if (studio.activeSection != StudioSection.agentStudio ||
+            isEditingText() ||
             HardwareKeyboard.instance.isControlPressed ||
             HardwareKeyboard.instance.isMetaPressed ||
             HardwareKeyboard.instance.isAltPressed) {
@@ -483,6 +491,7 @@ class _StudioBodyState extends State<_StudioBody> {
   AgentPanelDock? _snapPreview;
   final GlobalKey _bodyKey = GlobalKey();
   final GlobalKey _canvasKey = GlobalKey();
+  final GlobalKey _panelKey = GlobalKey();
   double? _draggingDockWidth;
   double? _draggingDockHeight;
   bool _isPlaygroundOpen = false;
@@ -575,6 +584,7 @@ class _StudioBodyState extends State<_StudioBody> {
         final panelOccupiedEdges = <Rect>[...fixedChrome, sidebarOccupiedRect];
 
         Widget buildUnifiedPanel(Size available) => UnifiedAgentPanel(
+          key: _panelKey,
           workspaceId: workspace.id,
           agent: panelAgent!,
           allAgents: studio.agents,
@@ -640,9 +650,16 @@ class _StudioBodyState extends State<_StudioBody> {
           final dockW = panel.collapsed
               ? (box.maxWidth < 360 ? 180.0 : 240.0)
               : rawDockW.clamp(minDockW, maxDockW);
+          // Wrap in Stack so reparenting UnifiedAgentPanel (with its GlobalKey)
+          // between Floating (Positioned) and Docked never attaches a
+          // StackParentData widget to a non-Stack parent.
           final dockedPanel = SizedBox(
             width: dockW,
-            child: buildUnifiedPanel(box.biggest),
+            height: box.maxHeight,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [buildUnifiedPanel(box.biggest)],
+            ),
           );
           final splitter = _DockSplitter(
             axis: Axis.vertical,
@@ -690,8 +707,12 @@ class _StudioBodyState extends State<_StudioBody> {
             ? 48.0
             : rawDockH.clamp(minDockH, maxDockH);
         final dockedPanel = SizedBox(
+          width: box.maxWidth,
           height: dockH,
-          child: buildUnifiedPanel(box.biggest),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [buildUnifiedPanel(box.biggest)],
+          ),
         );
         final splitter = _DockSplitter(
           axis: Axis.horizontal,

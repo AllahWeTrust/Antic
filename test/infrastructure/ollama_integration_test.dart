@@ -257,11 +257,15 @@ void main() {
         'Hello! I am Llama 3.2 running locally via Ollama.',
       );
 
-      // Verify native Ollama /api/chat payload included system + user + stream: true.
-      expect(adapter.chatRequests, hasLength(1));
-      expect(adapter.chatRequests.first['model'], 'llama3.2:3b');
-      expect(adapter.chatRequests.first['stream'], isTrue);
-      final firstMsgs = adapter.chatRequests.first['messages'] as List<dynamic>;
+      // Verify native Ollama /api/chat payload included system + user + stream: true
+      // (early Turn-1 title generation sends a separate stream: false request first).
+      final streamReqs = adapter.chatRequests
+          .where((r) => r['stream'] == true)
+          .toList();
+      expect(streamReqs, hasLength(1));
+      expect(streamReqs.first['model'], 'llama3.2:3b');
+      expect(streamReqs.first['stream'], isTrue);
+      final firstMsgs = streamReqs.first['messages'] as List<dynamic>;
       expect(firstMsgs.first['role'], 'system');
       expect(firstMsgs.first['content'], 'Be concise.');
       expect(firstMsgs.last['role'], 'user');

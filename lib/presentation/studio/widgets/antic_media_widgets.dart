@@ -98,7 +98,8 @@ class _AnticMediaGenerationCardState extends State<AnticMediaGenerationCard>
         .replaceAll(RegExp(r'\s*\(\d{1,3}%\)'), '')
         .trim();
 
-    return AnimatedBuilder(
+    return SelectionContainer.disabled(
+      child: AnimatedBuilder(
       animation: _ctrl,
       builder: (context, _) {
         final theta = _ctrl.value * 2 * pi;
@@ -233,6 +234,7 @@ class _AnticMediaGenerationCardState extends State<AnticMediaGenerationCard>
           ),
         );
       },
+    ),
     );
   }
 }

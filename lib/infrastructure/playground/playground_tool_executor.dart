@@ -7,9 +7,11 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import '../../application/agent/tool_action_classifier.dart';
 import '../../application/chat/antic_platform_tools.dart';
 import '../../application/chat/change_diff_engine.dart';
 import '../../application/chat/context_compactor.dart';
+import '../../application/security/prompt_injection_guard.dart';
 import '../../application/usage/ai_usage_service.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/model/model_entities.dart';
@@ -459,19 +461,6 @@ class PlaygroundToolExecutor {
     return out.toString();
   }
 
-  static final _destructiveCmdPattern = RegExp(
-    r'\b(rm|del|erase|rmdir|rd|remove-item|format|mkfs|dd|shutdown|reboot|git\s+reset\s+--hard|git\s+clean|drop\s+table)\b',
-    caseSensitive: false,
-  );
-  static final _installOrPrivilegedPattern = RegExp(
-    r'\b(sudo|su|runas|choco|winget|apt|apt-get|brew|npm\s+install|pip\s+install|cargo\s+install|reg\s+add|set-executionpolicy)\b',
-    caseSensitive: false,
-  );
-  static final _networkCmdPattern = RegExp(
-    r'\b(curl|wget|invoke-webrequest|invoke-restmethod|ssh|scp|git\s+push|git\s+clone)\b',
-    caseSensitive: false,
-  );
-
   ToolApprovalRequest? _checkApprovalNeeded(
     AnticToolCall call,
     PlaygroundToolPermissionPolicy policy,
@@ -527,7 +516,8 @@ class PlaygroundToolExecutor {
                 ? 'Write/modify file outside the workspace'
                 : 'Read file outside the workspace',
             detail: 'Path: ${outsidePaths.join(" → ")}',
-            riskLevel: isWrite ? ToolRiskLevel.medium : ToolRiskLevel.low,
+            riskLevel:
+                isWrite ? ToolRiskLevel.sensitive : ToolRiskLevel.readOnly,
           );
         }
       }
@@ -536,39 +526,73 @@ class PlaygroundToolExecutor {
         call.name == 'run_tests' ||
         call.name == 'run_build') {
       final cmd = call.arguments['command']?.toString() ?? '';
-      if (policy.requireApprovalForDestructive &&
-          _destructiveCmdPattern.hasMatch(cmd)) {
+      final cls = ToolActionClassifier.classifyShellCommand(cmd);
+      if (cls.isExternalNetwork) {
+        final leak = PromptInjectionGuard.detectSecretExfiltration(cmd);
+        if (leak.detected) {
+          return ToolApprovalRequest(
+            id: _uuid.v4(),
+            toolName: call.name,
+            summary:
+                'Potential secret exfiltration (${leak.findings.join(", ")}) requires approval',
+            detail: cmd,
+            riskLevel: ToolRiskLevel.destructive,
+          );
+        }
+      }
+      if (cls.riskLevel == ToolRiskLevel.destructive &&
+          policy.requireApprovalForDestructive) {
         return ToolApprovalRequest(
           id: _uuid.v4(),
           toolName: call.name,
-          summary: 'Destructive command requires approval',
+          summary: cls.summary ?? 'Destructive command requires approval',
           detail: cmd,
           riskLevel: ToolRiskLevel.destructive,
         );
       }
-      if (policy.requireApprovalForInstallOrPrivileged &&
-          _installOrPrivilegedPattern.hasMatch(cmd)) {
-        return ToolApprovalRequest(
-          id: _uuid.v4(),
-          toolName: call.name,
-          summary: 'Install or privileged command requires approval',
-          detail: cmd,
-          riskLevel: ToolRiskLevel.medium,
-        );
+      if (cls.riskLevel == ToolRiskLevel.sensitive) {
+        if (cls.isInstallOrPrivileged) {
+          if (policy.requireApprovalForInstallOrPrivileged) {
+            return ToolApprovalRequest(
+              id: _uuid.v4(),
+              toolName: call.name,
+              summary: cls.summary ??
+                  'Install or privileged command requires approval',
+              detail: cmd,
+              riskLevel: ToolRiskLevel.sensitive,
+            );
+          }
+        } else {
+          // External mutations (POST/PUT/DELETE), publishing, git push, SSH,
+          // and external communications ALWAYS require approval even when
+          // routine external read access (`allowExternalNetwork`) is granted.
+          return ToolApprovalRequest(
+            id: _uuid.v4(),
+            toolName: call.name,
+            summary: cls.summary ?? 'Sensitive command requires approval',
+            detail: cmd,
+            riskLevel: ToolRiskLevel.sensitive,
+          );
+        }
       }
-      if (policy.requireApprovalForNetwork &&
-          _networkCmdPattern.hasMatch(cmd)) {
+      // External read-only HTTP GET only prompts when network approval is
+      // enabled AND web/external access was not already granted.
+      if (cls.riskLevel == ToolRiskLevel.readOnly &&
+          cls.isExternalNetwork &&
+          policy.requireApprovalForNetwork &&
+          !policy.allowWebSearch) {
         return ToolApprovalRequest(
           id: _uuid.v4(),
           toolName: call.name,
-          summary: 'Network command requires approval',
+          summary: 'External network read requires approval',
           detail: cmd,
-          riskLevel: ToolRiskLevel.medium,
+          riskLevel: ToolRiskLevel.readOnly,
         );
       }
     }
     if ((call.name == 'web_search' || call.name == 'fetch_url') &&
-        policy.requireApprovalForNetwork) {
+        policy.requireApprovalForNetwork &&
+        !policy.allowWebSearch) {
       return ToolApprovalRequest(
         id: _uuid.v4(),
         toolName: call.name,
@@ -576,7 +600,7 @@ class PlaygroundToolExecutor {
         detail: call.name == 'fetch_url'
             ? 'URL: ${call.arguments['url']}'
             : 'Query: ${call.arguments['query']}',
-        riskLevel: ToolRiskLevel.medium,
+        riskLevel: ToolRiskLevel.readOnly,
       );
     }
     return null;
@@ -963,9 +987,60 @@ class PlaygroundToolExecutor {
           ),
         );
         final hits = <Map<String, dynamic>>[];
+        const excludedDirs = <String>{
+          '.git',
+          'build',
+          '.dart_tool',
+          'node_modules',
+          '.venv',
+          'venv',
+          'runtimes',
+          '__pycache__',
+        };
+        const binaryExts = <String>{
+          '.png',
+          '.jpg',
+          '.jpeg',
+          '.gif',
+          '.webp',
+          '.ico',
+          '.exe',
+          '.dll',
+          '.so',
+          '.dylib',
+          '.onnx',
+          '.bin',
+          '.safetensors',
+          '.gguf',
+          '.zip',
+          '.gz',
+          '.tar',
+          '.7z',
+          '.pdf',
+          '.wav',
+          '.mp3',
+          '.mp4',
+          '.m4a',
+          '.db',
+          '.sqlite',
+        };
+        final sep = Platform.pathSeparator;
+        final deadline = DateTime.now().add(const Duration(seconds: 8));
+        var scannedFiles = 0;
+        var truncated = false;
         if (await rootDir.exists()) {
           await for (final ent in rootDir.list(recursive: true, followLinks: false)) {
+            if (DateTime.now().isAfter(deadline) || scannedFiles >= 3000) {
+              truncated = true;
+              break;
+            }
             if (ent is! File) continue;
+            final lowerPath = ent.path.toLowerCase();
+            final parts = lowerPath.split(sep);
+            if (parts.any(excludedDirs.contains)) continue;
+            final ext = p.extension(lowerPath);
+            if (binaryExts.contains(ext)) continue;
+            scannedFiles++;
             final stat = await ent.stat();
             if (stat.size > 512 * 1024) continue;
             try {
@@ -984,7 +1059,14 @@ class PlaygroundToolExecutor {
             if (hits.length >= 40) break;
           }
         }
-        return (jsonEncode({'matches': hits}), null, null);
+        return (
+          jsonEncode({
+            'matches': hits,
+            if (truncated) 'truncated': true,
+          }),
+          null,
+          null,
+        );
 
       case 'inspect_project_structure':
         final dir = Directory(_resolveWorkspacePath('.'));
@@ -1088,17 +1170,18 @@ class PlaygroundToolExecutor {
             topics.add(t['Text'].toString());
           }
         }
-        return (
-          jsonEncode({
-            'query': q,
-            'heading': ddg['Heading'] ?? '',
-            'abstract': ddg['AbstractText'] ?? '',
-            'url': ddg['AbstractURL'] ?? '',
-            if (topics.isNotEmpty) 'relatedTopics': topics,
-          }),
-          null,
-          null,
+        final rawSearchPayload = jsonEncode({
+          'query': q,
+          'heading': ddg['Heading'] ?? '',
+          'abstract': ddg['AbstractText'] ?? '',
+          'url': ddg['AbstractURL'] ?? '',
+          if (topics.isNotEmpty) 'relatedTopics': topics,
+        });
+        final guarded = PromptInjectionGuard.wrapUntrustedPayload(
+          source: 'web_search:$q',
+          content: rawSearchPayload,
         );
+        return (guarded.wrapped, null, null);
 
       case 'fetch_url':
         final rawUrl = (call.arguments['url']?.toString() ?? '').trim();
@@ -1106,47 +1189,53 @@ class PlaygroundToolExecutor {
         if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
           throw Exception('fetch_url requires a valid http:// or https:// URL.');
         }
-        final res = await _dio.get<String>(
+        final res = await _dio.get<ResponseBody>(
           rawUrl,
           cancelToken: cancelToken,
           options: Options(
-            responseType: ResponseType.plain,
+            responseType: ResponseType.stream,
             receiveTimeout: const Duration(seconds: 20),
             headers: const {'User-Agent': 'ANTIC-Agent/1.0'},
           ),
         );
-        final body = res.data ?? '';
+        const maxFetchBytes = 512 * 1024;
+        final rawBytes = <int>[];
+        final bodyStream = res.data?.stream;
+        if (bodyStream != null) {
+          await for (final chunk in bodyStream) {
+            final remaining = maxFetchBytes - rawBytes.length;
+            if (remaining <= 0) break;
+            if (chunk.length <= remaining) {
+              rawBytes.addAll(chunk);
+            } else {
+              rawBytes.addAll(chunk.sublist(0, remaining));
+              break;
+            }
+          }
+        }
+        final body = utf8.decode(rawBytes, allowMalformed: true);
         final titleMatch = RegExp(
           r'<title[^>]*>([\s\S]*?)</title>',
           caseSensitive: false,
         ).firstMatch(body);
         final title =
             titleMatch?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
-        final stripped = body
-            .replaceAll(
-              RegExp(r'<script[\s\S]*?</script>', caseSensitive: false),
-              ' ',
-            )
-            .replaceAll(
-              RegExp(r'<style[\s\S]*?</style>', caseSensitive: false),
-              ' ',
-            )
-            .replaceAll(RegExp(r'<[^>]+>'), ' ')
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-        final excerpt = stripped.length > 10000
-            ? '${stripped.substring(0, 10000)}…'
-            : stripped;
-        return (
-          jsonEncode({
-            'url': rawUrl,
-            'status': res.statusCode,
-            'title': title,
-            'text': excerpt,
-          }),
-          null,
-          null,
+        final cleaned = PromptInjectionGuard.extractAndCleanHtml(body);
+        final excerpt = cleaned.visibleText.length > 10000
+            ? '${cleaned.visibleText.substring(0, 10000)}…'
+            : cleaned.visibleText;
+        final rawWebPayload = jsonEncode({
+          'url': rawUrl,
+          'status': res.statusCode,
+          'title': title,
+          'text': excerpt,
+        });
+        final guarded = PromptInjectionGuard.wrapUntrustedPayload(
+          source: 'web:$rawUrl',
+          content: rawWebPayload,
+          hiddenHtmlText: cleaned.hiddenText,
         );
+        return (guarded.wrapped, null, null);
 
       default:
         throw Exception('Unknown tool: "${call.name}".');
@@ -1887,11 +1976,14 @@ class PlaygroundAgenticRunner {
     return null;
   }
 
+  static final RegExp _liveThinkTagRe = RegExp(
+    r'<think>([\s\S]*?)</think>',
+    caseSensitive: false,
+  );
+
   static ({String thinking, String body}) _splitLiveThink(String raw) {
-    final matches = RegExp(
-      r'<think>([\s\S]*?)</think>',
-      caseSensitive: false,
-    ).allMatches(raw);
+    if (!raw.contains('<')) return (thinking: '', body: raw);
+    final matches = _liveThinkTagRe.allMatches(raw);
     if (matches.isEmpty) {
       final openIdx = raw.toLowerCase().indexOf('<think>');
       if (openIdx != -1) {
@@ -1910,9 +2002,7 @@ class PlaygroundAgenticRunner {
         buf.write(t);
       }
     }
-    final body = raw
-        .replaceAll(RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false), '')
-        .trim();
+    final body = raw.replaceAll(_liveThinkTagRe, '').trim();
     return (thinking: buf.toString(), body: body);
   }
 

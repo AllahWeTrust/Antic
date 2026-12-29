@@ -5,6 +5,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../theme/antic_colors.dart';
+
 /// App-wide `PageUp` / `PageDown` keyboard scroll host.
 ///
 /// Mount once inside `MaterialApp.builder` so **every** vertical scrollable
@@ -509,6 +511,59 @@ class _KeyboardScrollDispatcher {
 /// reliably scroll by ~85% of the viewport height — even when focus is inside
 /// a `SelectionArea`, button, or chat `TextField`, or when holding the key down
 /// (`KeyRepeatEvent`).
+/// Global bi-directional wheel-scroll ownership arbiter matching Antigravity:
+/// - While scrolling a **parent** container (e.g. chat), if a nested scrollable
+///   (Plan card, Work-Phase timeline, Thinking box) scrolls underneath the
+///   stationary cursor, the parent keeps wheel ownership until the user moves
+///   the cursor `>= 14px`.
+/// - While scrolling a **nested child**, hitting its top/bottom edge keeps
+///   wheel ownership locked to the child (never leaking to the parent) until
+///   the user moves the cursor `>= 14px`.
+abstract final class AnticWheelScrollArbiter {
+  static const double unlockDistance = 14.0;
+  static ScrollController? _owner;
+  static Offset? _lockedAt;
+
+  static void onPointerMoved(Offset globalPos) {
+    final anchor = _lockedAt;
+    if (anchor != null && (globalPos - anchor).distance >= unlockDistance) {
+      _owner = null;
+      _lockedAt = null;
+    }
+  }
+
+  static void releaseIfOwner(ScrollController ctrl) {
+    if (identical(_owner, ctrl)) {
+      _owner = null;
+      _lockedAt = null;
+    }
+  }
+
+  /// Returns the currently owning [ScrollController] if a *different* mounted
+  /// scrollable owns wheel input within [unlockDistance] of [globalPos].
+  static ScrollController? otherOwnerAt(
+    ScrollController candidate,
+    Offset globalPos,
+  ) {
+    onPointerMoved(globalPos);
+    final o = _owner;
+    if (o == null || identical(o, candidate)) return null;
+    if (!o.hasClients) {
+      _owner = null;
+      _lockedAt = null;
+      return null;
+    }
+    return o;
+  }
+
+  static bool isOwner(ScrollController ctrl) => identical(_owner, ctrl);
+
+  static void claim(ScrollController ctrl, Offset globalPos) {
+    _owner = ctrl;
+    _lockedAt = globalPos;
+  }
+}
+
 class AnticKeyboardScrollScope extends StatefulWidget {
   const AnticKeyboardScrollScope({
     super.key,
@@ -752,27 +807,54 @@ class _AnticInfiniteScrollListState extends State<AnticInfiniteScrollList> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerHover: (e) {
+        AnticWheelScrollArbiter.onPointerMoved(e.position);
         final anchor = _wheelLockedAt;
-        if (anchor != null && (e.position - anchor).distance >= 6.0) {
+        if (anchor != null &&
+            (e.position - anchor).distance >=
+                AnticWheelScrollArbiter.unlockDistance) {
           _wheelLockedAt = null;
         }
       },
       onPointerMove: (e) {
+        AnticWheelScrollArbiter.onPointerMoved(e.position);
         final anchor = _wheelLockedAt;
-        if (anchor != null && (e.position - anchor).distance >= 6.0) {
+        if (anchor != null &&
+            (e.position - anchor).distance >=
+                AnticWheelScrollArbiter.unlockDistance) {
           _wheelLockedAt = null;
         }
       },
       onPointerSignal: (event) {
         if (event is! PointerScrollEvent || !_ctrl.hasClients) return;
+        final dy = event.scrollDelta.dy;
+        if (dy == 0) return;
+        final other = AnticWheelScrollArbiter.otherOwnerAt(_ctrl, event.position);
+        if (other != null) {
+          GestureBinding.instance.pointerSignalResolver.register(event, (ev) {
+            if (ev is! PointerScrollEvent || !other.hasClients) return;
+            final cur = other.position;
+            final target = (cur.pixels + ev.scrollDelta.dy).clamp(
+              cur.minScrollExtent,
+              cur.maxScrollExtent,
+            );
+            if ((target - cur.pixels).abs() > 0.1) {
+              other.jumpTo(target);
+            }
+          });
+          return;
+        }
         final pos = _ctrl.position;
         if (pos.maxScrollExtent <= pos.minScrollExtent) return;
-        final dy = event.scrollDelta.dy;
         final atTop = pos.pixels <= pos.minScrollExtent + 0.5;
         final atBottom = pos.pixels >= pos.maxScrollExtent - 0.5 && !_hasMore;
         final canInner = (dy < 0 && !atTop) || (dy > 0 && !atBottom);
-        if (!canInner && _wheelLockedAt == null) return;
+        if (!canInner &&
+            _wheelLockedAt == null &&
+            !AnticWheelScrollArbiter.isOwner(_ctrl)) {
+          return;
+        }
         _wheelLockedAt = event.position;
+        AnticWheelScrollArbiter.claim(_ctrl, event.position);
         GestureBinding.instance.pointerSignalResolver.register(event, (ev) {
           if (ev is! PointerScrollEvent || !_ctrl.hasClients) return;
           final cur = _ctrl.position;
@@ -972,6 +1054,109 @@ class _AnticInfiniteGridViewState extends State<AnticInfiniteGridView> {
         gridDelegate: widget.gridDelegate,
         itemCount: displayed,
         itemBuilder: widget.itemBuilder,
+      ),
+    );
+  }
+}
+
+/// Bounded infinite-scroll container for item lists embedded inside settings
+/// or configuration panels (Skills, Tools, MCP Servers, Knowledge, Triggers,
+/// Memories, Speech Connections, API Tokens, etc.).
+///
+/// Separates dynamic item lists into their own visually distinct, bordered
+/// scrollable viewport with [AnticInfiniteScrollList] pagination and
+/// bi-directional 14px wheel-scroll arbitration so long lists never flood or
+/// hijack the outer settings scroll.
+class AnticBoundedListContainer extends StatelessWidget {
+  const AnticBoundedListContainer({
+    super.key,
+    required this.itemCount,
+    required this.itemBuilder,
+    this.maxHeight = 360.0,
+    this.minHeight = 96.0,
+    this.estimatedItemHeight = 76.0,
+    this.pageSize = 25,
+    this.cacheExtent = 220.0,
+    this.padding = const EdgeInsets.all(8),
+    this.separatorBuilder,
+    this.showScrollbar = true,
+  });
+
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final double maxHeight;
+  final double minHeight;
+  final double estimatedItemHeight;
+  final int pageSize;
+  final double cacheExtent;
+  final EdgeInsetsGeometry padding;
+  final IndexedWidgetBuilder? separatorBuilder;
+  final bool showScrollbar;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolvedHeight =
+        (itemCount * estimatedItemHeight + 18.0).clamp(minHeight, maxHeight);
+    return Container(
+      height: resolvedHeight,
+      decoration: BoxDecoration(
+        color: AnticColors.obsidian.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AnticColors.hairline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: AnticInfiniteScrollList(
+        itemCount: itemCount,
+        itemBuilder: itemBuilder,
+        separatorBuilder: separatorBuilder,
+        pageSize: pageSize,
+        cacheExtent: cacheExtent,
+        padding: padding,
+        showScrollbar: showScrollbar,
+        trapNestedWheel: true,
+      ),
+    );
+  }
+}
+
+/// Shows a crisp interactive [Scrollbar] immediately whenever the cursor
+/// hovers inside a nested scrollable container so the user always knows it
+/// is scrollable even before scrolling.
+class AnticHoverScrollbar extends StatefulWidget {
+  const AnticHoverScrollbar({
+    super.key,
+    required this.controller,
+    required this.child,
+    this.alwaysVisible = false,
+  });
+
+  final ScrollController controller;
+  final Widget child;
+  final bool alwaysVisible;
+
+  @override
+  State<AnticHoverScrollbar> createState() => _AnticHoverScrollbarState();
+}
+
+class _AnticHoverScrollbarState extends State<AnticHoverScrollbar> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (_) {
+        if (!_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: Scrollbar(
+        controller: widget.controller,
+        thumbVisibility: widget.alwaysVisible || _hovered,
+        interactive: true,
+        thickness: 5,
+        radius: const Radius.circular(4),
+        child: widget.child,
       ),
     );
   }

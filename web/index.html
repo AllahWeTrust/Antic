@@ -54,6 +54,13 @@
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
   <script>
+    // Suppress browser's native Ctrl+F bar (useless on CanvasKit <canvas>)
+    // so ANTIC's in-app Ctrl+F chat find bar handles it cleanly.
+    window.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+      }
+    });
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.getRegistrations().then(function (regs) {
         if (regs.length > 0) {

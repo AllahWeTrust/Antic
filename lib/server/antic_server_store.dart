@@ -97,7 +97,8 @@ class SqliteServerStore implements AnticServerStore {
     }
     final db = sq.sqlite3.open(dbPath);
     db.execute('PRAGMA journal_mode = WAL;');
-    db.execute('PRAGMA busy_timeout = 5000;');
+    db.execute('PRAGMA synchronous = NORMAL;');
+    db.execute('PRAGMA busy_timeout = 1000;');
     db.execute('PRAGMA foreign_keys = ON;');
     db.execute('''
       CREATE TABLE IF NOT EXISTS server_users (

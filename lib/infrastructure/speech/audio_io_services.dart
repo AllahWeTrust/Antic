@@ -760,6 +760,31 @@ public class AnticWaveRecorder {
     }
   }
 
+  /// Returns a non-destructive WAV snapshot of the PCM audio captured so far
+  /// during an active recording session (used for live interim Whisper/STT
+  /// dictation preview while the user is still speaking).
+  Future<Uint8List> snapshotCurrentWavBytes() async {
+    if (!_isRecording) return Uint8List(0);
+    if (!kIsWeb && Platform.isLinux && _linuxPcm != null) {
+      final raw = _linuxPcm!.toBytes();
+      if (raw.length < 16000) return Uint8List(0);
+      return _wrapPcm16MonoWav(raw);
+    }
+    final file = _recordingFile;
+    if (!kIsWeb && file != null) {
+      final pcmFile = File('${file.path}.pcm');
+      try {
+        if (await pcmFile.exists()) {
+          final raw = await pcmFile.readAsBytes();
+          if (raw.length >= 16000) {
+            return _wrapPcm16MonoWav(raw);
+          }
+        }
+      } catch (_) {}
+    }
+    return Uint8List(0);
+  }
+
   Future<Uint8List> stopRecording() async {
     if (!_isRecording) return Uint8List(0);
     _isRecording = false;

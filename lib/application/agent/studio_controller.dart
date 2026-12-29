@@ -8,6 +8,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../domain/agent/agent.dart';
 import '../../domain/agent/agent_repository.dart';
+import '../../domain/agent/agent_trigger.dart';
 import '../../domain/agent/agent_types.dart';
 import '../../domain/model/interaction_contract.dart';
 import '../../domain/workspace/deployment.dart';
@@ -168,6 +169,9 @@ class AgentPanelState {
   );
 
   Map<String, dynamic> toPrefsJson() => {
+    'open': isOpen,
+    'agentId': agentId,
+    'openAgentIds': openAgentIds,
     'tab': activeTab.wireName,
     'dock': dock.wireName,
     'fx': floatingOffset.dx,
@@ -176,13 +180,26 @@ class AgentPanelState {
     'fh': floatingSize.height,
     'dw': dockWidth,
     'dh': dockHeight,
+    'collapsed': collapsed,
+    'maximized': maximized,
   };
 
   static AgentPanelState fromPrefsJson(String? raw) {
     if (raw == null || raw.isEmpty) return const AgentPanelState();
     try {
       final m = jsonDecode(raw) as Map<String, dynamic>;
+      final rawOpenIds = (m['openAgentIds'] as List?)
+              ?.map((e) => e?.toString() ?? '')
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false) ??
+          const <String>[];
+      final restoredAgentId = (m['agentId'] as String?)?.trim();
       return AgentPanelState(
+        isOpen: m['open'] == true &&
+            (rawOpenIds.isNotEmpty ||
+                (restoredAgentId != null && restoredAgentId.isNotEmpty)),
+        agentId: restoredAgentId?.isNotEmpty == true ? restoredAgentId : null,
+        openAgentIds: rawOpenIds,
         activeTab: AgentPanelTab.fromWire(m['tab'] as String?),
         dock: AgentPanelDock.fromWire(m['dock'] as String?),
         floatingOffset: Offset(
@@ -195,6 +212,8 @@ class AgentPanelState {
         ),
         dockWidth: ((m['dw'] as num?)?.toDouble() ?? 440).clamp(260.0, 2400.0),
         dockHeight: ((m['dh'] as num?)?.toDouble() ?? 340).clamp(180.0, 1600.0),
+        collapsed: m['collapsed'] == true,
+        maximized: m['maximized'] == true,
       );
     } catch (_) {
       return const AgentPanelState();
@@ -1039,7 +1058,24 @@ class StudioController extends Notifier<StudioState> {
         relationships: rels,
         thinkingAgentIds: initialThinking,
         customPositions: loadedPositions,
-        agentPanel: AgentPanelState.fromPrefsJson(panelRaw),
+        agentPanel: () {
+          final restored = AgentPanelState.fromPrefsJson(panelRaw);
+          final validIds = agents.map((a) => a.id).toSet();
+          final cleanOpen = restored.openAgentIds
+              .where(validIds.contains)
+              .toList(growable: false);
+          final cleanActive =
+              restored.agentId != null && validIds.contains(restored.agentId)
+                  ? restored.agentId
+                  : (cleanOpen.isNotEmpty ? cleanOpen.first : null);
+          return restored.copyWith(
+            isOpen: restored.isOpen && cleanActive != null,
+            agentId: () => cleanActive,
+            openAgentIds: cleanOpen.isNotEmpty
+                ? cleanOpen
+                : (cleanActive != null ? [cleanActive] : const []),
+          );
+        }(),
         workspaceModels: models.isEmpty ? kDefaultWorkspaceModels : models,
         viewMode: viewRaw == null
             ? state.viewMode
@@ -2256,4 +2292,12 @@ final studioControllerProvider = NotifierProvider.autoDispose
 final agentResourcesProvider = FutureProvider.autoDispose
     .family<AgentResourcesBundle, String>(
       (ref, agentId) => ref.watch(agentRepositoryProvider).loadResources(agentId),
+    );
+
+/// Lazy-loaded per-agent triggers list for sidebar badges & live sync.
+final agentTriggersProvider = FutureProvider.autoDispose
+    .family<List<AgentTrigger>, ({String workspaceId, String agentId})>(
+      (ref, key) => ref
+          .watch(agentTriggerStoreProvider)
+          .listForAgent(key.workspaceId, key.agentId),
     );

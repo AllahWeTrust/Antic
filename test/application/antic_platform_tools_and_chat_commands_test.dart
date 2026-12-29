@@ -1226,8 +1226,8 @@ void main() {
       await tester.pump();
       expect(parentCtrl.offset, 0.0);
 
-      // Slightly move mouse (>= 6px) -> releases lock so next scroll bubbles to parent!
-      final nudged = center + const Offset(12, 0);
+      // Slightly move mouse (>= 14px) -> releases lock so next scroll bubbles to parent!
+      final nudged = center + const Offset(18, 0);
       await mouse.moveTo(nudged);
       await tester.pump();
       await tester.sendEventToBinding(

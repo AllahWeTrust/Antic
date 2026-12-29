@@ -40,9 +40,11 @@ class ManagedRuntimeSection extends ConsumerStatefulWidget {
     this.workspaceId,
     this.deployment = DeploymentType.local,
     this.remoteHostLabel = '',
+    this.showLocalEngines = true,
   });
 
   final String? workspaceId;
+  final bool showLocalEngines;
   final DeploymentType deployment;
   final String remoteHostLabel;
 
@@ -51,12 +53,11 @@ class ManagedRuntimeSection extends ConsumerStatefulWidget {
       _ManagedRuntimeSectionState();
 }
 
+enum _RuntimeDetailTab { versions, hardwareScale, remoteGpu, diagnostics }
+
 class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
   CancelToken? _installCancel;
-  bool _showDiagnostics = false;
-  bool _showVersionPicker = false;
-  bool _showHardwareScale = false;
-  bool _showRemoteGpu = false;
+  _RuntimeDetailTab? _activeTab;
   bool _connectingRemote = false;
   String? _remoteGpuMessage;
   final _remoteUrlCtrl = TextEditingController();
@@ -917,12 +918,13 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              if (_canMutate && !rt.status.isInstalled && !isBusy)
+              if (_canMutate && !rt.status.isInstalled)
                 AnticButton(
                   key: const ValueKey('managed-rt-install-btn'),
                   label: 'Install Runtime',
                   icon: Icons.download_rounded,
-                  onPressed: assess?.canRunImageGeneration == true
+                  busy: isBusy && !rt.checkingUpdates,
+                  onPressed: (!isBusy && assess?.canRunImageGeneration == true)
                       ? () => _installOrRepair(repair: false)
                       : null,
                 ),
@@ -959,54 +961,6 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   variant: AnticButtonVariant.ghost,
                   onPressed: rt.checkingUpdates ? null : _checkUpdates,
                 ),
-              if (_canMutate)
-                AnticButton(
-                  key: const ValueKey('managed-rt-versions-btn'),
-                  label: _showVersionPicker ? 'Hide Versions' : 'Versions',
-                  icon: Icons.tune_rounded,
-                  variant: AnticButtonVariant.ghost,
-                  onPressed: () {
-                    final opening = !_showVersionPicker;
-                    setState(() => _showVersionPicker = opening);
-                    if (opening && rt.availableVersions.isEmpty) {
-                      _checkUpdates();
-                    }
-                  },
-                ),
-              if (_canMutate)
-                AnticButton(
-                  key: const ValueKey('managed-rt-hw-scale-btn'),
-                  label: _showHardwareScale
-                      ? 'Hide Hardware Scale'
-                      : (rt.hardwareScale.hasOverrides
-                          ? 'Hardware Scale (Custom)'
-                          : 'Hardware Scale'),
-                  icon: Icons.speed_rounded,
-                  variant: AnticButtonVariant.ghost,
-                  onPressed: () =>
-                      setState(() => _showHardwareScale = !_showHardwareScale),
-                ),
-              if (_canMutate)
-                AnticButton(
-                  key: const ValueKey('managed-rt-remote-gpu-btn'),
-                  label: _showRemoteGpu
-                      ? 'Hide Remote GPU'
-                      : (rt.isUsingRemoteWorker
-                          ? 'Remote GPU (Connected)'
-                          : 'Remote GPU'),
-                  icon: Icons.cloud_outlined,
-                  variant: AnticButtonVariant.ghost,
-                  onPressed: () {
-                    final opening = !_showRemoteGpu;
-                    if (opening &&
-                        _remoteUrlCtrl.text.isEmpty &&
-                        rt.remoteWorkerUrl.isNotEmpty) {
-                      _remoteUrlCtrl.text = rt.remoteWorkerUrl;
-                      _remoteKeyCtrl.text = rt.remoteWorkerApiKey;
-                    }
-                    setState(() => _showRemoteGpu = opening);
-                  },
-                ),
               if (_canMutate &&
                   (rt.status == ManagedRuntimeStatus.degraded ||
                       rt.status == ManagedRuntimeStatus.error ||
@@ -1024,18 +978,92 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   variant: AnticButtonVariant.ghost,
                   onPressed: _uninstallRuntime,
                 ),
-              AnticButton(
-                label: _showDiagnostics ? 'Hide Diagnostics' : 'Diagnostics',
-                icon: Icons.terminal_rounded,
-                variant: AnticButtonVariant.ghost,
-                onPressed: () =>
-                    setState(() => _showDiagnostics = !_showDiagnostics),
-              ),
             ],
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: AnticColors.obsidian.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(AnticRadii.control),
+              border: Border.all(color: AnticColors.hairline),
+            ),
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                if (_canMutate)
+                  _RuntimeSwitchPill(
+                    key: const ValueKey('managed-rt-versions-btn'),
+                    label: 'Versions',
+                    icon: Icons.tune_rounded,
+                    active: _activeTab == _RuntimeDetailTab.versions,
+                    onTap: () {
+                      final opening = _activeTab != _RuntimeDetailTab.versions;
+                      setState(
+                        () => _activeTab =
+                            opening ? _RuntimeDetailTab.versions : null,
+                      );
+                      if (opening && rt.availableVersions.isEmpty) {
+                        _checkUpdates();
+                      }
+                    },
+                  ),
+                if (_canMutate)
+                  _RuntimeSwitchPill(
+                    key: const ValueKey('managed-rt-hw-scale-btn'),
+                    label: rt.hardwareScale.hasOverrides
+                        ? 'Hardware Scale (Custom)'
+                        : 'Hardware Scale',
+                    icon: Icons.speed_rounded,
+                    active: _activeTab == _RuntimeDetailTab.hardwareScale,
+                    onTap: () => setState(
+                      () => _activeTab =
+                          _activeTab == _RuntimeDetailTab.hardwareScale
+                              ? null
+                              : _RuntimeDetailTab.hardwareScale,
+                    ),
+                  ),
+                if (_canMutate)
+                  _RuntimeSwitchPill(
+                    key: const ValueKey('managed-rt-remote-gpu-btn'),
+                    label: rt.isUsingRemoteWorker
+                        ? 'Remote GPU (Connected)'
+                        : 'Remote GPU',
+                    icon: Icons.cloud_outlined,
+                    active: _activeTab == _RuntimeDetailTab.remoteGpu,
+                    onTap: () {
+                      final opening = _activeTab != _RuntimeDetailTab.remoteGpu;
+                      if (opening &&
+                          _remoteUrlCtrl.text.isEmpty &&
+                          rt.remoteWorkerUrl.isNotEmpty) {
+                        _remoteUrlCtrl.text = rt.remoteWorkerUrl;
+                        _remoteKeyCtrl.text = rt.remoteWorkerApiKey;
+                      }
+                      setState(
+                        () => _activeTab =
+                            opening ? _RuntimeDetailTab.remoteGpu : null,
+                      );
+                    },
+                  ),
+                _RuntimeSwitchPill(
+                  key: const ValueKey('managed-rt-diagnostics-btn'),
+                  label: 'Diagnostics',
+                  icon: Icons.terminal_rounded,
+                  active: _activeTab == _RuntimeDetailTab.diagnostics,
+                  onTap: () => setState(
+                    () => _activeTab =
+                        _activeTab == _RuntimeDetailTab.diagnostics
+                            ? null
+                            : _RuntimeDetailTab.diagnostics,
+                  ),
+                ),
+              ],
+            ),
           ),
 
           // Expandable Runtime Package Version Picker
-          if (_showVersionPicker) ...[
+          if (_activeTab == _RuntimeDetailTab.versions) ...[
             const SizedBox(height: 10),
             const Divider(height: 1),
             const SizedBox(height: 8),
@@ -1138,7 +1166,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
           ],
 
           // Expandable Hardware Scale Configuration
-          if (_showHardwareScale) ...[
+          if (_activeTab == _RuntimeDetailTab.hardwareScale) ...[
             const SizedBox(height: 10),
             const Divider(height: 1),
             const SizedBox(height: 8),
@@ -1287,7 +1315,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
           ],
 
           // Expandable Remote GPU Worker Connection
-          if (_showRemoteGpu) ...[
+          if (_activeTab == _RuntimeDetailTab.remoteGpu) ...[
             const SizedBox(height: 10),
             const Divider(height: 1),
             const SizedBox(height: 8),
@@ -1383,7 +1411,7 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
           ],
 
           // Expandable Developer Diagnostics
-          if (_showDiagnostics) ...[
+          if (_activeTab == _RuntimeDetailTab.diagnostics) ...[
             const SizedBox(height: 10),
             const Divider(height: 1),
             const SizedBox(height: 8),
@@ -1420,12 +1448,14 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
                   border: Border.all(color: AnticColors.hairline),
                 ),
                 child: SingleChildScrollView(
-                  child: SelectableText(
-                    rt.logs.reversed.take(30).toList().reversed.join('\n'),
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontFamily: 'monospace',
-                      color: AnticColors.textSecondary,
+                  child: SelectionContainer.disabled(
+                    child: SelectableText(
+                      rt.logs.reversed.take(30).toList().reversed.join('\n'),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontFamily: 'monospace',
+                        color: AnticColors.textSecondary,
+                      ),
                     ),
                   ),
                 ),
@@ -1435,14 +1465,71 @@ class _ManagedRuntimeSectionState extends ConsumerState<ManagedRuntimeSection> {
         ],
       ),
     ),
-        const SizedBox(height: Gap.md),
-        HostRuntimeSuiteSection(
-          workspaceId: widget.workspaceId,
-          deployment: widget.deployment,
-          remoteHostLabel: widget.remoteHostLabel,
-          initiallyExpanded: true,
-        ),
+        if (widget.showLocalEngines) ...[
+          const SizedBox(height: Gap.md),
+          HostRuntimeSuiteSection(
+            workspaceId: widget.workspaceId,
+            deployment: widget.deployment,
+            remoteHostLabel: widget.remoteHostLabel,
+            initiallyExpanded: true,
+          ),
+        ],
       ],
+    );
+  }
+}
+
+class _RuntimeSwitchPill extends StatelessWidget {
+  const _RuntimeSwitchPill({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(AnticRadii.control - 2),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AnticRadii.control - 2),
+          color: active
+              ? AnticColors.emerald.withValues(alpha: 0.16)
+              : Colors.transparent,
+          border: Border.all(
+            color: active ? AnticColors.emeraldLine : Colors.transparent,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 13.5,
+              color: active ? AnticColors.emerald : AnticColors.textSecondary,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                color: active ? AnticColors.textPrimary : AnticColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

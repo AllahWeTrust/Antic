@@ -82,6 +82,8 @@ class WorkspaceSpeechState {
     this.isRecording = false,
     this.isTranscribing = false,
     this.liveTranscript = '',
+    this.confirmedTranscript = '',
+    this.interimTranscript = '',
     this.detectedSttLanguage = '',
     this.audioLevels = const [],
     this.lastTranscription = '',
@@ -113,6 +115,8 @@ class WorkspaceSpeechState {
   final bool isRecording;
   final bool isTranscribing;
   final String liveTranscript;
+  final String confirmedTranscript;
+  final String interimTranscript;
   final String detectedSttLanguage;
   final List<double> audioLevels;
   final String lastTranscription;
@@ -182,6 +186,8 @@ class WorkspaceSpeechState {
     bool? isRecording,
     bool? isTranscribing,
     String? liveTranscript,
+    String? confirmedTranscript,
+    String? interimTranscript,
     String? detectedSttLanguage,
     List<double>? audioLevels,
     String? lastTranscription,
@@ -213,6 +219,8 @@ class WorkspaceSpeechState {
     isRecording: isRecording ?? this.isRecording,
     isTranscribing: isTranscribing ?? this.isTranscribing,
     liveTranscript: liveTranscript ?? this.liveTranscript,
+    confirmedTranscript: confirmedTranscript ?? this.confirmedTranscript,
+    interimTranscript: interimTranscript ?? this.interimTranscript,
     detectedSttLanguage: detectedSttLanguage ?? this.detectedSttLanguage,
     audioLevels: audioLevels ?? this.audioLevels,
     lastTranscription: lastTranscription ?? this.lastTranscription,
@@ -242,6 +250,10 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
   final LiveWindowsSttSession _liveStt = LiveWindowsSttSession();
   final List<String> _finalChunks = [];
   String _currentPartial = '';
+  Timer? _interimSttTimer;
+  CancelToken? _interimSttCancel;
+  bool _interimSttInFlight = false;
+  int _lastInterimPcmBytes = 0;
   Timer? _vadSilenceTimer;
   Duration _vadSilenceDelay = const Duration(milliseconds: 1600);
   Future<void> Function(String utterance)? _voiceUtteranceCallback;
@@ -298,6 +310,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
       }
     });
     ref.onDispose(() {
+      _stopInterimSttPolling();
       _vadSilenceTimer?.cancel();
       _vadSilenceTimer = null;
       _voiceUtteranceCallback = null;
@@ -1525,15 +1538,27 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
     return parts.join(' ').trim();
   }
 
+  DateTime _lastAudioUiEmit = DateTime.fromMillisecondsSinceEpoch(0);
+  final List<double> _audioLevelBuf = [];
+
   void _pushAudioLevel(double level) {
     if (!ref.mounted || (!state.isRecording && !state.isVoiceSessionActive)) {
       return;
     }
-    final next = [...state.audioLevels, level];
-    if (next.length > 220) {
-      next.removeRange(0, next.length - 220);
+    _audioLevelBuf.add(level);
+    if (_audioLevelBuf.length > 220) {
+      _audioLevelBuf.removeRange(0, _audioLevelBuf.length - 220);
     }
-    state = state.copyWith(audioLevels: next);
+    // Throttle UI state emission to ~20 Hz so 80 Hz waveIn buffers never
+    // freeze Windows Desktop by rebuilding large chat trees every 12ms, while
+    // always flushing when the 220-sample window fills or on the first sample.
+    final nowUi = DateTime.now();
+    if (_audioLevelBuf.length == 1 ||
+        _audioLevelBuf.length == 220 ||
+        nowUi.difference(_lastAudioUiEmit).inMilliseconds >= 48) {
+      _lastAudioUiEmit = nowUi;
+      state = state.copyWith(audioLevels: List<double>.from(_audioLevelBuf));
+    }
 
     if (!state.isVoiceSessionActive || state.voiceSessionMuted) return;
 
@@ -2088,6 +2113,8 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
     state = state.copyWith(
       isRecording: true,
       liveTranscript: '',
+      confirmedTranscript: '',
+      interimTranscript: '',
       audioLevels: const [],
       activeSttMeta: () => initialSttMeta,
       lastError: () => null,
@@ -2110,14 +2137,22 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
           onPartial: (p) {
             _currentPartial = p;
             if (ref.mounted) {
-              state = state.copyWith(liveTranscript: _composeLiveText());
+              state = state.copyWith(
+                liveTranscript: _composeLiveText(),
+                confirmedTranscript: _finalChunks.join(' ').trim(),
+                interimTranscript: _currentPartial.trim(),
+              );
             }
           },
           onFinal: (f) {
             if (f.trim().isNotEmpty) _finalChunks.add(f.trim());
             _currentPartial = '';
             if (ref.mounted) {
-              state = state.copyWith(liveTranscript: _composeLiveText());
+              state = state.copyWith(
+                liveTranscript: _composeLiveText(),
+                confirmedTranscript: _finalChunks.join(' ').trim(),
+                interimTranscript: '',
+              );
             }
           },
           onError: (err) {
@@ -2135,6 +2170,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
           deviceId: state.settings.sttMicrophoneId,
           onLevel: _pushAudioLevel,
           onError: (err) {
+            _stopInterimSttPolling();
             _ownsRecording = false;
             if (ref.mounted) {
               state = state.copyWith(
@@ -2144,8 +2180,11 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
             }
           },
         );
+        // Stream live grayed interim transcription while speaking (Whisper/local/cloud).
+        _startInterimSttPolling(sttConn);
       }
     } catch (e) {
+      _stopInterimSttPolling();
       _ownsRecording = false;
       if (ref.mounted) {
         state = state.copyWith(
@@ -2156,7 +2195,95 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
     }
   }
 
+  void _stopInterimSttPolling() {
+    _interimSttTimer?.cancel();
+    _interimSttTimer = null;
+    try {
+      _interimSttCancel?.cancel('recording_stopped');
+    } catch (_) {}
+    _interimSttCancel = null;
+    _interimSttInFlight = false;
+    _lastInterimPcmBytes = 0;
+  }
+
+  void _startInterimSttPolling(SpeechProviderConnection sttConn) {
+    _stopInterimSttPolling();
+    _interimSttTimer = Timer.periodic(const Duration(milliseconds: 2200), (_) {
+      unawaited(_pollInterimSttOnce(sttConn));
+    });
+  }
+
+  Future<void> _pollInterimSttOnce(SpeechProviderConnection sttConn) async {
+    if (!ref.mounted || !state.isRecording || _interimSttInFlight) return;
+    final wav = await _mic.snapshotCurrentWavBytes();
+    if (!ref.mounted || !state.isRecording) return;
+    // Require at least ~0.5s of new audio since the last interim pass.
+    if (wav.length < 16000 || wav.length <= _lastInterimPcmBytes + 16000) {
+      return;
+    }
+    _interimSttInFlight = true;
+    _lastInterimPcmBytes = wav.length;
+    final cancel = CancelToken();
+    _interimSttCancel = cancel;
+    try {
+      final eff = await _resolveSpeechConnection(sttConn);
+      if (!ref.mounted || !state.isRecording || cancel.isCancelled) return;
+      final res = await _gateway.transcribe(
+        connection: eff.connection,
+        proxyHeaders: eff.headers,
+        cancelToken: cancel,
+        request: AnticSttRequest(
+          audioBytes: wav,
+          language: state.settings.sttLanguage,
+          autoDetectLanguage: state.settings.sttAutoDetect,
+        ),
+      );
+      if (!ref.mounted || !state.isRecording || cancel.isCancelled) return;
+      final txt = res.text.trim();
+      if (txt.isNotEmpty) {
+        // Split stable common word prefix (confirmed -> normal textPrimary)
+        // from newly spoken trailing words (unconfirmed -> gray textMuted).
+        final prevWords = state.liveTranscript
+            .split(RegExp(r'\s+'))
+            .where((w) => w.isNotEmpty)
+            .toList();
+        final newWords = txt
+            .split(RegExp(r'\s+'))
+            .where((w) => w.isNotEmpty)
+            .toList();
+        var common = 0;
+        while (common < prevWords.length &&
+            common < newWords.length &&
+            prevWords[common].toLowerCase() == newWords[common].toLowerCase()) {
+          common++;
+        }
+        final confirmed = common > 0
+            ? newWords.take(common).join(' ')
+            : state.confirmedTranscript;
+        final interim = common > 0
+            ? newWords.skip(common).join(' ')
+            : txt;
+        state = state.copyWith(
+          liveTranscript: txt,
+          confirmedTranscript: confirmed,
+          interimTranscript: interim,
+          detectedSttLanguage: res.detectedLanguage?.trim().isNotEmpty == true
+              ? res.detectedLanguage!.trim()
+              : state.detectedSttLanguage,
+        );
+      }
+    } catch (_) {
+      // Interim preview is best-effort; final stopAndTranscribe() handles errors.
+    } finally {
+      if (identical(_interimSttCancel, cancel)) {
+        _interimSttCancel = null;
+      }
+      _interimSttInFlight = false;
+    }
+  }
+
   Future<void> cancelRecording() async {
+    _stopInterimSttPolling();
     _ownsRecording = false;
     _finalChunks.clear();
     _currentPartial = '';
@@ -2171,6 +2298,8 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
         isRecording: false,
         isTranscribing: false,
         liveTranscript: '',
+        confirmedTranscript: '',
+        interimTranscript: '',
         audioLevels: const [],
       );
     }
@@ -2257,6 +2386,7 @@ class WorkspaceSpeechController extends Notifier<WorkspaceSpeechState> {
     List<String> recentContextLines = const [],
   }) async {
     if (!state.isRecording) return null;
+    _stopInterimSttPolling();
 
     // If real-time streaming STT was active, finalize and run post-utterance check.
     if (_liveStt.isActive) {

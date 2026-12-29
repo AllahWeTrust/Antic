@@ -52,6 +52,45 @@ class AnticChatActionEvent {
 
 typedef AnticChatActionCallback = void Function(AnticChatActionEvent event);
 
+/// Splits [text] into [InlineSpan]s highlighting every case-insensitive
+/// occurrence of [query] (used by the in-app `Ctrl+F` find bar).
+List<InlineSpan> anticHighlightTextSpans(
+  String text,
+  String? query, {
+  TextStyle? baseStyle,
+}) {
+  final q = (query ?? '').trim();
+  if (q.isEmpty || text.isEmpty) {
+    return [TextSpan(text: text, style: baseStyle)];
+  }
+  final lowerText = text.toLowerCase();
+  final lowerQ = q.toLowerCase();
+  final spans = <InlineSpan>[];
+  var cursor = 0;
+  while (cursor < text.length) {
+    final idx = lowerText.indexOf(lowerQ, cursor);
+    if (idx < 0) {
+      spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+      break;
+    }
+    if (idx > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, idx), style: baseStyle));
+    }
+    spans.add(
+      TextSpan(
+        text: text.substring(idx, idx + q.length),
+        style: (baseStyle ?? const TextStyle()).copyWith(
+          backgroundColor: const Color(0x66F59E0B),
+          color: AnticColors.textPrimary,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+    cursor = idx + q.length;
+  }
+  return spans;
+}
+
 /// Shared Rich Message Renderer used in BOTH Model Playground and Agent Chat.
 /// Renders Markdown (headings, lists, inline bold/italic/code, blockquotes &
 /// callouts, tables), syntax-styled fenced code blocks with 1-click copy, and
@@ -63,11 +102,13 @@ class RichMessageRenderer extends StatelessWidget {
     required this.content,
     this.baseFontSize = 13.0,
     this.onAction,
+    this.highlightQuery,
   });
 
   final String content;
   final double baseFontSize;
   final AnticChatActionCallback? onAction;
+  final String? highlightQuery;
 
   @override
   Widget build(BuildContext context) {
@@ -251,7 +292,9 @@ class RichMessageRenderer extends StatelessWidget {
             border: Border.all(color: AnticColors.hairline),
           ),
           child: Table(
-            defaultColumnWidth: const IntrinsicColumnWidth(),
+            defaultColumnWidth: rows.length > 20
+                ? const FixedColumnWidth(180)
+                : const IntrinsicColumnWidth(),
             border: TableBorder.symmetric(
               inside: BorderSide(color: AnticColors.hairline),
             ),
@@ -263,7 +306,9 @@ class RichMessageRenderer extends StatelessWidget {
                         ? AnticColors.surfaceInput
                         : (r.isOdd
                               ? Colors.transparent
-                              : AnticColors.surfaceInput.withValues(alpha: 0.35)),
+                              : AnticColors.surfaceInput.withValues(
+                                  alpha: 0.35,
+                                )),
                   ),
                   children: [
                     for (var c = 0; c < colCount; c++)
@@ -311,11 +356,12 @@ class RichMessageRenderer extends StatelessWidget {
       final badge = decoded['badge']?.toString() ?? '';
       final body = decoded['body']?.toString() ?? '';
       final editable = decoded['editable'] == true;
-      final fields = (decoded['fields'] as List<dynamic>? ??
-              decoded['items'] as List<dynamic>? ??
-              const [])
-          .whereType<Map<String, dynamic>>()
-          .toList(growable: false);
+      final fields =
+          (decoded['fields'] as List<dynamic>? ??
+                  decoded['items'] as List<dynamic>? ??
+                  const [])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
       final checkboxes = (decoded['checkboxes'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList(growable: false);
@@ -420,10 +466,7 @@ class RichMessageRenderer extends StatelessWidget {
               const SizedBox(height: 2),
               Text(
                 subtitle,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: AnticColors.textMuted,
-                ),
+                style: TextStyle(fontSize: 11.5, color: AnticColors.textMuted),
               ),
             ],
             if (body.isNotEmpty) ...[
@@ -484,13 +527,10 @@ class RichMessageRenderer extends StatelessWidget {
           .whereType<Map<String, dynamic>>()
           .toList(growable: false);
       if (data.isEmpty) return null;
-      final maxVal = data.fold<double>(
-        0.0001,
-        (acc, d) {
-          final v = (d['value'] as num?)?.toDouble() ?? 0.0;
-          return v > acc ? v : acc;
-        },
-      );
+      final maxVal = data.fold<double>(0.0001, (acc, d) {
+        final v = (d['value'] as num?)?.toDouble() ?? 0.0;
+        return v > acc ? v : acc;
+      });
       return Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
@@ -542,9 +582,9 @@ class RichMessageRenderer extends StatelessWidget {
                       borderRadius: BorderRadius.circular(4),
                       child: LinearProgressIndicator(
                         minHeight: 7,
-                        value: (((d['value'] as num?)?.toDouble() ?? 0.0) /
-                                maxVal)
-                            .clamp(0.0, 1.0),
+                        value:
+                            (((d['value'] as num?)?.toDouble() ?? 0.0) / maxVal)
+                                .clamp(0.0, 1.0),
                         backgroundColor: AnticColors.surfaceInput,
                         color: AnticColors.emerald,
                       ),
@@ -561,31 +601,43 @@ class RichMessageRenderer extends StatelessWidget {
     }
   }
 
+  static final _inlinePattern = RegExp(r'(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)');
+  static final _headingRe = RegExp(r'^(#{1,3})\s+(.+)$');
+  static final _tableSepRe = RegExp(r'^\|?[\s:\-|]+\|?$');
+  static final _calloutTagRe = RegExp(
+    r'^\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]\s*',
+    caseSensitive: false,
+  );
+  static final _bulletRe = RegExp(r'^[-*+]\s+(.+)$');
+  static final _numListRe = RegExp(r'^(\d+\.)\s+(.+)$');
+  static final _paraBreakRe = RegExp(r'^([-*+]|\d+\.)\s+');
+
   TextSpan _parseInline(
     String text, {
     required double baseSize,
     bool bold = false,
   }) {
     final spans = <InlineSpan>[];
-    final pattern = RegExp(
-      r'(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)',
-    );
     var idx = 0;
-    for (final m in pattern.allMatches(text)) {
+    for (final m in _inlinePattern.allMatches(text)) {
       if (m.start > idx) {
-        spans.add(
-          TextSpan(
-            text: text.substring(idx, m.start),
-            style: bold ? const TextStyle(fontWeight: FontWeight.w700) : null,
+        spans.addAll(
+          anticHighlightTextSpans(
+            text.substring(idx, m.start),
+            highlightQuery,
+            baseStyle: bold
+                ? const TextStyle(fontWeight: FontWeight.w700)
+                : null,
           ),
         );
       }
       final token = m.group(0)!;
       if (token.startsWith('`') && token.endsWith('`')) {
-        spans.add(
-          TextSpan(
-            text: ' ${token.substring(1, token.length - 1)} ',
-            style: TextStyle(
+        spans.addAll(
+          anticHighlightTextSpans(
+            ' ${token.substring(1, token.length - 1)} ',
+            highlightQuery,
+            baseStyle: TextStyle(
               fontFamily: 'monospace',
               fontSize: baseSize - 0.8,
               color: AnticColors.softEmerald,
@@ -594,27 +646,30 @@ class RichMessageRenderer extends StatelessWidget {
           ),
         );
       } else if (token.startsWith('**') && token.endsWith('**')) {
-        spans.add(
-          TextSpan(
-            text: token.substring(2, token.length - 2),
-            style: const TextStyle(fontWeight: FontWeight.w700),
+        spans.addAll(
+          anticHighlightTextSpans(
+            token.substring(2, token.length - 2),
+            highlightQuery,
+            baseStyle: const TextStyle(fontWeight: FontWeight.w700),
           ),
         );
       } else if (token.startsWith('*') && token.endsWith('*')) {
-        spans.add(
-          TextSpan(
-            text: token.substring(1, token.length - 1),
-            style: const TextStyle(fontStyle: FontStyle.italic),
+        spans.addAll(
+          anticHighlightTextSpans(
+            token.substring(1, token.length - 1),
+            highlightQuery,
+            baseStyle: const TextStyle(fontStyle: FontStyle.italic),
           ),
         );
       }
       idx = m.end;
     }
     if (idx < text.length) {
-      spans.add(
-        TextSpan(
-          text: text.substring(idx),
-          style: bold ? const TextStyle(fontWeight: FontWeight.w700) : null,
+      spans.addAll(
+        anticHighlightTextSpans(
+          text.substring(idx),
+          highlightQuery,
+          baseStyle: bold ? const TextStyle(fontWeight: FontWeight.w700) : null,
         ),
       );
     }
@@ -651,7 +706,7 @@ class RichMessageRenderer extends StatelessWidget {
       }
 
       // Markdown heading
-      final hMatch = RegExp(r'^(#{1,3})\s+(.+)$').firstMatch(trimmed);
+      final hMatch = _headingRe.firstMatch(trimmed);
       if (hMatch != null) {
         out.add(
           _MdBlock(
@@ -667,7 +722,7 @@ class RichMessageRenderer extends StatelessWidget {
       // Markdown table (header + separator |---|---|)
       if (trimmed.startsWith('|') &&
           i + 1 < lines.length &&
-          RegExp(r'^\|?[\s:\-|]+\|?$').hasMatch(lines[i + 1].trim()) &&
+          _tableSepRe.hasMatch(lines[i + 1].trim()) &&
           lines[i + 1].contains('-')) {
         final rows = <List<String>>[];
         rows.add(_splitTableRow(trimmed));
@@ -686,9 +741,7 @@ class RichMessageRenderer extends StatelessWidget {
         var calloutKind = 'note';
         while (i < lines.length && lines[i].trim().startsWith('>')) {
           var part = lines[i].trim().substring(1).trim();
-          final tag = RegExp(r'^\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]\s*',
-                  caseSensitive: false)
-              .firstMatch(part);
+          final tag = _calloutTagRe.firstMatch(part);
           if (tag != null) {
             calloutKind = tag.group(1)!.toLowerCase();
             part = part.substring(tag.end);
@@ -699,21 +752,27 @@ class RichMessageRenderer extends StatelessWidget {
           }
           i++;
         }
-        out.add(_MdBlock(_BlockKind.callout, buf.toString(), lang: calloutKind));
+        out.add(
+          _MdBlock(_BlockKind.callout, buf.toString(), lang: calloutKind),
+        );
         continue;
       }
 
       // Bullet or numbered list item
-      final bulletMatch = RegExp(r'^[-*+]\s+(.+)$').firstMatch(trimmed);
+      final bulletMatch = _bulletRe.firstMatch(trimmed);
       if (bulletMatch != null) {
         out.add(_MdBlock(_BlockKind.listItem, bulletMatch.group(1)!));
         i++;
         continue;
       }
-      final numMatch = RegExp(r'^(\d+\.)\s+(.+)$').firstMatch(trimmed);
+      final numMatch = _numListRe.firstMatch(trimmed);
       if (numMatch != null) {
         out.add(
-          _MdBlock(_BlockKind.listItem, numMatch.group(2)!, lang: numMatch.group(1)!),
+          _MdBlock(
+            _BlockKind.listItem,
+            numMatch.group(2)!,
+            lang: numMatch.group(1)!,
+          ),
         );
         i++;
         continue;
@@ -729,7 +788,7 @@ class RichMessageRenderer extends StatelessWidget {
             next.startsWith('#') ||
             next.startsWith('>') ||
             next.startsWith('|') ||
-            RegExp(r'^([-*+]|\d+\.)\s+').hasMatch(next)) {
+            _paraBreakRe.hasMatch(next)) {
           break;
         }
         pBuf.writeln();
@@ -768,14 +827,19 @@ class _MdBlock {
   final List<List<String>> rows;
 }
 
+final _thinkBlockRe = RegExp(
+  r'<think>([\s\S]*?)</think>',
+  caseSensitive: false,
+);
+
 /// Extracts `<think>...</think>` blocks emitted by models into separate
 /// `(thinkingText, visibleBody)` so thinking is displayed cleanly in
 /// [AnticThinkingAccordion] without leaking raw tags into the response.
 ({String thinking, String body}) splitThinkTags(String raw) {
-  final matches = RegExp(
-    r'<think>([\s\S]*?)</think>',
-    caseSensitive: false,
-  ).allMatches(raw);
+  if (!raw.contains('<') && !raw.contains('>')) {
+    return (thinking: '', body: raw.trim());
+  }
+  final matches = _thinkBlockRe.allMatches(raw);
   final thinkBuf = StringBuffer();
   for (final m in matches) {
     final t = m.group(1)?.trim() ?? '';
@@ -784,10 +848,7 @@ class _MdBlock {
       thinkBuf.write(t);
     }
   }
-  var remainder = raw.replaceAll(
-    RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
-    '',
-  );
+  var remainder = raw.replaceAll(_thinkBlockRe, '');
   // Also strip any trailing unclosed <think> tag (even after earlier closed ones).
   final openIdx = remainder.toLowerCase().indexOf('<think>');
   if (openIdx != -1) {
@@ -809,12 +870,14 @@ class AnticThinkingAccordion extends StatefulWidget {
     this.isStreaming = false,
     this.elapsedSeconds,
     this.startedAt,
+    this.highlightQuery,
   });
 
   final String thinkingText;
   final bool isStreaming;
   final int? elapsedSeconds;
   final DateTime? startedAt;
+  final String? highlightQuery;
 
   @override
   State<AnticThinkingAccordion> createState() => _AnticThinkingAccordionState();
@@ -851,7 +914,8 @@ class _ThinkingTimerLabelState extends State<_ThinkingTimerLabel> {
   @override
   void initState() {
     super.initState();
-    _seconds = widget.elapsedSeconds ??
+    _seconds =
+        widget.elapsedSeconds ??
         (widget.startedAt != null ? _computeElapsed() : 0);
     if (widget.isStreaming) _startTimer();
   }
@@ -861,7 +925,9 @@ class _ThinkingTimerLabelState extends State<_ThinkingTimerLabel> {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
         setState(() {
-          _seconds = widget.startedAt != null ? _computeElapsed() : _seconds + 1;
+          _seconds = widget.startedAt != null
+              ? _computeElapsed()
+              : _seconds + 1;
         });
       }
     });
@@ -871,7 +937,8 @@ class _ThinkingTimerLabelState extends State<_ThinkingTimerLabel> {
   void didUpdateWidget(covariant _ThinkingTimerLabel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isStreaming && !oldWidget.isStreaming) {
-      _seconds = widget.elapsedSeconds ??
+      _seconds =
+          widget.elapsedSeconds ??
           (widget.startedAt != null ? _computeElapsed() : 0);
       _startTimer();
     } else if (!widget.isStreaming && oldWidget.isStreaming) {
@@ -903,9 +970,7 @@ class _ThinkingTimerLabelState extends State<_ThinkingTimerLabel> {
       style: TextStyle(
         fontSize: 12,
         fontWeight: FontWeight.w500,
-        color: widget.isStreaming
-            ? AnticColors.emerald
-            : AnticColors.textMuted,
+        color: widget.isStreaming ? AnticColors.emerald : AnticColors.textMuted,
       ),
     );
   }
@@ -954,218 +1019,220 @@ class _AnticThinkingAccordionState extends State<AnticThinkingAccordion> {
     final paragraphs = trimmedThinking.isEmpty
         ? const <String>[]
         : trimmedThinking
-            .split(RegExp(r'\n{2,}'))
-            .map((p) => p.trim())
-            .where((p) => p.isNotEmpty)
-            .toList(growable: false);
+              .split(RegExp(r'\n{2,}'))
+              .map((p) => p.trim())
+              .where((p) => p.isNotEmpty)
+              .toList(growable: false);
     return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Keep the ticking header + Copy button outside SelectionArea so
-          // timer ticks NEVER invalidate text highlighted inside the body.
-          SelectionContainer.disabled(
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 2,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Keep the ticking header + Copy button outside SelectionArea so
+        // timer ticks NEVER invalidate text highlighted inside the body.
+        SelectionContainer.disabled(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              InkWell(
+                onTap: () => setState(() => _expanded = !_expanded),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 4,
+                    horizontal: 2,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.isStreaming) ...[
+                        SizedBox(
+                          width: 11,
+                          height: 11,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.6,
+                            color: AnticColors.emerald,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      _ThinkingTimerLabel(
+                        isStreaming: widget.isStreaming,
+                        elapsedSeconds: widget.elapsedSeconds,
+                        startedAt: widget.startedAt,
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        _expanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.chevron_right_rounded,
+                        size: 15,
+                        color: AnticColors.textMuted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (trimmedThinking.isNotEmpty)
                 InkWell(
-                  onTap: () => setState(() => _expanded = !_expanded),
-                  borderRadius: BorderRadius.circular(6),
+                  key: const ValueKey('thinking-copy-btn'),
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: trimmedThinking));
+                    setState(() => _copied = true);
+                    Future<void>.delayed(const Duration(seconds: 2), () {
+                      if (mounted) setState(() => _copied = false);
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(4),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      vertical: 4,
-                      horizontal: 2,
+                      horizontal: 5,
+                      vertical: 3,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (widget.isStreaming) ...[
-                          SizedBox(
-                            width: 11,
-                            height: 11,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.6,
-                              color: AnticColors.emerald,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        _ThinkingTimerLabel(
-                          isStreaming: widget.isStreaming,
-                          elapsedSeconds: widget.elapsedSeconds,
-                          startedAt: widget.startedAt,
-                        ),
-                        const SizedBox(width: 4),
                         Icon(
-                          _expanded
-                              ? Icons.keyboard_arrow_down_rounded
-                              : Icons.chevron_right_rounded,
-                          size: 15,
-                          color: AnticColors.textMuted,
+                          _copied ? Icons.check_rounded : Icons.copy_rounded,
+                          size: 12.5,
+                          color: _copied
+                              ? AnticColors.emerald
+                              : AnticColors.textMuted,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          _copied ? 'Copied' : 'Copy',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: _copied
+                                ? AnticColors.emerald
+                                : AnticColors.textMuted,
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ),
-                if (trimmedThinking.isNotEmpty)
-                  InkWell(
-                    key: const ValueKey('thinking-copy-btn'),
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: trimmedThinking));
-                      setState(() => _copied = true);
-                      Future<void>.delayed(const Duration(seconds: 2), () {
-                        if (mounted) setState(() => _copied = false);
-                      });
-                    },
-                    borderRadius: BorderRadius.circular(4),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 3,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _copied ? Icons.check_rounded : Icons.copy_rounded,
-                            size: 12.5,
-                            color: _copied
-                                ? AnticColors.emerald
-                                : AnticColors.textMuted,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            _copied ? 'Copied' : 'Copy',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: _copied
-                                  ? AnticColors.emerald
-                                  : AnticColors.textMuted,
-                            ),
-                          ),
-                        ],
+            ],
+          ),
+        ),
+        if (_expanded && (trimmedThinking.isNotEmpty || widget.isStreaming))
+          Container(
+            constraints: const BoxConstraints(maxHeight: 220),
+            margin: const EdgeInsets.only(top: 4, bottom: 8),
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: AnticColors.hairline, width: 2),
+              ),
+            ),
+            child: trimmedThinking.isEmpty
+                ? SelectionContainer.disabled(
+                    child: Text(
+                      'Reasoning in progress…',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontStyle: FontStyle.italic,
+                        color: AnticColors.textMuted,
+                        height: 1.45,
                       ),
                     ),
-                  ),
-              ],
-            ),
-          ),
-          if (_expanded && (trimmedThinking.isNotEmpty || widget.isStreaming))
-            Container(
-              constraints: const BoxConstraints(maxHeight: 220),
-              margin: const EdgeInsets.only(top: 4, bottom: 8),
-              padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(
-                    color: AnticColors.hairline,
-                    width: 2,
-                  ),
-                ),
-              ),
-              child: trimmedThinking.isEmpty
-                  ? SelectionContainer.disabled(
-                      child: Text(
-                        'Reasoning in progress…',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontStyle: FontStyle.italic,
-                          color: AnticColors.textMuted,
-                          height: 1.45,
-                        ),
-                      ),
-                    )
-                  : Listener(
-                onPointerDown: (_) => _pointerDown = true,
-                onPointerUp: (_) => _pointerDown = false,
-                onPointerCancel: (_) => _pointerDown = false,
-                onPointerHover: (e) {
-                  final anchor = _scrollLockedAt;
-                  if (anchor != null && (e.position - anchor).distance >= 6.0) {
-                    _scrollLockedAt = null;
-                  }
-                },
-                onPointerMove: (e) {
-                  final anchor = _scrollLockedAt;
-                  if (anchor != null && (e.position - anchor).distance >= 6.0) {
-                    _scrollLockedAt = null;
-                  }
-                },
-                onPointerSignal: (event) {
-                  if (event is! PointerScrollEvent || !_scrollCtrl.hasClients) {
-                    return;
-                  }
-                  final pos = _scrollCtrl.position;
-                  if (pos.maxScrollExtent <= 0.5) return;
-                  final dy = event.scrollDelta.dy;
-                  if (dy == 0) return;
-                  final atTop = pos.pixels <= 0.5;
-                  final atBottom = pos.pixels >= pos.maxScrollExtent - 0.5;
-                  final canInner = (dy < 0 && !atTop) || (dy > 0 && !atBottom);
-                  if (!canInner && _scrollLockedAt == null) return;
-                  _scrollLockedAt = event.position;
-                  GestureBinding.instance.pointerSignalResolver.register(
-                    event,
-                    (ev) {
-                      if (ev is! PointerScrollEvent || !_scrollCtrl.hasClients) {
+                  )
+                : Listener(
+                    onPointerDown: (_) => _pointerDown = true,
+                    onPointerUp: (_) => _pointerDown = false,
+                    onPointerCancel: (_) => _pointerDown = false,
+                    onPointerHover: (e) {
+                      final anchor = _scrollLockedAt;
+                      if (anchor != null &&
+                          (e.position - anchor).distance >= 6.0) {
+                        _scrollLockedAt = null;
+                      }
+                    },
+                    onPointerMove: (e) {
+                      final anchor = _scrollLockedAt;
+                      if (anchor != null &&
+                          (e.position - anchor).distance >= 6.0) {
+                        _scrollLockedAt = null;
+                      }
+                    },
+                    onPointerSignal: (event) {
+                      if (event is! PointerScrollEvent ||
+                          !_scrollCtrl.hasClients) {
                         return;
                       }
-                      final cur = _scrollCtrl.position;
-                      final target = (cur.pixels + ev.scrollDelta.dy).clamp(
-                        0.0,
-                        cur.maxScrollExtent,
+                      final pos = _scrollCtrl.position;
+                      if (pos.maxScrollExtent <= 0.5) return;
+                      final dy = event.scrollDelta.dy;
+                      if (dy == 0) return;
+                      final atTop = pos.pixels <= 0.5;
+                      final atBottom = pos.pixels >= pos.maxScrollExtent - 0.5;
+                      final canInner =
+                          (dy < 0 && !atTop) || (dy > 0 && !atBottom);
+                      if (!canInner && _scrollLockedAt == null) return;
+                      _scrollLockedAt = event.position;
+                      GestureBinding.instance.pointerSignalResolver.register(
+                        event,
+                        (ev) {
+                          if (ev is! PointerScrollEvent ||
+                              !_scrollCtrl.hasClients) {
+                            return;
+                          }
+                          final cur = _scrollCtrl.position;
+                          final target = (cur.pixels + ev.scrollDelta.dy).clamp(
+                            0.0,
+                            cur.maxScrollExtent,
+                          );
+                          if ((target - cur.pixels).abs() > 0.01) {
+                            _scrollCtrl.jumpTo(target);
+                          }
+                        },
                       );
-                      if ((target - cur.pixels).abs() > 0.01) {
-                        _scrollCtrl.jumpTo(target);
-                      }
                     },
-                  );
-                },
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (n) {
-                    if (n is UserScrollNotification ||
-                        n is ScrollUpdateNotification) {
-                      final m = n.metrics;
-                      _followTail = (m.maxScrollExtent - m.pixels) <= 24;
-                    }
-                    return false;
-                  },
-                  child: Scrollbar(
-                    controller: _scrollCtrl,
-                    thumbVisibility: true,
-                    child: SingleChildScrollView(
-                      controller: _scrollCtrl,
-                      // Per-paragraph Text widgets preserve selection on
-                      // earlier paragraphs even while new tokens stream below.
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0; i < paragraphs.length; i++)
-                            Padding(
-                              padding: EdgeInsets.only(
-                                bottom: i == paragraphs.length - 1 ? 0 : 8,
-                              ),
-                              child: Text(
-                                paragraphs[i],
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AnticColors.textSecondary,
-                                  height: 1.5,
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: (n) {
+                        if (n is UserScrollNotification ||
+                            n is ScrollUpdateNotification) {
+                          final m = n.metrics;
+                          _followTail = (m.maxScrollExtent - m.pixels) <= 24;
+                        }
+                        return false;
+                      },
+                      child: Scrollbar(
+                        controller: _scrollCtrl,
+                        thumbVisibility: true,
+                        child: SingleChildScrollView(
+                          controller: _scrollCtrl,
+                          // Per-paragraph Text widgets preserve selection on
+                          // earlier paragraphs even while new tokens stream below.
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (var i = 0; i < paragraphs.length; i++)
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                    bottom: i == paragraphs.length - 1 ? 0 : 8,
+                                  ),
+                                  child: Text(
+                                    paragraphs[i],
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AnticColors.textSecondary,
+                                      height: 1.5,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                        ],
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-            ),
-        ],
-      );
+          ),
+      ],
+    );
   }
 }
 
@@ -1194,68 +1261,66 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceRaised,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(7),
-                ),
-                border: Border(
-                  bottom: BorderSide(color: AnticColors.hairline),
-                ),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: AnticColors.surfaceRaised,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(7),
               ),
-              child: Row(
-                children: [
-                  Text(
-                    widget.language.isEmpty ? 'code' : widget.language,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      color: AnticColors.emerald,
-                    ),
+              border: Border(bottom: BorderSide(color: AnticColors.hairline)),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  widget.language.isEmpty ? 'code' : widget.language,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: AnticColors.emerald,
                   ),
-                  const Spacer(),
-                  InkWell(
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: widget.code));
-                      setState(() => _copied = true);
-                      Future<void>.delayed(const Duration(seconds: 2), () {
-                        if (mounted) setState(() => _copied = false);
-                      });
-                    },
-                    borderRadius: BorderRadius.circular(4),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _copied ? Icons.check_rounded : Icons.copy_rounded,
-                            size: 12.5,
+                ),
+                const Spacer(),
+                InkWell(
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: widget.code));
+                    setState(() => _copied = true);
+                    Future<void>.delayed(const Duration(seconds: 2), () {
+                      if (mounted) setState(() => _copied = false);
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _copied ? Icons.check_rounded : Icons.copy_rounded,
+                          size: 12.5,
+                          color: _copied
+                              ? AnticColors.emerald
+                              : AnticColors.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _copied ? 'Copied' : 'Copy',
+                          style: TextStyle(
+                            fontSize: 10.5,
                             color: _copied
                                 ? AnticColors.emerald
                                 : AnticColors.textMuted,
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _copied ? 'Copied' : 'Copy',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: _copied
-                                  ? AnticColors.emerald
-                                  : AnticColors.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
+          ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(10),
@@ -1530,7 +1595,9 @@ class _AnticInteractiveActionCardState
                 builder: (context) {
                   final cb = widget.checkboxes[i];
                   final id =
-                      cb['id']?.toString() ?? cb['label']?.toString() ?? 'cb_$i';
+                      cb['id']?.toString() ??
+                      cb['label']?.toString() ??
+                      'cb_$i';
                   final label = cb['label']?.toString() ?? id;
                   final checked = _checkboxValues[id] ?? false;
                   return InkWell(
@@ -1575,7 +1642,9 @@ class _AnticInteractiveActionCardState
                 builder: (context) {
                   final tg = widget.toggles[i];
                   final id =
-                      tg['id']?.toString() ?? tg['label']?.toString() ?? 'tg_$i';
+                      tg['id']?.toString() ??
+                      tg['label']?.toString() ??
+                      'tg_$i';
                   final label = tg['label']?.toString() ?? id;
                   final val = _toggleValues[id] ?? false;
                   return Padding(
@@ -1616,14 +1685,16 @@ class _AnticInteractiveActionCardState
                   Builder(
                     builder: (context) {
                       final sel = widget.selects[i];
-                      final id = sel['id']?.toString() ??
+                      final id =
+                          sel['id']?.toString() ??
                           sel['label']?.toString() ??
                           'sel_$i';
                       final label = sel['label']?.toString() ?? id;
-                      final opts = (sel['options'] as List<dynamic>? ?? const [])
-                          .map((e) => e.toString())
-                          .toSet()
-                          .toList(growable: false);
+                      final opts =
+                          (sel['options'] as List<dynamic>? ?? const [])
+                              .map((e) => e.toString())
+                              .toSet()
+                              .toList(growable: false);
                       if (opts.isEmpty) return const SizedBox.shrink();
                       final rawCur = _selectValues[id];
                       final current = (rawCur != null && opts.contains(rawCur))
@@ -1683,7 +1754,8 @@ class _AnticInteractiveActionCardState
               Builder(
                 builder: (context) {
                   final inp = widget.inputs[i];
-                  final id = inp['id']?.toString() ??
+                  final id =
+                      inp['id']?.toString() ??
                       inp['label']?.toString() ??
                       'in_$i';
                   final label = inp['label']?.toString() ?? id;

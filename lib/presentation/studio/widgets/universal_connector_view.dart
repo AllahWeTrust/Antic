@@ -8,8 +8,10 @@ import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../domain/model/interaction_contract.dart';
 import '../../../domain/model/model_entities.dart';
 import '../../../domain/model/model_types.dart';
@@ -204,16 +206,24 @@ class _UniversalConnectorViewState
     _modelsPathCtrl.text = d.modelsDiscoveryPath;
   }
 
+  _WireProtocolMode? _lastDetectedMode;
+
   void _onUrlChanged(String val) {
     if (_protocolMode == _WireProtocolMode.auto) {
       final detected = _detectProtocolFromUrl(val);
       final (base, explicitPath) = _splitUrl(val);
-      final tpl = _templateForMode(detected);
-      _def = tpl.copyWith(
-        baseUrl: base,
-        endpointPath: explicitPath ?? tpl.endpointPath,
-      );
-      _syncAdvancedControllersFromDef(_def);
+      final modeChanged = _lastDetectedMode != detected;
+      _lastDetectedMode = detected;
+      if (modeChanged) {
+        final tpl = _templateForMode(detected);
+        _def = tpl.copyWith(
+          baseUrl: base,
+          endpointPath: explicitPath ?? tpl.endpointPath,
+        );
+        _syncAdvancedControllersFromDef(_def);
+      } else {
+        _def = _def.copyWith(baseUrl: base);
+      }
     }
     setState(() {});
   }
@@ -958,7 +968,7 @@ class _UniversalConnectorViewState
         if (apiConnections.isNotEmpty) ...[
           const SizedBox(height: Gap.md),
           Text(
-            'SAVED CLOUD CONNECTORS (${apiConnections.length})',
+            'SAVED CLOUD CONNECTORS (${formatCompactCount(apiConnections.length)})',
             style: TextStyle(
               fontSize: 10.5,
               fontWeight: FontWeight.w700,
@@ -967,86 +977,95 @@ class _UniversalConnectorViewState
             ),
           ),
           const SizedBox(height: Gap.xs),
-          for (final conn in apiConnections)
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceInput,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: _editingConnId == conn.id
-                      ? AnticColors.emerald
-                      : AnticColors.hairline,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.cloud_done_outlined,
-                    size: 16,
-                    color: conn.isConnected
+          AnticBoundedListContainer(
+            itemCount: apiConnections.length,
+            estimatedItemHeight: 68.0,
+            maxHeight: 320.0,
+            itemBuilder: (context, idx) {
+              final conn = apiConnections[idx];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: _editingConnId == conn.id
                         ? AnticColors.emerald
-                        : AnticColors.textMuted,
+                        : AnticColors.hairline,
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          conn.name,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.cloud_done_outlined,
+                      size: 16,
+                      color: conn.isConnected
+                          ? AnticColors.emerald
+                          : AnticColors.textMuted,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            conn.name,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                        Text(
-                          conn.endpointUrl,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: AnticColors.textMuted,
+                          Text(
+                            conn.endpointUrl,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AnticColors.textMuted,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Edit connector',
-                    icon: Icon(
-                      Icons.edit_outlined,
-                      size: 15,
-                      color: AnticColors.textSecondary,
+                    IconButton(
+                      tooltip: 'Edit connector',
+                      icon: Icon(
+                        Icons.edit_outlined,
+                        size: 15,
+                        color: AnticColors.textSecondary,
+                      ),
+                      onPressed: () => _loadConnectionForEdit(conn),
                     ),
-                    onPressed: () => _loadConnectionForEdit(conn),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete connector',
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 15,
-                      color: AnticColors.danger,
-                    ),
-                    onPressed: () async {
-                      final ok = await confirmAnticDelete(
-                        context,
-                        title: 'Delete Connector?',
-                        message: 'Remove "${conn.name}" (${conn.endpointUrl})?',
-                        confirmLabel: 'Delete',
-                      );
-                      if (ok) {
-                        await widget.controller.deleteProvider(conn.id);
-                        if (_editingConnId == conn.id && mounted) {
-                          _resetForm();
+                    IconButton(
+                      tooltip: 'Delete connector',
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 15,
+                        color: AnticColors.danger,
+                      ),
+                      onPressed: () async {
+                        final ok = await confirmAnticDelete(
+                          context,
+                          title: 'Delete Connector?',
+                          message:
+                              'Remove "${conn.name}" (${conn.endpointUrl})?',
+                          confirmLabel: 'Delete',
+                        );
+                        if (ok) {
+                          await widget.controller.deleteProvider(conn.id);
+                          if (_editingConnId == conn.id && mounted) {
+                            _resetForm();
+                          }
                         }
-                      }
-                    },
-                  ),
-                ],
-              ),
-            ),
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
         ],
       ],
     );

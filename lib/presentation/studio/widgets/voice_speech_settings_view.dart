@@ -14,8 +14,10 @@ import '../../../application/speech/workspace_speech_controller.dart';
 import '../../../application/workspace/workspace_list_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_secret_field.dart';
 import '../../../core/widgets/antic_segmented.dart';
@@ -29,6 +31,7 @@ import '../../../domain/workspace/deployment.dart';
 import 'host_runtime_suite_section.dart';
 import 'live_voice_bar.dart';
 import 'shared_chat_widgets.dart';
+import 'voice_catalog_browser_dialog.dart';
 
 /// Workspace-scoped **Voice & Speech** settings screen with Adaptive
 /// Multilingual & Dialect Speech Routing:
@@ -71,17 +74,27 @@ class _VoiceSpeechSettingsViewState
   );
   final _voiceIdCtrl = TextEditingController();
   final _sttLangCtrl = TextEditingController();
+  final _voiceIdFocus = FocusNode();
+  final _sttLangFocus = FocusNode();
   bool _showCloudProviders = false;
+  bool _controllersHydrated = false;
 
   @override
   void dispose() {
     _testTextCtrl.dispose();
     _voiceIdCtrl.dispose();
     _sttLangCtrl.dispose();
+    _voiceIdFocus.dispose();
+    _sttLangFocus.dispose();
     super.dispose();
   }
 
-  void _syncController(TextEditingController ctrl, String value) {
+  void _syncControllerIfUnfocused(
+    TextEditingController ctrl,
+    FocusNode focus,
+    String value,
+  ) {
+    if (focus.hasFocus) return;
     if (ctrl.text.trim() != value) {
       ctrl.value = TextEditingValue(
         text: value,
@@ -117,14 +130,50 @@ class _VoiceSpeechSettingsViewState
       },
     );
 
+    ref.listen<WorkspaceSpeechSettings>(
+      workspaceSpeechControllerProvider(widget.workspaceId)
+          .select((s) => s.settings),
+      (prev, next) {
+        if (!mounted) return;
+        if (prev == null || prev.ttsVoiceId != next.ttsVoiceId) {
+          _syncControllerIfUnfocused(
+            _voiceIdCtrl,
+            _voiceIdFocus,
+            next.ttsVoiceId,
+          );
+        }
+        if (prev == null || prev.sttLanguage != next.sttLanguage) {
+          _syncControllerIfUnfocused(
+            _sttLangCtrl,
+            _sttLangFocus,
+            next.sttLanguage,
+          );
+        }
+      },
+    );
+
     if (speech.isLoading) {
       return const Padding(
         padding: EdgeInsets.all(Gap.xl),
         child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
       );
     }
-    _syncController(_voiceIdCtrl, speech.settings.ttsVoiceId);
-    _syncController(_sttLangCtrl, speech.settings.sttLanguage);
+    if (!_controllersHydrated) {
+      _controllersHydrated = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _syncControllerIfUnfocused(
+          _voiceIdCtrl,
+          _voiceIdFocus,
+          speech.settings.ttsVoiceId,
+        );
+        _syncControllerIfUnfocused(
+          _sttLangCtrl,
+          _sttLangFocus,
+          speech.settings.sttLanguage,
+        );
+      });
+    }
 
     final ws = ref
         .watch(workspaceListControllerProvider)
@@ -136,9 +185,10 @@ class _VoiceSpeechSettingsViewState
     final isRemoteWorkspace = ws != null && ws.isRemote;
     final useLocalDeviceSuite =
         !kIsWeb &&
-        (!isRemoteWorkspace ||
-            speech.routingConfig.executionTarget ==
-                SpeechExecutionTarget.localDevice);
+        speech.routingConfig.effectiveExecutionTarget(
+              isRemoteWorkspace: isRemoteWorkspace,
+            ) ==
+            SpeechExecutionTarget.localDevice;
     final isRemoteHost = !useLocalDeviceSuite;
     final localSuiteSnap = isRemoteHost
         ? null
@@ -152,13 +202,26 @@ class _VoiceSpeechSettingsViewState
           c.endpointUrl.contains('127.0.0.1') ||
           c.endpointUrl.contains('localhost');
       if (!isLoopback) return true;
+      final disc = speech.discoveries[c.id];
       if (localSuiteSnap != null) {
         final rtKind = HostRuntimeKind.tryFromWire(spec.runtimeComponentWire);
         if (rtKind != null) {
           final rt = localSuiteSnap.component(rtKind);
-          if (!rt.status.isInstalled) {
+          final detailLow = rt.detail.toLowerCase();
+          if (!rt.status.isInstalled ||
+              detailLow.contains('not downloaded') ||
+              detailLow.contains('downloading') ||
+              detailLow.contains('missing weights')) {
             return false;
           }
+        }
+      } else {
+        // Web / Remote Host: only show local recommended engines that the host
+        // has actually discovered as connected/installed (never uninstalled stubs).
+        final hasDiscovered =
+            disc != null && (disc.models.isNotEmpty || disc.voices.isNotEmpty);
+        if (!c.isConnected && !hasDiscovered) {
+          return false;
         }
       }
       return true;
@@ -356,30 +419,37 @@ class _VoiceSpeechSettingsViewState
                       ),
                     ),
                   ),
-                  for (final c in customLocalConns)
-                    _CustomSpeechConnectionTile(
-                      conn: c,
-                      discovery: speech.discoveries[c.id],
-                      onToggleEnabled: (v) =>
-                          ctrl.toggleConnectionEnabled(c, v),
-                      onTest: () => ctrl.testAndDiscoverConnection(c),
-                      onEdit: () =>
-                          _openConnectionDialog(context, ctrl, existing: c),
-                      onDelete: () async {
-                        final isGlobalScope =
-                            widget.workspaceId == kGlobalSpeechScopeId;
-                        final ok = await confirmAnticDelete(
-                          context,
-                          title: 'Delete Speech Provider?',
-                          message: isGlobalScope
-                              ? 'Remove "${c.name}" (${c.kind.label}) from Global Speech Engines?'
-                              : 'Remove "${c.name}" (${c.kind.label}) from this workspace?',
-                        );
-                        if (ok) {
-                          await ctrl.deleteConnection(c.id);
-                        }
-                      },
-                    ),
+                  AnticBoundedListContainer(
+                    itemCount: customLocalConns.length,
+                    estimatedItemHeight: 74.0,
+                    maxHeight: 280.0,
+                    itemBuilder: (context, idx) {
+                      final c = customLocalConns[idx];
+                      return _CustomSpeechConnectionTile(
+                        conn: c,
+                        discovery: speech.discoveries[c.id],
+                        onToggleEnabled: (v) =>
+                            ctrl.toggleConnectionEnabled(c, v),
+                        onTest: () => ctrl.testAndDiscoverConnection(c),
+                        onEdit: () =>
+                            _openConnectionDialog(context, ctrl, existing: c),
+                        onDelete: () async {
+                          final isGlobalScope =
+                              widget.workspaceId == kGlobalSpeechScopeId;
+                          final ok = await confirmAnticDelete(
+                            context,
+                            title: 'Delete Speech Provider?',
+                            message: isGlobalScope
+                                ? 'Remove "${c.name}" (${c.kind.label}) from Global Speech Engines?'
+                                : 'Remove "${c.name}" (${c.kind.label}) from this workspace?',
+                          );
+                          if (ok) {
+                            await ctrl.deleteConnection(c.id);
+                          }
+                        },
+                      );
+                    },
+                  ),
                 ],
               ] else ...[
                 for (final spec in SpeechCatalog.defaultCloudProviders)
@@ -434,30 +504,37 @@ class _VoiceSpeechSettingsViewState
                       ),
                     ),
                   ),
-                  for (final c in customCloudConns)
-                    _CustomSpeechConnectionTile(
-                      conn: c,
-                      discovery: speech.discoveries[c.id],
-                      onToggleEnabled: (v) =>
-                          ctrl.toggleConnectionEnabled(c, v),
-                      onTest: () => ctrl.testAndDiscoverConnection(c),
-                      onEdit: () =>
-                          _openConnectionDialog(context, ctrl, existing: c),
-                      onDelete: () async {
-                        final isGlobalScope =
-                            widget.workspaceId == kGlobalSpeechScopeId;
-                        final ok = await confirmAnticDelete(
-                          context,
-                          title: 'Delete Speech Provider?',
-                          message: isGlobalScope
-                              ? 'Remove "${c.name}" (${c.kind.label}) from Global Speech Engines?'
-                              : 'Remove "${c.name}" (${c.kind.label}) from this workspace?',
-                        );
-                        if (ok) {
-                          await ctrl.deleteConnection(c.id);
-                        }
-                      },
-                    ),
+                  AnticBoundedListContainer(
+                    itemCount: customCloudConns.length,
+                    estimatedItemHeight: 74.0,
+                    maxHeight: 280.0,
+                    itemBuilder: (context, idx) {
+                      final c = customCloudConns[idx];
+                      return _CustomSpeechConnectionTile(
+                        conn: c,
+                        discovery: speech.discoveries[c.id],
+                        onToggleEnabled: (v) =>
+                            ctrl.toggleConnectionEnabled(c, v),
+                        onTest: () => ctrl.testAndDiscoverConnection(c),
+                        onEdit: () =>
+                            _openConnectionDialog(context, ctrl, existing: c),
+                        onDelete: () async {
+                          final isGlobalScope =
+                              widget.workspaceId == kGlobalSpeechScopeId;
+                          final ok = await confirmAnticDelete(
+                            context,
+                            title: 'Delete Speech Provider?',
+                            message: isGlobalScope
+                                ? 'Remove "${c.name}" (${c.kind.label}) from Global Speech Engines?'
+                                : 'Remove "${c.name}" (${c.kind.label}) from this workspace?',
+                          );
+                          if (ok) {
+                            await ctrl.deleteConnection(c.id);
+                          }
+                        },
+                      );
+                    },
+                  ),
                 ],
               ],
             ],
@@ -555,14 +632,55 @@ class _VoiceSpeechSettingsViewState
                       ),
                     ],
                   ),
-                  if (activeTts != null)
-                    AnticButton(
-                      label: 'Discover Voices',
-                      icon: Icons.refresh_rounded,
-                      variant: AnticButtonVariant.outline,
-                      onPressed: () =>
-                          ctrl.testAndDiscoverConnection(activeTts),
-                    ),
+                  Wrap(
+                    spacing: Gap.xs,
+                    runSpacing: Gap.xs,
+                    children: [
+                      AnticButton(
+                        key: const ValueKey('browse-local-voices-btn'),
+                        label: 'Browse Voices',
+                        icon: Icons.record_voice_over_rounded,
+                        variant: AnticButtonVariant.outline,
+                        onPressed: () {
+                          final localTtsConn = speech.connections
+                              .where((c) => c.kind == SpeechProviderKind.voxcpm2)
+                              .firstOrNull;
+                          final ep = localTtsConn?.endpointUrl.trim().isNotEmpty == true
+                              ? localTtsConn!.endpointUrl
+                              : 'http://127.0.0.1:18432';
+                          showDialog<void>(
+                            context: context,
+                            builder: (_) => VoiceCatalogBrowserDialog(
+                              endpointUrl: ep,
+                              activeVoiceId: speech.settings.ttsVoiceId,
+                              onSelectVoice: (vid) {
+                                _voiceIdCtrl.text = vid;
+                                unawaited(
+                                  ctrl.updateSettings(
+                                    (s) => s.copyWith(ttsVoiceId: vid),
+                                  ),
+                                );
+                              },
+                              onPreviewVoice: (vid, samplePhrase) =>
+                                  ctrl.speakMessage(
+                                    messageId: 'voice-preview-$vid',
+                                    text: samplePhrase,
+                                    overrideVoiceId: vid,
+                                  ),
+                            ),
+                          );
+                        },
+                      ),
+                      if (activeTts != null)
+                        AnticButton(
+                          label: 'Discover Voices',
+                          icon: Icons.refresh_rounded,
+                          variant: AnticButtonVariant.outline,
+                          onPressed: () =>
+                              ctrl.testAndDiscoverConnection(activeTts),
+                        ),
+                    ],
+                  ),
                 ],
               ),
               const SizedBox(height: Gap.md),
@@ -719,6 +837,7 @@ class _VoiceSpeechSettingsViewState
                             )
                           : TextField(
                               controller: _voiceIdCtrl,
+                              focusNode: _voiceIdFocus,
                               decoration: const InputDecoration(
                                 labelText: 'Voice ID (blank = Auto)',
                               ),
@@ -1012,6 +1131,7 @@ class _VoiceSpeechSettingsViewState
                       width: 280,
                       child: TextField(
                         controller: _sttLangCtrl,
+                        focusNode: _sttLangFocus,
                         enabled: !speech.settings.sttAutoDetect,
                         decoration: const InputDecoration(
                           labelText: 'Recognition language (e.g. en, fr, es, ar)',
@@ -2108,9 +2228,9 @@ class _DefaultCloudProviderCard extends StatelessWidget {
 
     final discoveredMeta = <String>[
       if (discovery != null && discovery!.languages.isNotEmpty)
-        '${discovery!.languages.length} languages',
+        '${formatCompactCount(discovery!.languages.length)} languages',
       if (discovery != null && discovery!.voices.isNotEmpty)
-        '${discovery!.voices.length} voices',
+        '${formatCompactCount(discovery!.voices.length)} voices',
     ].join(' · ');
 
     Widget buildCloudInfo() => Row(

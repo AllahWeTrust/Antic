@@ -55,6 +55,7 @@ _register_cuda_dll_dirs()
 from faster_whisper import WhisperModel
 
 MODEL_LOCK = threading.Lock()
+INFERENCE_LOCK = threading.Lock()
 LOADED_MODEL = None
 LOADED_NAME = ""
 LOADED_DEVICE = ""
@@ -333,11 +334,23 @@ class WhisperHandler(BaseHTTPRequestHandler):
                 tmp_path = tf.name
             try:
                 def _run_transcribe(mdl, use_vad: bool):
-                    segs, info = mdl.transcribe(
-                        tmp_path,
-                        language=language,
-                        vad_filter=use_vad,
-                    )
+                    # Explicitly transcribe (NEVER translate) and enable
+                    # per-segment multilingual detection when auto-detecting so
+                    # mixed-language / code-switched speech (e.g. English + Arabic)
+                    # stays verbatim in its spoken languages.
+                    kwargs = {
+                        "language": language,
+                        "task": "transcribe",
+                        "vad_filter": use_vad,
+                        "condition_on_previous_text": False,
+                    }
+                    if language is None:
+                        kwargs["multilingual"] = True
+                    try:
+                        segs, info = mdl.transcribe(tmp_path, **kwargs)
+                    except TypeError:
+                        kwargs.pop("multilingual", None)
+                        segs, info = mdl.transcribe(tmp_path, **kwargs)
                     seg_list = list(segs)
                     txt = " ".join(s.text.strip() for s in seg_list if s.text).strip()
                     return txt, info
@@ -424,6 +437,7 @@ os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 os.environ.setdefault("PYTHONUTF8", "1")
 
 MODEL_LOCK = threading.Lock()
+INFERENCE_LOCK = threading.Lock()
 LOADED_MODEL = None
 LOADED_DEVICE = ""
 MODEL_ID = "openbmb/VoxCPM2"
@@ -482,6 +496,12 @@ def _load_model_locked():
     import torch
     from voxcpm import VoxCPM
 
+    # Cap CPU threads so local synthesis never saturates 100% of all cores.
+    try:
+        torch.set_num_threads(max(2, (os.cpu_count() or 4) // 2))
+    except Exception:
+        pass
+
     MODEL_STATE = "loading"
     MODEL_ERROR = ""
     free_mb = 0
@@ -493,40 +513,40 @@ def _load_model_locked():
             free_mb = 0
 
     try:
-        # Guard <=6 GB GPUs (e.g. RTX 3050 4GB) against silent CUDA OOM, and
-        # skip ModelScope denoiser download + Windows torch.compile stalls.
+        # VoxCPM2 is a 2B-parameter diffusion TTS model (~4.5 GB VRAM).
+        # Never fall back to CPU on <6 GB VRAM GPUs: CPU synthesis pegs all
+        # cores at 100% for minutes and gets OOM-killed by Windows. Fail fast!
         if free_mb < 6000:
-            LOADED_MODEL = VoxCPM.from_pretrained(
-                MODEL_ID,
-                load_denoiser=False,
-                local_files_only=True,
-                optimize=False,
-                device="cpu",
+            msg = (
+                f"INSUFFICIENT_VRAM:VoxCPM2 requires >= 6.0 GB free GPU VRAM "
+                f"(detected {free_mb/1024:.1f} GB free VRAM). "
+                f"CPU fallback is disabled to prevent freezing/overheating — "
+                f"enable a cloud TTS provider in Voice & Speech or use a >=8 GB VRAM GPU."
             )
-            LOADED_DEVICE = "cpu"
-        else:
-            LOADED_MODEL = VoxCPM.from_pretrained(
-                MODEL_ID,
-                load_denoiser=False,
-                local_files_only=True,
-                optimize=False,
-                device="cuda",
-            )
-            LOADED_DEVICE = "cuda"
+            MODEL_STATE = "error"
+            MODEL_ERROR = msg
+            raise RuntimeError(msg)
+        LOADED_MODEL = VoxCPM.from_pretrained(
+            MODEL_ID,
+            load_denoiser=False,
+            local_files_only=True,
+            optimize=False,
+            device="cuda",
+        )
+        LOADED_DEVICE = "cuda"
         MODEL_STATE = "ready"
         return LOADED_MODEL
     except Exception as exc:
+        if str(exc).startswith("INSUFFICIENT_VRAM:"):
+            raise
         if "out of memory" in str(exc).lower() or "cuda" in str(exc).lower():
-            LOADED_MODEL = VoxCPM.from_pretrained(
-                MODEL_ID,
-                load_denoiser=False,
-                local_files_only=True,
-                optimize=False,
-                device="cpu",
+            msg = (
+                f"INSUFFICIENT_VRAM:VoxCPM2 ran out of GPU VRAM ({free_mb/1024:.1f} GB free). "
+                f"Enable a cloud TTS provider in Voice & Speech or use a >=8 GB VRAM GPU."
             )
-            LOADED_DEVICE = "cpu"
-            MODEL_STATE = "ready"
-            return LOADED_MODEL
+            MODEL_STATE = "error"
+            MODEL_ERROR = msg
+            raise RuntimeError(msg)
         MODEL_STATE = "error"
         MODEL_ERROR = str(exc)
         raise
@@ -602,8 +622,21 @@ class VoxCpmHandler(BaseHTTPRequestHandler):
                 "voices": [
                     {"id": "default", "name": "VoxCPM2 Multilingual Neutral", "language": "multi"},
                     {"id": "expressive", "name": "VoxCPM2 Expressive", "language": "multi"},
+                    *[
+                        {
+                            "id": v["id"],
+                            "name": f'{v["name"]} ({v["languageLabel"]})',
+                            "language": v["language"],
+                            "installed": v["installed"],
+                        }
+                        for v in _list_piper_catalog()
+                        if v["installed"]
+                    ],
                 ]
             })
+            return
+        if self.path in ("/v1/piper/voices", "/piper/voices"):
+            self._send_json(200, {"voices": _list_piper_catalog()})
             return
         self._send_json(404, {"error": "Not found"})
 
@@ -615,6 +648,34 @@ class VoxCpmHandler(BaseHTTPRequestHandler):
         if self.path == "/warmup":
             _ensure_background_download()
             self._send_json(200, {"ok": True, "status": MODEL_STATE})
+            return
+        if self.path in ("/v1/piper/voices/download", "/piper/voices/download"):
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(clen).decode("utf-8", errors="replace") if clen > 0 else "{}"
+                body = json.loads(raw) if raw.strip().startswith("{") else {}
+                vid = str(body.get("voice_id") or body.get("id") or "").strip()
+                if not vid:
+                    self._send_json(400, {"error": "Field 'voice_id' is required."})
+                    return
+                _download_piper_voice_by_id(vid)
+                self._send_json(200, {"ok": True, "voice_id": vid, "installed": True})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+        if self.path in ("/v1/piper/voices/delete", "/piper/voices/delete"):
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(clen).decode("utf-8", errors="replace") if clen > 0 else "{}"
+                body = json.loads(raw) if raw.strip().startswith("{") else {}
+                vid = str(body.get("voice_id") or body.get("id") or "").strip()
+                if not vid:
+                    self._send_json(400, {"error": "Field 'voice_id' is required."})
+                    return
+                _delete_piper_voice_by_id(vid)
+                self._send_json(200, {"ok": True, "voice_id": vid, "installed": False})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
             return
         if self.path not in ("/", "/v1/audio/speech", "/audio/speech", "/api/tts"):
             self._send_json(404, {"error": "Not found"})
@@ -632,11 +693,37 @@ class VoxCpmHandler(BaseHTTPRequestHandler):
             try:
                 model = _get_model()
             except RuntimeError as rt_err:
-                if str(rt_err).startswith("DOWNLOADING:"):
-                    self._send_json(503, {"error": str(rt_err)[12:]})
+                err_str = str(rt_err)
+                if err_str.startswith("DOWNLOADING:"):
+                    self._send_json(503, {"error": err_str[12:]})
+                    return
+                if err_str.startswith("INSUFFICIENT_VRAM:"):
+                    # Fast lightweight local neural TTS (Piper ONNX, ~60 MB, <0.25s, zero fan noise)
+                    # automatically takes over on <=6 GB VRAM laptops!
+                    lang_hint = str(body.get("language") or "").strip().lower()
+                    req_voice = str(body.get("voice") or "").strip()
+                    wav_bytes, voice_id = _synthesize_piper_fast(
+                        text,
+                        lang_hint=lang_hint,
+                        voice_id=req_voice,
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav_bytes)))
+                    self.send_header("X-Antic-Model", f"piper-onnx ({voice_id})")
+                    self.end_headers()
+                    self.wfile.write(wav_bytes)
                     return
                 raise
-            wav = model.generate(text=text)
+            import torch
+            with INFERENCE_LOCK, torch.inference_mode():
+                gen_kwargs = {"text": text}
+                if LOADED_DEVICE == "cpu":
+                    gen_kwargs["inference_timesteps"] = 4
+                try:
+                    wav = model.generate(**gen_kwargs)
+                except TypeError:
+                    wav = model.generate(text=text)
             sr = getattr(model, "sample_rate", 16000)
             if hasattr(model, "tts_model") and hasattr(model.tts_model, "sample_rate"):
                 sr = model.tts_model.sample_rate
@@ -656,6 +743,146 @@ class VoxCpmHandler(BaseHTTPRequestHandler):
             self.wfile.write(wav_bytes)
         except Exception as exc:
             self._send_json(500, {"error": str(exc), "trace": traceback.format_exc(limit=3)})
+
+
+def _detect_piper_lang(text: str, lang_hint: str = "") -> str:
+    h = (lang_hint or "").strip().lower()
+    if len(h) >= 2 and h[:2] in ("en", "fr", "ar", "es", "de", "ru"):
+        return h[:2]
+    for ch in text:
+        o = ord(ch)
+        if 0x0600 <= o <= 0x06FF:
+            return "ar"
+        if 0x0400 <= o <= 0x04FF:
+            return "ru"
+    low = text.lower()
+    if any(w in low for w in ("bonjour", "merci", "avec", "pour", "vous", "est-ce", "c'est")):
+        return "fr"
+    if any(w in low for w in ("hola", "gracias", "buenos", "para")):
+        return "es"
+    if any(w in low for w in ("hallo", "danke", "nicht", "bitte")):
+        return "de"
+    return "en"
+
+
+_PIPER_FULL_CATALOG = [
+    {"id": "en_US-lessac-medium", "rel": "en/en_US/lessac/medium/en_US-lessac-medium", "name": "Lessac", "language": "en-US", "languageLabel": "English (US)", "gender": "Female", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Hello from ANTIC. Fast local neural speech is ready."},
+    {"id": "en_US-amy-medium", "rel": "en/en_US/amy/medium/en_US-amy-medium", "name": "Amy", "language": "en-US", "languageLabel": "English (US)", "gender": "Female", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Hi there! Amy here, speaking locally at low latency."},
+    {"id": "en_US-ryan-high", "rel": "en/en_US/ryan/high/en_US-ryan-high", "name": "Ryan HD", "language": "en-US", "languageLabel": "English (US)", "gender": "Male", "quality": "High", "sizeMb": 121, "samplePhrase": "Hello! This is Ryan speaking in high definition."},
+    {"id": "en_GB-alba-medium", "rel": "en/en_GB/alba/medium/en_GB-alba-medium", "name": "Alba", "language": "en-GB", "languageLabel": "English (UK)", "gender": "Female", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Good day from ANTIC using the British Alba voice."},
+    {"id": "en_GB-alan-medium", "rel": "en/en_GB/alan/medium/en_GB-alan-medium", "name": "Alan", "language": "en-GB", "languageLabel": "English (UK)", "gender": "Male", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Hello, Alan here. Local voice synthesis is active."},
+    {"id": "fr_FR-siwis-medium", "rel": "fr/fr_FR/siwis/medium/fr_FR-siwis-medium", "name": "Siwis", "language": "fr-FR", "languageLabel": "French", "gender": "Female", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Bonjour depuis ANTIC. La synthèse vocale locale est prête."},
+    {"id": "fr_FR-tom-medium", "rel": "fr/fr_FR/tom/medium/fr_FR-tom-medium", "name": "Tom", "language": "fr-FR", "languageLabel": "French", "gender": "Male", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Salut, c'est Tom. La voix neurale locale fonctionne rapidement."},
+    {"id": "ar_JO-kareem-medium", "rel": "ar/ar_JO/kareem/medium/ar_JO-kareem-medium", "name": "Kareem", "language": "ar-JO", "languageLabel": "Arabic", "gender": "Male", "quality": "Medium", "sizeMb": 63, "samplePhrase": "مرحباً من أنتيك. الصوت العصبي المحلي جاهز للعمل."},
+    {"id": "es_ES-davefx-medium", "rel": "es/es_ES/davefx/medium/es_ES-davefx-medium", "name": "DaveFX", "language": "es-ES", "languageLabel": "Spanish", "gender": "Male", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Hola desde ANTIC. La voz neuronal local está lista."},
+    {"id": "de_DE-thorsten-medium", "rel": "de/de_DE/thorsten/medium/de_DE-thorsten-medium", "name": "Thorsten", "language": "de-DE", "languageLabel": "German", "gender": "Male", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Hallo von ANTIC. Die lokale Sprachausgabe ist bereit."},
+    {"id": "it_IT-paola-medium", "rel": "it/it_IT/paola/medium/it_IT-paola-medium", "name": "Paola", "language": "it-IT", "languageLabel": "Italian", "gender": "Female", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Ciao da ANTIC. La voce neurale locale è pronta."},
+    {"id": "pt_BR-faber-medium", "rel": "pt/pt_BR/faber/medium/pt_BR-faber-medium", "name": "Faber", "language": "pt-BR", "languageLabel": "Portuguese", "gender": "Male", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Olá do ANTIC. A síntese de voz local está pronta."},
+    {"id": "ru_RU-dmitri-medium", "rel": "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium", "name": "Dmitri", "language": "ru-RU", "languageLabel": "Russian", "gender": "Male", "quality": "Medium", "sizeMb": 63, "samplePhrase": "Привет из ANTIC. Локальный синтез речи готов."},
+]
+_PIPER_VOICES_CATALOG = {
+    "en": ("en_US-lessac-medium", "en/en_US/lessac/medium/en_US-lessac-medium"),
+    "fr": ("fr_FR-siwis-medium", "fr/fr_FR/siwis/medium/fr_FR-siwis-medium"),
+    "ar": ("ar_JO-kareem-medium", "ar/ar_JO/kareem/medium/ar_JO-kareem-medium"),
+    "es": ("es_ES-davefx-medium", "es/es_ES/davefx/medium/es_ES-davefx-medium"),
+    "de": ("de_DE-thorsten-medium", "de/de_DE/thorsten/medium/de_DE-thorsten-medium"),
+    "it": ("it_IT-paola-medium", "it/it_IT/paola/medium/it_IT-paola-medium"),
+    "pt": ("pt_BR-faber-medium", "pt/pt_BR/faber/medium/pt_BR-faber-medium"),
+    "ru": ("ru_RU-dmitri-medium", "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium"),
+}
+_PIPER_CACHE = {}
+_PIPER_LOCK = threading.Lock()
+
+
+def _piper_voices_dir() -> str:
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _list_piper_catalog():
+    vdir = _piper_voices_dir()
+    out = []
+    for item in _PIPER_FULL_CATALOG:
+        vid = item["id"]
+        installed = os.path.isfile(os.path.join(vdir, f"{vid}.onnx")) and os.path.isfile(
+            os.path.join(vdir, f"{vid}.onnx.json")
+        )
+        out.append({**item, "installed": installed})
+    return out
+
+
+def _download_piper_voice_by_id(voice_id: str) -> str:
+    import urllib.request
+    entry = next((x for x in _PIPER_FULL_CATALOG if x["id"] == voice_id), None)
+    if entry is None:
+        raise ValueError(f"Unknown Piper voice '{voice_id}'.")
+    vdir = _piper_voices_dir()
+    onnx_path = os.path.join(vdir, f"{voice_id}.onnx")
+    json_path = os.path.join(vdir, f"{voice_id}.onnx.json")
+    base_url = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/"
+    for ext, dst in ((".onnx", onnx_path), (".onnx.json", json_path)):
+        if not os.path.isfile(dst):
+            part = dst + ".part"
+            urllib.request.urlretrieve(base_url + entry["rel"] + ext, part)
+            os.replace(part, dst)
+    return onnx_path
+
+
+def _delete_piper_voice_by_id(voice_id: str) -> None:
+    vdir = _piper_voices_dir()
+    with _PIPER_LOCK:
+        _PIPER_CACHE.pop(voice_id, None)
+    for ext in (".onnx", ".onnx.json"):
+        p = os.path.join(vdir, f"{voice_id}{ext}")
+        if os.path.isfile(p):
+            os.remove(p)
+
+
+def _synthesize_piper_fast(text: str, lang_hint: str = "", voice_id: str = ""):
+    import wave
+    try:
+        from piper_tts import PiperVoice
+    except ImportError:
+        from piper import PiperVoice
+
+    req = (voice_id or "").strip()
+    entry = next((x for x in _PIPER_FULL_CATALOG if x["id"] == req), None) if req else None
+    if entry is not None:
+        vid = entry["id"]
+    else:
+        lang = _detect_piper_lang(text, lang_hint)
+        vid, _ = _PIPER_VOICES_CATALOG.get(lang, _PIPER_VOICES_CATALOG["en"])
+
+    with _PIPER_LOCK:
+        voice = _PIPER_CACHE.get(vid)
+        if voice is None:
+            onnx_path = _download_piper_voice_by_id(vid)
+            voice = PiperVoice.load(onnx_path)
+            _PIPER_CACHE[vid] = voice
+
+    buf = io.BytesIO()
+    with INFERENCE_LOCK:
+        if hasattr(voice, "synthesize_wav"):
+            with wave.open(buf, "wb") as wf:
+                voice.synthesize_wav(text, wf)
+        else:
+            # Compatibility with both piper-tts 1.2 (synthesize(text, wf)) and 1.3+ (generator)
+            try:
+                with wave.open(buf, "wb") as wf:
+                    voice.synthesize(text, wf)
+            except TypeError:
+                chunks = list(voice.synthesize(text))
+                if not chunks:
+                    raise RuntimeError("Piper returned empty audio.")
+                sr = getattr(chunks[0], "sample_rate", 22050)
+                pcm = b"".join(getattr(c, "audio_int16_bytes", b"") for c in chunks)
+                with wave.open(buf, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr)
+                    wf.writeframes(pcm)
+    return buf.getvalue(), vid
 
 
 def main():
@@ -826,14 +1053,22 @@ def _load_model_locked():
 
     MODEL_STATE = "loading"
     MODEL_ERROR = ""
-    dev = "cpu"
+    free_mb = 0.0
     if torch.cuda.is_available():
         try:
             free_b, _ = torch.cuda.mem_get_info()
-            if free_b / (1024 * 1024) >= 10000:
-                dev = "cuda"
+            free_mb = free_b / (1024 * 1024)
         except Exception:
-            dev = "cpu"
+            free_mb = 0.0
+    if free_mb < 8000:
+        msg = (
+            f"INSUFFICIENT_VRAM:SeamlessM4T v2 requires >= 8.0 GB free GPU VRAM "
+            f"(detected {free_mb/1024:.1f} GB). CPU fallback is disabled to prevent freezing."
+        )
+        MODEL_STATE = "error"
+        MODEL_ERROR = msg
+        raise RuntimeError(msg)
+    dev = "cuda"
     LOADED_PROC = AutoProcessor.from_pretrained(MODEL_ID, local_files_only=True)
     LOADED_MODEL = SeamlessM4Tv2Model.from_pretrained(MODEL_ID, local_files_only=True).to(dev)
     LOADED_DEVICE = dev

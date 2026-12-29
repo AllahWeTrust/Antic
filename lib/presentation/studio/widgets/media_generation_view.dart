@@ -5,6 +5,7 @@ import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
@@ -661,7 +662,7 @@ class _MediaGenerationViewState extends ConsumerState<MediaGenerationView> {
                           ),
                         ),
                         Text(
-                          '${hub.generatedMedia.length} asset(s)',
+                          '${formatCompactCount(hub.generatedMedia.length)} asset(s)',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: AnticColors.textMuted,

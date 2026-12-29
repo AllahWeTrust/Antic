@@ -558,7 +558,7 @@ class ModelProviderGateway {
             }
           }
 
-          var lineBuf = '';
+          final lineBuf = StringBuffer();
           final decodedStream = const Utf8Decoder(
             allowMalformed: true,
           ).bind(stream);
@@ -579,11 +579,28 @@ class ModelProviderGateway {
                 return;
               }
               try {
-                lineBuf += textChunk;
-                final lines = lineBuf.split('\n');
-                lineBuf = lines.removeLast();
-                for (final line in lines) {
-                  handleStreamLine(line);
+                // O(N) incremental newline scan — avoids O(M^2) string copying
+                // when multi-MB base64 partial images arrive across hundreds of chunks.
+                var start = 0;
+                while (true) {
+                  final nl = textChunk.indexOf('\n', start);
+                  if (nl == -1) {
+                    if (start < textChunk.length) {
+                      lineBuf.write(
+                        start == 0 ? textChunk : textChunk.substring(start),
+                      );
+                    }
+                    break;
+                  }
+                  final piece = textChunk.substring(start, nl);
+                  if (lineBuf.isEmpty) {
+                    handleStreamLine(piece);
+                  } else {
+                    lineBuf.write(piece);
+                    handleStreamLine(lineBuf.toString());
+                    lineBuf.clear();
+                  }
+                  start = nl + 1;
                 }
               } catch (e, st) {
                 unawaited(sub.cancel());
@@ -629,8 +646,9 @@ class ModelProviderGateway {
             );
           }
           // Flush any trailing line without a final newline.
-          if (lineBuf.trim().isNotEmpty) {
-            handleStreamLine(lineBuf);
+          if (lineBuf.isNotEmpty) {
+            handleStreamLine(lineBuf.toString());
+            lineBuf.clear();
           }
         }
 

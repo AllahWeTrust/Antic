@@ -36,6 +36,7 @@ import '../infrastructure/runtime/managed_runtime_manager.dart';
 import '../infrastructure/speech/audio_io_services.dart';
 import '../infrastructure/speech/speech_gateway.dart';
 import 'agent/agent_trigger_engine.dart';
+import 'agent/pending_approval_service.dart';
 import 'app_prefs_provider.dart';
 import 'server/remote_proxy_resolver.dart';
 import 'usage/ai_usage_service.dart';
@@ -245,6 +246,12 @@ final microphoneRecorderProvider = Provider<MicrophoneRecorderService>((ref) {
   final rec = MicrophoneRecorderService();
   ref.onDispose(rec.dispose);
   return rec;
+});
+
+final pendingApprovalServiceProvider = Provider<PendingApprovalService>((ref) {
+  final svc = PendingApprovalService(ref.watch(appPrefsStoreProvider));
+  ref.onDispose(svc.dispose);
+  return svc;
 });
 
 class _InMemoryModelRepository implements ModelRepository {

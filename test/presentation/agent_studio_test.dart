@@ -169,6 +169,23 @@ void main() {
       expect(find.byKey(const ValueKey('chat-filter-mixed')), findsOneWidget);
       expect(find.byKey(const ValueKey('chat-filter-human')), findsOneWidget);
       expect(find.byKey(const ValueKey('chat-filter-agent')), findsOneWidget);
+      // Verify New Chat button sits beside Search chats and history sidebar is resizable
+      final searchFinder = find.byKey(const ValueKey('agent-chats-search'));
+      final newBtnFinder = find.byKey(const ValueKey('agent-history-new-chat'));
+      final resizerFinder = find.byKey(const ValueKey('agent-chat-history-resizer'));
+      expect(searchFinder, findsOneWidget);
+      expect(newBtnFinder, findsOneWidget);
+      expect(resizerFinder, findsOneWidget);
+      expect(
+        tester.getTopLeft(newBtnFinder).dx,
+        greaterThan(tester.getTopLeft(searchFinder).dx),
+      );
+      final beforeWidth = tester.getSize(searchFinder).width;
+      await tester.drag(resizerFinder, const Offset(60, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(searchFinder).width, greaterThan(beforeWidth + 30));
+      await tester.tap(newBtnFinder);
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('chat-filter-agent')));
       await tester.pumpAndSettle();
 

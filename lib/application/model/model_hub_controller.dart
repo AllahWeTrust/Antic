@@ -524,6 +524,11 @@ class ModelHubController extends Notifier<ModelHubState> {
     ref.onDispose(() {
       unawaited(_remoteSyncSub?.cancel());
       unawaited(_remoteStreamDeltaSub?.cancel());
+      for (final t in _pendingConvStreamTimers.values) {
+        t.cancel();
+      }
+      _pendingConvStreamTimers.clear();
+      _pendingConvStreamBuffers.clear();
       for (final tok in _playgroundCancels.values) {
         tok.cancel('Controller disposed');
       }
@@ -2950,7 +2955,70 @@ class ModelHubController extends Notifier<ModelHubState> {
     await _load();
   }
 
+  final Map<String, ({String? text, String? reasoning, bool relayToPeers})>
+  _pendingConvStreamBuffers = {};
+  final Map<String, Timer> _pendingConvStreamTimers = {};
+
+  void _flushPendingConvStream(String convId) {
+    _pendingConvStreamTimers.remove(convId)?.cancel();
+    final pending = _pendingConvStreamBuffers.remove(convId);
+    if (pending == null || !ref.mounted) return;
+    _applyConvStreamStateNow(
+      convId,
+      text: pending.text,
+      reasoning: pending.reasoning,
+      relayToPeers: pending.relayToPeers,
+    );
+  }
+
   void _setConvStreamState(
+    String convId, {
+    String? text,
+    String? reasoning,
+    String? Function()? mediaStatus,
+    String? Function()? mediaPartial,
+    List<PlaygroundToolExecutionRecord>? tools,
+    bool? sending,
+    DateTime? startedAt,
+    bool relayToPeers = true,
+  }) {
+    if (!ref.mounted) return;
+    final isPureTokenDelta =
+        sending == null &&
+        tools == null &&
+        mediaStatus == null &&
+        mediaPartial == null &&
+        startedAt == null &&
+        (text != null || reasoning != null);
+    if (isPureTokenDelta) {
+      final prev = _pendingConvStreamBuffers[convId];
+      _pendingConvStreamBuffers[convId] = (
+        text: text ?? prev?.text,
+        reasoning: reasoning ?? prev?.reasoning,
+        relayToPeers: relayToPeers || (prev?.relayToPeers ?? false),
+      );
+      _pendingConvStreamTimers[convId] ??= Timer(
+        const Duration(milliseconds: 45),
+        () => _flushPendingConvStream(convId),
+      );
+      return;
+    }
+    _pendingConvStreamTimers.remove(convId)?.cancel();
+    final pending = _pendingConvStreamBuffers.remove(convId);
+    _applyConvStreamStateNow(
+      convId,
+      text: text ?? pending?.text,
+      reasoning: reasoning ?? pending?.reasoning,
+      mediaStatus: mediaStatus,
+      mediaPartial: mediaPartial,
+      tools: tools,
+      sending: sending,
+      startedAt: startedAt,
+      relayToPeers: relayToPeers,
+    );
+  }
+
+  void _applyConvStreamStateNow(
     String convId, {
     String? text,
     String? reasoning,
@@ -3040,6 +3108,8 @@ class ModelHubController extends Notifier<ModelHubState> {
     List<ModelPlaygroundMessage>? refreshedMessages,
     String? Function()? playgroundError,
   }) {
+    _pendingConvStreamTimers.remove(convId)?.cancel();
+    _pendingConvStreamBuffers.remove(convId);
     if (!ref.mounted) return;
     final nextSending = {...state.sendingPlaygroundConvIds}..remove(convId);
     final nextText = {...state.streamingTextByConv}..remove(convId);
@@ -3749,6 +3819,26 @@ class ModelHubController extends Notifier<ModelHubState> {
             ),
           );
         }
+      }
+
+      // Immediately name default-titled ("New Chat") conversations from the
+      // user's first prompt BEFORE starting a potentially long turn so the
+      // sidebar reflects the real topic right away (matching Agent Chat).
+      final convBefore = state.playgroundConversations
+          .where((c) => c.id == convId)
+          .firstOrNull;
+      if (convBefore != null &&
+          _isDefaultChatTitle(convBefore.title) &&
+          text.length >= 3 &&
+          updatedHistory.isNotEmpty) {
+        try {
+          await _generateTitleWithModel(
+            convId: convId,
+            provider: provider,
+            model: model,
+            recentMessages: [updatedHistory.last],
+          ).timeout(const Duration(seconds: 15), onTimeout: () {});
+        } catch (_) {}
       }
 
       String finalText = '';
@@ -4584,11 +4674,14 @@ class ModelHubController extends Notifier<ModelHubState> {
     }
   }
 
+  static final RegExp _thinkTagRe = RegExp(
+    r'<think>([\s\S]*?)</think>',
+    caseSensitive: false,
+  );
+
   static ({String thinking, String body}) _extractThinkTags(String raw) {
-    final matches = RegExp(
-      r'<think>([\s\S]*?)</think>',
-      caseSensitive: false,
-    ).allMatches(raw);
+    if (!raw.contains('<')) return (thinking: '', body: raw);
+    final matches = _thinkTagRe.allMatches(raw);
     if (matches.isEmpty) {
       final openIdx = raw.toLowerCase().indexOf('<think>');
       if (openIdx != -1) {
@@ -4607,12 +4700,7 @@ class ModelHubController extends Notifier<ModelHubState> {
         thinkBuf.write(t);
       }
     }
-    final body = raw
-        .replaceAll(
-          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
-          '',
-        )
-        .trim();
+    final body = raw.replaceAll(_thinkTagRe, '').trim();
     return (thinking: thinkBuf.toString(), body: body);
   }
 

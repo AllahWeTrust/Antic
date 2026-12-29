@@ -1534,7 +1534,7 @@ class HostRuntimeProvisioner {
     _progress(kind, 'Installing VoxCPM2 neural TTS engine…', 0.65);
     final res = await _env.runCommand(
       venvPy,
-      ['-m', 'pip', 'install', '--upgrade', 'voxcpm', 'soundfile'],
+      ['-m', 'pip', 'install', '--upgrade', 'voxcpm', 'soundfile', 'piper-tts', 'onnxruntime'],
       onOutput: (l) => _log(kind, l),
     );
     if (res.exitCode != 0) {

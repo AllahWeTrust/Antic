@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../application/workspace/workspace_list_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_segmented.dart';
@@ -476,7 +477,7 @@ class _Footer extends StatelessWidget {
       final n = state.items.length;
       child = Text(
         key: const ValueKey('footer-end'),
-        '$n workspace${n == 1 ? '' : 's'}',
+        '${formatCompactCount(n)} workspace${n == 1 ? '' : 's'}',
         style: style.copyWith(color: AnticColors.textMuted),
       );
     } else {
@@ -517,14 +518,14 @@ class _BulkSelectionBar extends StatelessWidget {
             key: const ValueKey('workspace-bulk-select-all'),
             onPressed: onSelectAll,
             child: Text(
-              allSelected ? 'Clear All' : 'Select All ($totalVisible)',
+              allSelected ? 'Clear All' : 'Select All (${formatCompactCount(totalVisible)})',
               style: const TextStyle(fontSize: 12),
             ),
           ),
           const SizedBox(width: 4),
           Expanded(
             child: Text(
-              '$selectedCount selected',
+              '${formatCompactCount(selectedCount)} selected',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -549,7 +550,7 @@ class _BulkSelectionBar extends StatelessWidget {
             ),
             icon: const Icon(Icons.delete_outline_rounded, size: 15),
             label: Text(
-              'Delete ($selectedCount)',
+              'Delete (${formatCompactCount(selectedCount)})',
               style: const TextStyle(fontSize: 12),
             ),
             onPressed: onDeleteSelected,

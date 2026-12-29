@@ -11,6 +11,7 @@ import '../../../application/providers.dart';
 import '../../../application/usage/ai_usage_service.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
@@ -1184,7 +1185,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          '${widget.hub.models.length} registered',
+                          '${formatCompactCount(widget.hub.models.length)} registered',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -1217,8 +1218,11 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                             return prov == null ||
                                 !AiUsageService.isProviderUnbilled(prov);
                           }
+                          final hasMultiVariant =
+                              groups.any((g) => g.variantCount > 1);
+                          final minH = hasMultiVariant ? 220.0 : 96.0;
                           final listH =
-                              (groups.length * 96.0).clamp(96.0, 400.0);
+                              (groups.length * 96.0).clamp(minH, 440.0);
                           return SizedBox(
                             height: listH,
                             child: AnticInfiniteScrollList(
@@ -1280,6 +1284,9 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                     ),
                                   ),
                                   child: ExpansionTile(
+                                    key: PageStorageKey(
+                                      'model-group-${group.identity.displayName}-${group.primary.id}',
+                                    ),
                                     tilePadding: const EdgeInsets.symmetric(
                                       horizontal: 12,
                                       vertical: 2,
@@ -1322,7 +1329,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                             ),
                                           ),
                                           child: Text(
-                                            '${group.variantCount} variants',
+                                            '${formatCompactCount(group.variantCount)} variants',
                                             style: TextStyle(
                                               fontSize: 10.5,
                                               fontWeight: FontWeight.w600,
@@ -1571,7 +1578,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         '${r.libraryName.isEmpty ? '' : ' · ${r.libraryName}'}'
                         '${r.parameterCount.isEmpty ? '' : ' · ${r.parameterCount}'}'
                         '${r.license.isEmpty ? '' : ' · ${r.license}'}'
-                        ' · ${r.downloads} dl · ${r.likes} ♥'
+                        ' · ${formatCompactCount(r.downloads)} dl · ${formatCompactCount(r.likes)} ♥'
                         '${r.gated ? ' · Gated' : ''}',
                         style: TextStyle(
                           fontSize: 11,
@@ -1903,7 +1910,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            'Repository Files in ${_hfSelectedRepo ?? ''} (${_hfFiles.length}) — Advanced',
+                            'Repository Files in ${_hfSelectedRepo ?? ''} (${formatCompactCount(_hfFiles.length)}) — Advanced',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -1917,7 +1924,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                   const Spacer(),
                   if (_hfSelectedPaths.isNotEmpty)
                     AnticButton(
-                      label: 'Download Selected (${_hfSelectedPaths.length})',
+                      label: 'Download Selected (${formatCompactCount(_hfSelectedPaths.length)})',
                       icon: Icons.download_rounded,
                       variant: AnticButtonVariant.outline,
                       onPressed: () {
@@ -2118,11 +2125,23 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
             const SizedBox(height: Gap.sm),
             TextField(
               controller: _ollamaEndpointCtrl,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Ollama host endpoint',
                 hintText: 'http://127.0.0.1:11434',
-                helperText:
-                    'Native Ollama pull (storage managed internally by Ollama).',
+                suffixIcon: Tooltip(
+                  message:
+                      'Native Ollama pull (storage managed internally by Ollama).',
+                  waitDuration: const Duration(milliseconds: 220),
+                  child: Icon(
+                    Icons.info_outline_rounded,
+                    size: 15,
+                    color: AnticColors.textMuted,
+                  ),
+                ),
+                suffixIconConstraints: const BoxConstraints(
+                  minWidth: 28,
+                  minHeight: 28,
+                ),
               ),
             ),
             const SizedBox(height: Gap.sm),
@@ -2152,7 +2171,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
               Row(
                 children: [
                   Text(
-                    'Ollama Library results (${_ollamaResults.length}${_ollamaHasMore ? '+' : ''})',
+                    'Ollama Library results (${formatCompactCount(_ollamaResults.length)}${_ollamaHasMore ? '+' : ''})',
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -2243,7 +2262,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                                 if (item.tagCount > 0) ...[
                                   const SizedBox(width: 8),
                                   Text(
-                                    '${item.tagCount} tags',
+                                    '${formatCompactCount(item.tagCount)} tags',
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: AnticColors.textMuted,
@@ -2961,7 +2980,7 @@ class _ModelHubTabState extends ConsumerState<_ModelHubTab> {
                         if (manifest.isNotEmpty) ...[
                           const SizedBox(height: Gap.sm),
                           Text(
-                            'File Manifest (${manifest.length}):',
+                            'File Manifest (${formatCompactCount(manifest.length)}):',
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,

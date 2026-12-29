@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../application/agent/studio_controller.dart';
 import '../../../application/app_prefs_provider.dart';
+import '../../../application/chat/chat_draft_persistence.dart';
 import '../../../application/chat/slash_command_expander.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
@@ -15,6 +16,7 @@ import '../../../application/server/remote_proxy_resolver.dart';
 import '../../../application/speech/workspace_speech_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
@@ -73,8 +75,51 @@ class ModelPlaygroundView extends ConsumerStatefulWidget {
 
 class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
   String? _selectedModelId;
+  static const double _defaultHistoryWidth = 230.0;
+  double _historyWidth = _defaultHistoryWidth;
   PlaygroundAttachment? _fullscreenImage;
   final _draftCtrl = AnticSlashTextEditingController();
+  late final ChatDraftPersistence _draftStore;
+  bool _restoringDraft = false;
+
+  String get _draftScopeKey =>
+      'playground_${widget.workspace.id}_${_activeConversation?.id ?? 'new'}';
+
+  String get _sysPromptScopeKey =>
+      'playground_sys_${widget.workspace.id}_${_activeConversation?.id ?? 'new'}';
+
+  void _onDraftChanged() {
+    if (_restoringDraft) return;
+    _draftStore.saveDraftDebounced(_draftScopeKey, _draftCtrl.text);
+  }
+
+  void _onSysPromptChanged() {
+    if (_restoringDraft) return;
+    _draftStore.saveDraftDebounced(_sysPromptScopeKey, _sysPromptCtrl.text);
+  }
+
+  Future<void> _restoreDraftFor(String? convId) async {
+    final scopeKey = 'playground_${widget.workspace.id}_${convId ?? 'new'}';
+    final sysKey = 'playground_sys_${widget.workspace.id}_${convId ?? 'new'}';
+    final saved = await _draftStore.loadDraft(scopeKey);
+    final savedSys = await _draftStore.loadDraft(sysKey);
+    final savedAtts = await _draftStore.loadAttachments(scopeKey);
+    if (!mounted || (_activeConversation?.id) != convId) return;
+    if (saved.isNotEmpty && _draftCtrl.text.isEmpty) {
+      _restoringDraft = true;
+      _draftCtrl.text = saved;
+      _draftCtrl.selection = TextSelection.collapsed(offset: saved.length);
+      _restoringDraft = false;
+    }
+    if (savedSys.isNotEmpty && _sysPromptCtrl.text != savedSys) {
+      _restoringDraft = true;
+      _sysPromptCtrl.text = savedSys;
+      _restoringDraft = false;
+    }
+    if (savedAtts.isNotEmpty && _stagedAttachments.isEmpty) {
+      setState(() => _stagedAttachments.addAll(savedAtts));
+    }
+  }
   late final FocusNode _draftFocusNode = FocusNode(
     onKeyEvent: (node, event) {
       if (event is KeyDownEvent) {
@@ -139,21 +184,6 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         architecture: m.architecture,
       );
 
-  void _pageScrollChat(int direction) {
-    if (!_chatScrollCtrl.hasClients) return;
-    final pos = _chatScrollCtrl.position;
-    final delta = pos.viewportDimension * 0.85 * direction;
-    final target = (pos.pixels + delta).clamp(
-      pos.minScrollExtent,
-      pos.maxScrollExtent,
-    );
-    _chatScrollCtrl.animateTo(
-      target,
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-    );
-  }
-
   void _syncImageDefaultsForModel(WorkspaceModel m) {
     final spec = _imageSpecFor(m);
     _imgSteps = spec.defaultSteps.clamp(spec.minSteps, spec.maxSteps);
@@ -188,6 +218,34 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     } else {
       _syncFromActiveConversation();
     }
+    _draftStore = ChatDraftPersistence(ref.read(appPrefsStoreProvider));
+    _draftCtrl.addListener(_onDraftChanged);
+    _sysPromptCtrl.addListener(_onSysPromptChanged);
+    unawaited(_restoreDraftFor(_activeConversation?.id));
+    unawaited(_restoreHistoryWidth());
+  }
+
+  Future<void> _restoreHistoryWidth() async {
+    try {
+      final raw = await ref
+          .read(appPrefsStoreProvider)
+          .read('playground_chat_history_width');
+      final parsed = double.tryParse((raw ?? '').trim());
+      if (mounted && parsed != null && parsed >= 170.0 && parsed <= 420.0) {
+        setState(() => _historyWidth = parsed);
+      }
+    } catch (_) {}
+  }
+
+  void _persistHistoryWidth() {
+    unawaited(
+      ref
+          .read(appPrefsStoreProvider)
+          .write(
+            'playground_chat_history_width',
+            _historyWidth.toStringAsFixed(1),
+          ),
+    );
   }
 
   void _syncDefaultsForActiveModel() {
@@ -230,6 +288,13 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         (oldWidget.hub.models.isEmpty && widget.hub.models.isNotEmpty) ||
         convSettingsChanged) {
       _syncFromActiveConversation();
+      if (oldWidget.hub.activePlaygroundConvId !=
+          widget.hub.activePlaygroundConvId) {
+        _restoringDraft = true;
+        _draftCtrl.clear();
+        _restoringDraft = false;
+        unawaited(_restoreDraftFor(widget.hub.activePlaygroundConvId));
+      }
     }
   }
 
@@ -237,21 +302,29 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     final conv = _activeConversation;
     if (conv == null) {
       _syncDefaultsForActiveModel();
+      _draftCtrl.setEnabled(_mode == PlaygroundMode.agentic);
       return;
     }
+    final modelChanged = _selectedModelId != conv.modelId;
     _selectedModelId = conv.modelId;
     _temperature = conv.temperature;
     _topP = conv.topP;
     _maxTokens = conv.maxTokens;
     _reasoningEffort = conv.reasoningEffort;
     _mode = conv.mode;
-    _sysPromptCtrl.text = conv.systemPrompt;
+    _draftCtrl.setEnabled(_mode == PlaygroundMode.agentic);
+    if (_sysPromptCtrl.text != conv.systemPrompt) {
+      _sysPromptCtrl.text = conv.systemPrompt;
+    }
     final model = _activeModel;
-    if (model != null) _syncImageDefaultsForModel(model);
+    if (model != null && modelChanged) _syncImageDefaultsForModel(model);
   }
 
   @override
   void dispose() {
+    _draftCtrl.removeListener(_onDraftChanged);
+    _sysPromptCtrl.removeListener(_onSysPromptChanged);
+    _draftStore.dispose();
     _draftFocusNode.dispose();
     _draftCtrl.dispose();
     _sysPromptCtrl.dispose();
@@ -342,6 +415,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         _stagedAttachments.add(att);
         _attachmentError = null;
       });
+      unawaited(_draftStore.saveAttachments(_draftScopeKey, _stagedAttachments));
     } catch (e) {
       if (mounted) {
         setState(
@@ -546,6 +620,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
       _stagedAttachments.addAll(added);
       if (errors.isNotEmpty) _attachmentError = errors.join(' ');
     });
+    unawaited(_draftStore.saveAttachments(_draftScopeKey, _stagedAttachments));
   }
 
   Future<void> _renameConversationDialog(ModelPlaygroundConversation conv) async {
@@ -589,7 +664,11 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
         : List<PlaygroundAttachment>.from(_stagedAttachments);
 
     if (overridePrompt == null) {
+      _restoringDraft = true;
       _draftCtrl.clear();
+      _restoringDraft = false;
+      unawaited(_draftStore.clearDraft(_draftScopeKey));
+      unawaited(_draftStore.saveAttachments(_draftScopeKey, const []));
       setState(() {
         _stagedAttachments.clear();
         _attachmentError = null;
@@ -757,23 +836,30 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
     final activeImageSpec =
         model != null && isImageModel ? _imageSpecFor(model) : null;
 
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.pageUp): () =>
-            _pageScrollChat(-1),
-        const SingleActivator(LogicalKeyboardKey.pageDown): () =>
-            _pageScrollChat(1),
-        const SingleActivator(LogicalKeyboardKey.escape): () {
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.escape) {
           if (_fullscreenImage != null) {
             setState(() => _fullscreenImage = null);
-          } else if (_showSettingsPopup) {
-            setState(() => _showSettingsPopup = false);
+            return KeyEventResult.handled;
           }
-        },
+          if (_showSettingsPopup) {
+            setState(() => _showSettingsPopup = false);
+            return KeyEventResult.handled;
+          }
+          if (_openDiffs != null && _openDiffs!.isNotEmpty) {
+            setState(() {
+              _openDiffs = null;
+              _focusedDiffId = null;
+            });
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
       },
-      child: Focus(
-        autofocus: true,
-        child: Column(
+      child: Column(
           children: [
         // Single unified header bar: Back + Model Name + Raw/Agentic Switch + Permissions
         Padding(
@@ -869,6 +955,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   selected: _mode,
                   onChanged: (next) {
                     setState(() => _mode = next);
+                    _draftCtrl.setEnabled(next == PlaygroundMode.agentic);
                     final cid = widget.hub.activePlaygroundConvId;
                     if (cid != null) {
                       unawaited(
@@ -948,92 +1035,66 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                   hub: widget.hub,
                   controller: widget.controller,
                 )
-              : Row(
+              : LayoutBuilder(
+                  builder: (context, splitBox) {
+                    final maxHistoryW = (splitBox.maxWidth * 0.45).clamp(
+                      170.0,
+                      420.0,
+                    );
+                    final clampedHistoryW = _historyWidth.clamp(
+                      170.0,
+                      maxHistoryW,
+                    );
+                    return Row(
       children: [
-        // 1. Conversation Sidebar (with optional model filter, never forcibly isolated)
+        // 1. Conversation Sidebar (resizable + search + adjacent New Chat button)
         SizedBox(
-          width: 230,
+          width: clampedHistoryW,
           child: Material(
             color: AnticColors.surfaceInput,
             child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.all(Gap.sm),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Model Chats',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(Gap.sm, Gap.sm, Gap.sm, Gap.xs),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Model Chats',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
-                    AnticButton(
-                      key: const ValueKey('playground-new-chat'),
-                      label: 'New',
-                      icon: Icons.add_rounded,
-                      variant: AnticButtonVariant.outline,
-                      onPressed: model == null
-                          ? null
-                          : () {
-                              setState(() {
-                                _stagedAttachments.clear();
-                                _attachmentError = null;
-                                _temperature = caps.defaultTemperature;
-                                _topP = caps.defaultTopP;
-                                _maxTokens = caps.defaultMaxTokens;
-                                _reasoningEffort = caps.defaultReasoningEffort;
-                              });
-                              widget.controller.createPlaygroundConversation(
-                                modelId: model.id,
-                                temperature: caps.defaultTemperature,
-                                topP: caps.defaultTopP,
-                                maxTokens: caps.defaultMaxTokens,
-                                reasoningEffort: caps.defaultReasoningEffort,
-                                systemPrompt: _sysPromptCtrl.text,
-                              );
-                            },
-                    ),
-                  ],
+                  ),
                 ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(Gap.sm, 0, Gap.sm, Gap.xs),
-                child: TextField(
-                  key: const ValueKey('model-chats-search'),
+                child: AnticChatSearchAndNewRow(
+                  searchKey: const ValueKey('model-chats-search'),
+                  newChatKey: const ValueKey('playground-new-chat'),
                   controller: _chatSearchCtrl,
                   onChanged: (_) => setState(() {}),
-                  style: const TextStyle(fontSize: 12),
-                  decoration: InputDecoration(
-                    hintText: 'Search chats…',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    prefixIcon: const Icon(Icons.search_rounded, size: 15),
-                    prefixIconConstraints: const BoxConstraints(
-                      minWidth: 30,
-                      minHeight: 28,
-                    ),
-                    suffixIcon: _chatSearchCtrl.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: 'Clear search',
-                            icon: const Icon(Icons.close_rounded, size: 14),
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 26,
-                              minHeight: 26,
-                            ),
-                            onPressed: () {
-                              _chatSearchCtrl.clear();
-                              setState(() {});
-                            },
-                          ),
-                  ),
+                  fontSize: 12,
+                  onNewChat: model == null
+                      ? null
+                      : () {
+                          setState(() {
+                            _stagedAttachments.clear();
+                            _attachmentError = null;
+                            _temperature = caps.defaultTemperature;
+                            _topP = caps.defaultTopP;
+                            _maxTokens = caps.defaultMaxTokens;
+                            _reasoningEffort = caps.defaultReasoningEffort;
+                          });
+                          widget.controller.createPlaygroundConversation(
+                            modelId: model.id,
+                            temperature: caps.defaultTemperature,
+                            topP: caps.defaultTopP,
+                            maxTokens: caps.defaultMaxTokens,
+                            reasoningEffort: caps.defaultReasoningEffort,
+                            systemPrompt: _sysPromptCtrl.text,
+                          );
+                        },
                 ),
               ),
               const Divider(height: 1),
@@ -1166,7 +1227,17 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
           ),
           ),
         ),
-        const VerticalDivider(width: 1),
+        AnticResizablePaneDivider(
+          key: const ValueKey('playground-chat-history-resizer'),
+          onDelta: (dx) => setState(() {
+            _historyWidth = (_historyWidth + dx).clamp(170.0, maxHistoryW);
+          }),
+          onDragEnd: _persistHistoryWidth,
+          onReset: () {
+            setState(() => _historyWidth = _defaultHistoryWidth);
+            _persistHistoryWidth();
+          },
+        ),
 
         // 2. Main Chat Area + Antigravity-style Composer & Model Popup
         Expanded(
@@ -1368,6 +1439,9 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                               isSpeaking:
                                   speech.activeSpeakingMessageId == m.id &&
                                       speech.isSpeaking,
+                              isSynthesizing:
+                                  speech.activeSpeakingMessageId == m.id &&
+                                      speech.isSynthesizing,
                               playbackDebugMeta:
                                   speech.routingConfig.showPlaybackDebugTag &&
                                           speech.activePlaybackMeta?.messageId ==
@@ -1632,6 +1706,8 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                               constraints: const BoxConstraints(maxWidth: 760),
                               child: LiveVoiceBar(
                                 liveTranscript: sp.liveTranscript,
+                                confirmedTranscript: sp.confirmedTranscript,
+                                interimTranscript: sp.interimTranscript,
                                 detectedLanguage: sp.detectedSttLanguage,
                                 sttDebugMeta:
                                     sp.routingConfig.showPlaybackDebugTag
@@ -1760,7 +1836,6 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                       commandItems: () {
                                         final isAgentic =
                                             _mode == PlaygroundMode.agentic;
-                                        _draftCtrl.setEnabled(isAgentic);
                                         if (!isAgentic) {
                                           return const <AnticChatCommandItem>[];
                                         }
@@ -1885,6 +1960,10 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                                         : PlaygroundMode
                                                             .agentic;
                                                     setState(() => _mode = next);
+                                                    _draftCtrl.setEnabled(
+                                                      next ==
+                                                          PlaygroundMode.agentic,
+                                                    );
                                                     final cid = widget
                                                         .hub
                                                         .activePlaygroundConvId;
@@ -1958,7 +2037,7 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
                                                 const <AgentMcpServer>[]);
                                         return mcps.isEmpty
                                             ? 'Set up'
-                                            : '${mcps.length} active';
+                                            : '${formatCompactCount(mcps.length)} active';
                                       }(),
                                       hintText: model == null
                                           ? 'Register a model in Model Hub first…'
@@ -2324,10 +2403,11 @@ class _ModelPlaygroundViewState extends ConsumerState<ModelPlaygroundView> {
           ),
         ),
       ],
-    ),
+    );
+                  },
+                ),
           ),
         ],
-      ),
       ),
     );
   }

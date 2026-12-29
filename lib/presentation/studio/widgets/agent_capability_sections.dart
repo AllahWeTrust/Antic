@@ -11,7 +11,9 @@ import '../../../application/agent/agent_execution_layer.dart';
 import '../../../application/providers.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/model/interaction_contract.dart';
@@ -154,7 +156,8 @@ class _AgentSkillsSectionState extends ConsumerState<AgentSkillsSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AgentConfigHeader(
-          title: 'Skills ($activeCount active / ${widget.skills.length})',
+          title:
+              'Skills (${formatCompactCount(activeCount)} active / ${formatCompactCount(widget.skills.length)})',
           subtitle:
               'Enabled skills inject their instructions directly into the agent execution context.',
           trailing: AnticButton(
@@ -259,87 +262,95 @@ class _AgentSkillsSectionState extends ConsumerState<AgentSkillsSection> {
             style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
           )
         else
-          for (final s in filtered)
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceInput,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: s.enabled
-                      ? AnticColors.emeraldLine
-                      : AnticColors.hairline,
+          AnticBoundedListContainer(
+            itemCount: filtered.length,
+            estimatedItemHeight: 94.0,
+            maxHeight: 380.0,
+            itemBuilder: (context, idx) {
+              final s = filtered[idx];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: s.enabled
+                        ? AnticColors.emeraldLine
+                        : AnticColors.hairline,
+                  ),
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '${s.name} · v${s.version}',
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${s.name} · v${s.version}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ),
-                      Switch.adaptive(
-                        value: s.enabled,
-                        onChanged: (v) => widget.onSave(s.copyWith(enabled: v)),
-                      ),
-                      IconButton(
-                        tooltip: 'Edit skill',
-                        icon: Icon(
-                          Icons.edit_outlined,
-                          size: 15,
+                        Switch.adaptive(
+                          value: s.enabled,
+                          onChanged: (v) =>
+                              widget.onSave(s.copyWith(enabled: v)),
+                        ),
+                        IconButton(
+                          tooltip: 'Edit skill',
+                          icon: Icon(
+                            Icons.edit_outlined,
+                            size: 15,
+                            color: AnticColors.textSecondary,
+                          ),
+                          onPressed: () => setState(() {
+                            _editingId = s.id;
+                            _nameCtrl.text = s.name;
+                            _descCtrl.text = s.description;
+                            _versionCtrl.text = s.version;
+                            _instructionsCtrl.text = s.instructions;
+                          }),
+                        ),
+                        IconButton(
+                          tooltip: 'Remove skill',
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 15,
+                            color: AnticColors.danger,
+                          ),
+                          onPressed: () => widget.onDelete(s.id),
+                        ),
+                      ],
+                    ),
+                    if (s.description.isNotEmpty)
+                      Text(
+                        s.description,
+                        style: TextStyle(
+                          fontSize: 11.5,
                           color: AnticColors.textSecondary,
                         ),
-                        onPressed: () => setState(() {
-                          _editingId = s.id;
-                          _nameCtrl.text = s.name;
-                          _descCtrl.text = s.description;
-                          _versionCtrl.text = s.version;
-                          _instructionsCtrl.text = s.instructions;
-                        }),
                       ),
-                      IconButton(
-                        tooltip: 'Remove skill',
-                        icon: Icon(
-                          Icons.delete_outline_rounded,
-                          size: 15,
-                          color: AnticColors.danger,
+                    if (s.instructions.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        s.instructions,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: AnticColors.textMuted,
                         ),
-                        onPressed: () => widget.onDelete(s.id),
                       ),
                     ],
-                  ),
-                  if (s.description.isNotEmpty)
-                    Text(
-                      s.description,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: AnticColors.textSecondary,
-                      ),
-                    ),
-                  if (s.instructions.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      s.instructions,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontFamily: 'monospace',
-                        color: AnticColors.textMuted,
-                      ),
-                    ),
                   ],
-                ],
-              ),
-            ),
+                ),
+              );
+            },
+          ),
       ],
     );
   }
@@ -487,8 +498,9 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const AgentConfigHeader(
-          title: 'Functional Tool Registry',
+        AgentConfigHeader(
+          title:
+              'Functional Tool Registry (${formatCompactCount(tools.where((t) => t.enabled).length)} active / ${formatCompactCount(tools.length)})',
           subtitle:
               'Registered tools are exposed to the model with their JSON schema and validated against Permissions before execution.',
         ),
@@ -673,91 +685,100 @@ class _AgentToolsSectionState extends ConsumerState<AgentToolsSection> {
             style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
           )
         else
-          for (final t in tools)
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceInput,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: t.enabled
-                      ? AnticColors.emeraldLine
-                      : AnticColors.hairline,
+          AnticBoundedListContainer(
+            itemCount: tools.length,
+            estimatedItemHeight: 90.0,
+            maxHeight: 380.0,
+            itemBuilder: (context, idx) {
+              final t = tools[idx];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: t.enabled
+                        ? AnticColors.emeraldLine
+                        : AnticColors.hairline,
+                  ),
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '${t.name} · ${t.permissionLevel} · ${t.source}',
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${t.name} · ${t.permissionLevel} · ${t.source}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ),
-                      TextButton(
-                        onPressed: () => _testTool(t),
-                        child: const Text('Test', style: TextStyle(fontSize: 11)),
-                      ),
-                      Switch.adaptive(
-                        value: t.enabled,
-                        onChanged: (v) => widget.onSave(t.copyWith(enabled: v)),
-                      ),
-                      IconButton(
-                        key: ValueKey('tool-edit-${t.id}'),
-                        tooltip: 'Edit tool',
-                        icon: Icon(
-                          Icons.edit_outlined,
-                          size: 15,
+                        TextButton(
+                          onPressed: () => _testTool(t),
+                          child:
+                              const Text('Test', style: TextStyle(fontSize: 11)),
+                        ),
+                        Switch.adaptive(
+                          value: t.enabled,
+                          onChanged: (v) =>
+                              widget.onSave(t.copyWith(enabled: v)),
+                        ),
+                        IconButton(
+                          key: ValueKey('tool-edit-${t.id}'),
+                          tooltip: 'Edit tool',
+                          icon: Icon(
+                            Icons.edit_outlined,
+                            size: 15,
+                            color: AnticColors.textSecondary,
+                          ),
+                          onPressed: () => _startEditing(t),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete tool',
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 15,
+                            color: AnticColors.danger,
+                          ),
+                          onPressed: () {
+                            if (_editingTool?.id == t.id) {
+                              _cancelEditing();
+                            }
+                            widget.onDelete(t.id);
+                          },
+                        ),
+                      ],
+                    ),
+                    if (t.description.isNotEmpty)
+                      Text(
+                        t.description,
+                        style: TextStyle(
+                          fontSize: 11.5,
                           color: AnticColors.textSecondary,
                         ),
-                        onPressed: () => _startEditing(t),
                       ),
-                      IconButton(
-                        tooltip: 'Delete tool',
-                        icon: Icon(
-                          Icons.delete_outline_rounded,
-                          size: 15,
-                          color: AnticColors.danger,
+                    if (t.lastResult != null && t.lastResult!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Last result: ${t.lastResult}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontFamily: 'monospace',
+                          color: AnticColors.emerald,
                         ),
-                        onPressed: () {
-                          if (_editingTool?.id == t.id) {
-                            _cancelEditing();
-                          }
-                          widget.onDelete(t.id);
-                        },
                       ),
                     ],
-                  ),
-                  if (t.description.isNotEmpty)
-                    Text(
-                      t.description,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: AnticColors.textSecondary,
-                      ),
-                    ),
-                  if (t.lastResult != null && t.lastResult!.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Last result: ${t.lastResult}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontFamily: 'monospace',
-                        color: AnticColors.emerald,
-                      ),
-                    ),
                   ],
-                ],
-              ),
-            ),
+                ),
+              );
+            },
+          ),
       ],
     );
   }
@@ -920,7 +941,7 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AgentConfigHeader(
-          title: 'MCP Servers (${widget.servers.length})',
+          title: 'MCP Servers (${formatCompactCount(widget.servers.length)})',
           subtitle:
               'Servers remain Disconnected until a real MCP initialize & capability discovery succeeds.',
           trailing: widget.servers.isNotEmpty
@@ -1118,8 +1139,12 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
             style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
           )
         else
-          for (final s in widget.servers) ...[
-            () {
+          AnticBoundedListContainer(
+            itemCount: widget.servers.length,
+            estimatedItemHeight: 108.0,
+            maxHeight: 380.0,
+            itemBuilder: (context, idx) {
+              final s = widget.servers[idx];
               final tools = _decodeList(s.discoveredToolsJson);
               final resources = _decodeList(s.discoveredResourcesJson);
               final prompts = _decodeList(s.discoveredPromptsJson);
@@ -1240,8 +1265,8 @@ class _AgentMcpSectionState extends ConsumerState<AgentMcpSection> {
                   ],
                 ),
               );
-            }(),
-          ],
+            },
+          ),
       ],
     );
   }
@@ -1331,7 +1356,8 @@ class _AgentKnowledgeSectionState extends ConsumerState<AgentKnowledgeSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AgentConfigHeader(
-          title: 'Knowledge & Indexed Files (${widget.files.length})',
+          title:
+              'Knowledge & Indexed Files (${formatCompactCount(widget.files.length)})',
           subtitle:
               'Indexed text/markdown/code files are retrieved into context when "Read agent knowledge" is permitted.',
           trailing: AnticButton(
@@ -1356,93 +1382,100 @@ class _AgentKnowledgeSectionState extends ConsumerState<AgentKnowledgeSection> {
             style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
           )
         else
-          for (final f in filtered)
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceInput,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: f.indexed
-                      ? AnticColors.emeraldLine
-                      : AnticColors.hairline,
+          AnticBoundedListContainer(
+            itemCount: filtered.length,
+            estimatedItemHeight: 74.0,
+            maxHeight: 380.0,
+            itemBuilder: (context, idx) {
+              final f = filtered[idx];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: f.indexed
+                        ? AnticColors.emeraldLine
+                        : AnticColors.hairline,
+                  ),
                 ),
-              ),
-              child: InkWell(
-                onTap: () => setState(
-                  () => _expandedId = _expandedId == f.id ? null : f.id,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          f.indexed
-                              ? Icons.check_circle_outline_rounded
-                              : Icons.description_outlined,
-                          size: 15,
-                          color: f.indexed
-                              ? AnticColors.emerald
-                              : AnticColors.textMuted,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            f.name,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
+                child: InkWell(
+                  onTap: () => setState(
+                    () => _expandedId = _expandedId == f.id ? null : f.id,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            f.indexed
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.description_outlined,
+                            size: 15,
+                            color: f.indexed
+                                ? AnticColors.emerald
+                                : AnticColors.textMuted,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              f.name,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
+                          Text(
+                            '${f.sourceType} · ${f.sizeLabel}',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: AnticColors.textMuted,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Delete knowledge file',
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 15,
+                              color: AnticColors.danger,
+                            ),
+                            onPressed: () => widget.onDelete(f.id),
+                          ),
+                        ],
+                      ),
+                      if (f.indexError != null && f.indexError!.isNotEmpty)
                         Text(
-                          '${f.sourceType} · ${f.sizeLabel}',
+                          f.indexError!,
                           style: TextStyle(
-                            fontSize: 10.5,
-                            color: AnticColors.textMuted,
+                            fontSize: 11,
+                            color: AnticColors.heritageGold,
                           ),
                         ),
-                        IconButton(
-                          tooltip: 'Delete knowledge file',
-                          icon: Icon(
-                            Icons.delete_outline_rounded,
-                            size: 15,
-                            color: AnticColors.danger,
+                      if (_expandedId == f.id &&
+                          f.contentExcerpt.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        const Divider(height: 1),
+                        const SizedBox(height: 6),
+                        Text(
+                          f.contentExcerpt.length > 600
+                              ? '${f.contentExcerpt.substring(0, 600)}…'
+                              : f.contentExcerpt,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: AnticColors.textSecondary,
                           ),
-                          onPressed: () => widget.onDelete(f.id),
                         ),
                       ],
-                    ),
-                    if (f.indexError != null && f.indexError!.isNotEmpty)
-                      Text(
-                        f.indexError!,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AnticColors.heritageGold,
-                        ),
-                      ),
-                    if (_expandedId == f.id &&
-                        f.contentExcerpt.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      const Divider(height: 1),
-                      const SizedBox(height: 6),
-                      Text(
-                        f.contentExcerpt.length > 600
-                            ? '${f.contentExcerpt.substring(0, 600)}…'
-                            : f.contentExcerpt,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          color: AnticColors.textSecondary,
-                        ),
-                      ),
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
+          ),
       ],
     );
   }

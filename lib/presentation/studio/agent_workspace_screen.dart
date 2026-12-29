@@ -10,6 +10,7 @@ import '../../application/workspace/opened_workspace.dart';
 import '../../core/layout/responsive_scale.dart';
 import '../../core/theme/antic_colors.dart';
 import '../../core/theme/antic_theme.dart';
+import '../../core/utils/antic_number_format.dart';
 import '../../core/widgets/agent_icons.dart';
 import '../../core/widgets/antic_button.dart';
 import '../../core/widgets/antic_confirm_dialog.dart';
@@ -483,12 +484,12 @@ class _OverviewSection extends StatelessWidget {
             runSpacing: Gap.md,
             children: [
               _StatBox('Model', bundle.brain.modelName),
-              _StatBox('Memories', '${bundle.memories.length}'),
-              _StatBox('Conversations', '${bundle.conversations.length}'),
-              _StatBox('Skills', '${bundle.skills.length}'),
-              _StatBox('Tools', '${bundle.tools.length}'),
-              _StatBox('MCP Servers', '${bundle.mcpServers.length}'),
-              _StatBox('Files', '${bundle.knowledgeFiles.length}'),
+              _StatBox('Memories', formatCompactCount(bundle.memories.length)),
+              _StatBox('Conversations', formatCompactCount(bundle.conversations.length)),
+              _StatBox('Skills', formatCompactCount(bundle.skills.length)),
+              _StatBox('Tools', formatCompactCount(bundle.tools.length)),
+              _StatBox('MCP Servers', formatCompactCount(bundle.mcpServers.length)),
+              _StatBox('Files', formatCompactCount(bundle.knowledgeFiles.length)),
             ],
           ),
         ],

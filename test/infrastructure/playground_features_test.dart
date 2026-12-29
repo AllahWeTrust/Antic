@@ -397,9 +397,12 @@ void main() {
         container.read(modelHubControllerProvider(wsId)).playgroundError,
         isNull,
       );
-      expect(adapter.requests, hasLength(1));
+      final streamReqs = adapter.requests
+          .where((r) => r['stream'] == true)
+          .toList();
+      expect(streamReqs, hasLength(1));
       final sentMsg =
-          (adapter.requests.first['messages'] as List<dynamic>).last
+          (streamReqs.first['messages'] as List<dynamic>).last
               as Map<String, dynamic>;
       expect(
         sentMsg['content'].toString(),

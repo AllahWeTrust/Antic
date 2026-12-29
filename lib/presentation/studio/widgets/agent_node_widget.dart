@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/agent_icons.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_types.dart';
@@ -274,7 +275,7 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                 bottom: -9,
                 child: Tooltip(
                   message: widget.isCollapsed
-                      ? 'Expand ${widget.hiddenCount} hidden'
+                      ? 'Expand ${formatCompactCount(widget.hiddenCount)} hidden'
                       : 'Collapse branch',
                   child: GestureDetector(
                     key: ValueKey('agent-collapse-${a.id}'),
@@ -294,7 +295,9 @@ class _AgentNodeWidgetState extends State<AgentNodeWidget> {
                         ),
                       ),
                       child: Text(
-                        widget.isCollapsed ? '+${widget.hiddenCount}' : '−',
+                        widget.isCollapsed
+                            ? '+${formatCompactCount(widget.hiddenCount)}'
+                            : '−',
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w600,

@@ -7,13 +7,16 @@ import 'package:uuid/uuid.dart';
 
 import '../../../application/agent/agent_execution_layer.dart';
 import '../../../application/agent/agent_trigger_engine.dart';
+import '../../../application/agent/studio_controller.dart';
 import '../../../application/model/model_hub_controller.dart';
 import '../../../application/providers.dart';
 import '../../../application/server/workspace_sync_bus.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_confirm_dialog.dart';
+import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_rich_text_editor.dart';
 import '../../../domain/agent/agent.dart';
 import '../../../domain/agent/agent_trigger.dart';
@@ -147,6 +150,12 @@ class _AgentTriggersSectionState extends ConsumerState<AgentTriggersSection> {
       _history = history;
       _loading = false;
     });
+    ref.invalidate(
+      agentTriggersProvider((
+        workspaceId: widget.workspaceId,
+        agentId: requestedAgentId,
+      )),
+    );
   }
 
   void _syncScheduleCtrlFromBuilder() {
@@ -601,7 +610,8 @@ class _AgentTriggersSectionState extends ConsumerState<AgentTriggersSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AgentConfigHeader(
-          title: 'Triggers ($enabledCount active / ${_triggers.length})',
+          title:
+              'Triggers (${formatCompactCount(enabledCount)} active / ${formatCompactCount(_triggers.length)})',
           subtitle:
               'Executable event subscriptions, schedules, and activation rules that wake this agent.',
           trailing: AnticButton(
@@ -1402,168 +1412,175 @@ class _AgentTriggersSectionState extends ConsumerState<AgentTriggersSection> {
             ),
           ),
         ] else ...[
-          for (final t in _triggers)
-            Container(
-              key: ValueKey('trigger-card-${t.id}'),
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceInput,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: t.enabled
-                      ? AnticColors.emeraldLine
-                      : AnticColors.hairline,
+          AnticBoundedListContainer(
+            itemCount: _triggers.length,
+            estimatedItemHeight: 112.0,
+            maxHeight: 380.0,
+            itemBuilder: (context, idx) {
+              final t = _triggers[idx];
+              return Container(
+                key: ValueKey('trigger-card-${t.id}'),
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceInput,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: t.enabled
+                        ? AnticColors.emeraldLine
+                        : AnticColors.hairline,
+                  ),
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(AnticRadii.pill),
-                          color: AnticColors.emerald.withValues(alpha: 0.14),
-                        ),
-                        child: Text(
-                          t.category.label,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: AnticColors.emerald,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(AnticRadii.pill),
+                            color: AnticColors.emerald.withValues(alpha: 0.14),
+                          ),
+                          child: Text(
+                            t.category.label,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.emerald,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          t.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: AnticColors.textPrimary,
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            t.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.textPrimary,
+                            ),
                           ),
                         ),
-                      ),
-                      Switch(
-                        value: t.enabled,
-                        activeThumbColor: AnticColors.emerald,
-                        onChanged: (v) async {
-                          await _store.saveTrigger(t.copyWith(enabled: v));
-                          await _load();
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    [
-                      t.eventSource.label,
-                      if (t.eventTopic.isNotEmpty) 'topic: ${t.eventTopic}',
-                      if (t.scheduleExpression.isNotEmpty)
-                        '${t.scheduleExpression} (${t.timezone})',
-                      if (t.condition != null)
-                        'when ${t.condition!.field} ${t.condition!.operator} ${t.condition!.value}',
-                    ].join(' · '),
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AnticColors.textSecondary,
+                        Switch(
+                          value: t.enabled,
+                          activeThumbColor: AnticColors.emerald,
+                          onChanged: (v) async {
+                            await _store.saveTrigger(t.copyWith(enabled: v));
+                            await _load();
+                          },
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Text(
-                        'Runs: ${t.activationCount}'
-                        '${t.lastStatus != null ? ' · Last: ${t.lastStatus}' : ''}',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: t.lastStatus == 'failed' ||
-                                  t.lastStatus == 'blocked'
-                              ? AnticColors.warning
-                              : AnticColors.textMuted,
-                        ),
+                    const SizedBox(height: 4),
+                    Text(
+                      [
+                        t.eventSource.label,
+                        if (t.eventTopic.isNotEmpty) 'topic: ${t.eventTopic}',
+                        if (t.scheduleExpression.isNotEmpty)
+                          '${t.scheduleExpression} (${t.timezone})',
+                        if (t.condition != null)
+                          'when ${t.condition!.field} ${t.condition!.operator} ${t.condition!.value}',
+                      ].join(' · '),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AnticColors.textSecondary,
                       ),
-                      const Spacer(),
-                      Tooltip(
-                        message: 'Test fire trigger',
-                        child: InkWell(
-                          onTap: _firingTriggerId == t.id
-                              ? null
-                              : () => _testFireTrigger(t),
-                          borderRadius: BorderRadius.circular(6),
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: _firingTriggerId == t.id
-                                ? SizedBox(
-                                    width: 13,
-                                    height: 13,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 1.8,
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Text(
+                          'Runs: ${formatCompactCount(t.activationCount)}'
+                          '${t.lastStatus != null ? ' · Last: ${t.lastStatus}' : ''}',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: t.lastStatus == 'failed' ||
+                                    t.lastStatus == 'blocked'
+                                ? AnticColors.warning
+                                : AnticColors.textMuted,
+                          ),
+                        ),
+                        const Spacer(),
+                        Tooltip(
+                          message: 'Test fire trigger',
+                          child: InkWell(
+                            onTap: _firingTriggerId == t.id
+                                ? null
+                                : () => _testFireTrigger(t),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: _firingTriggerId == t.id
+                                  ? SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.8,
+                                        color: AnticColors.emerald,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.play_arrow_rounded,
+                                      size: 16,
                                       color: AnticColors.emerald,
                                     ),
-                                  )
-                                : Icon(
-                                    Icons.play_arrow_rounded,
-                                    size: 16,
-                                    color: AnticColors.emerald,
-                                  ),
+                            ),
                           ),
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'Edit trigger',
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(4),
-                        icon: Icon(
-                          Icons.edit_outlined,
-                          size: 14.5,
-                          color: AnticColors.textMuted,
+                        IconButton(
+                          tooltip: 'Edit trigger',
+                          constraints: const BoxConstraints(),
+                          padding: const EdgeInsets.all(4),
+                          icon: Icon(
+                            Icons.edit_outlined,
+                            size: 14.5,
+                            color: AnticColors.textMuted,
+                          ),
+                          onPressed: () => _startEdit(t),
                         ),
-                        onPressed: () => _startEdit(t),
-                      ),
-                      IconButton(
-                        tooltip: 'Delete trigger',
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(4),
-                        icon: Icon(
-                          Icons.delete_outline_rounded,
-                          size: 14.5,
-                          color: AnticColors.danger,
+                        IconButton(
+                          tooltip: 'Delete trigger',
+                          constraints: const BoxConstraints(),
+                          padding: const EdgeInsets.all(4),
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 14.5,
+                            color: AnticColors.danger,
+                          ),
+                          onPressed: () async {
+                            final ok = await confirmAnticDelete(
+                              context,
+                              title: 'Delete Trigger?',
+                              message: 'Delete trigger "${t.name}"?',
+                              confirmLabel: 'Delete',
+                            );
+                            if (!ok || !mounted) return;
+                            await _store.deleteTrigger(
+                              widget.workspaceId,
+                              widget.agent.id,
+                              t.id,
+                            );
+                            if (mounted) await _load();
+                          },
                         ),
-                        onPressed: () async {
-                          final ok = await confirmAnticDelete(
-                            context,
-                            title: 'Delete Trigger?',
-                            message: 'Delete trigger "${t.name}"?',
-                            confirmLabel: 'Delete',
-                          );
-                          if (!ok || !mounted) return;
-                          await _store.deleteTrigger(
-                            widget.workspaceId,
-                            widget.agent.id,
-                            t.id,
-                          );
-                          if (mounted) await _load();
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
         ],
         if (_history.isNotEmpty) ...[
           const SizedBox(height: Gap.md),
           Text(
-            'Recent Trigger Activations (${_history.length})',
+            'Recent Trigger Activations (${formatCompactCount(_history.length)})',
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
@@ -1571,56 +1588,64 @@ class _AgentTriggersSectionState extends ConsumerState<AgentTriggersSection> {
             ),
           ),
           const SizedBox(height: 6),
-          for (final h in _history.take(10))
-            Container(
-              margin: const EdgeInsets.only(bottom: 5),
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-              decoration: BoxDecoration(
-                color: AnticColors.surfaceRaised,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AnticColors.hairline),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          h.triggerName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: AnticColors.textPrimary,
+          AnticBoundedListContainer(
+            itemCount: _history.length,
+            estimatedItemHeight: 58.0,
+            maxHeight: 280.0,
+            itemBuilder: (context, idx) {
+              final h = _history[idx];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                decoration: BoxDecoration(
+                  color: AnticColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AnticColors.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            h.triggerName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AnticColors.textPrimary,
+                            ),
                           ),
                         ),
-                      ),
+                        Text(
+                          '${h.status.label} · ${formatCompactCount(h.attempts)}x · ${h.durationMs}ms',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: h.status == TriggerActivationStatus.completed
+                                ? AnticColors.emerald
+                                : AnticColors.warning,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (h.error != null && h.error!.isNotEmpty) ...[
+                      const SizedBox(height: 3),
                       Text(
-                        '${h.status.label} · ${h.attempts}x · ${h.durationMs}ms',
+                        h.error!,
                         style: TextStyle(
                           fontSize: 10.5,
-                          color: h.status == TriggerActivationStatus.completed
-                              ? AnticColors.emerald
-                              : AnticColors.warning,
+                          color: AnticColors.danger,
                         ),
                       ),
                     ],
-                  ),
-                  if (h.error != null && h.error!.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      h.error!,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: AnticColors.danger,
-                      ),
-                    ),
                   ],
-                ],
-              ),
-            ),
+                ),
+              );
+            },
+          ),
         ],
       ],
     );

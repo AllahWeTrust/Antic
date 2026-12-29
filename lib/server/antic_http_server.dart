@@ -489,6 +489,11 @@ class AnticServer {
     return base64UrlEncode(digest);
   }
 
+  /// Offloads 20,000-round password hashing off the UI/server isolate so
+  /// embedded Desktop host logins never stall Flutter frame rendering.
+  static Future<String> hashPasswordAsync(String password, String salt) =>
+      Isolate.run(() => hashPassword(password, salt));
+
   static bool _constantTimeEquals(String a, String b) {
     if (a.length != b.length) return false;
     var diff = 0;
@@ -895,11 +900,12 @@ class AnticServer {
           return;
         }
         final salt = generateToken(16);
+        final pwHash = await hashPasswordAsync(password, salt);
         await _store!.upsertAdminUser(
           name: name,
           email: email,
           salt: salt,
-          passwordHash: hashPassword(password, salt),
+          passwordHash: pwHash,
         );
         final rawToken = await _createSession(
           req: req,
@@ -954,7 +960,7 @@ class AnticServer {
         final expectedEmail = admin['email']?.toString() ?? '';
         final salt = admin['salt']?.toString() ?? '';
         final expectedHash = admin['passwordHash']?.toString() ?? '';
-        final candidateHash = hashPassword(password, salt);
+        final candidateHash = await hashPasswordAsync(password, salt);
 
         if (!_constantTimeEquals(email, expectedEmail) ||
             !_constantTimeEquals(candidateHash, expectedHash)) {
@@ -1071,8 +1077,10 @@ class AnticServer {
             });
             return;
           }
-          final curHash =
-              hashPassword(currentPw, admin['salt']?.toString() ?? '');
+          final curHash = await hashPasswordAsync(
+            currentPw,
+            admin['salt']?.toString() ?? '',
+          );
           if (!_constantTimeEquals(
             curHash,
             admin['passwordHash']?.toString() ?? '',
@@ -1093,11 +1101,12 @@ class AnticServer {
               ? newEmail
               : (admin['email']?.toString() ?? '');
           final newSalt = generateToken(16);
+          final newHash = await hashPasswordAsync(newPw, newSalt);
           await _store!.upsertAdminUser(
             name: finalName,
             email: finalEmail,
             salt: newSalt,
-            passwordHash: hashPassword(newPw, newSalt),
+            passwordHash: newHash,
             mustChangePassword: false,
           );
           final currentRaw = _extractRawToken(req);
@@ -3594,11 +3603,12 @@ class AnticServer {
 
       if (admin == null) {
         final salt = generateToken(16);
+        final randHash = await hashPasswordAsync(generateToken(32), salt);
         await _store!.upsertAdminUser(
           name: name.isNotEmpty ? name : email.split('@').first,
           email: email,
           salt: salt,
-          passwordHash: hashPassword(generateToken(32), salt),
+          passwordHash: randHash,
           mustChangePassword: false,
         );
       }
@@ -4226,17 +4236,63 @@ class AnticServer {
           if (!await dir.exists()) {
             throw Exception('Directory not found: $target');
           }
+          const skipDirs = <String>[
+            '.git',
+            '.dart_tool',
+            'node_modules',
+            'build',
+            '.venv',
+            'venv',
+            'runtimes',
+            '__pycache__',
+            '.gradle',
+          ];
+          const skipExts = <String>[
+            '.exe',
+            '.dll',
+            '.so',
+            '.dylib',
+            '.png',
+            '.jpg',
+            '.jpeg',
+            '.webp',
+            '.gif',
+            '.pdf',
+            '.zip',
+            '.gz',
+            '.tar',
+            '.gguf',
+            '.onnx',
+            '.safetensors',
+            '.bin',
+            '.pt',
+            '.pth',
+            '.wav',
+            '.mp3',
+            '.mp4',
+            '.sqlite',
+            '.db',
+          ];
           final matches = <Map<String, dynamic>>[];
           final qLow = query.toLowerCase();
+          final deadline = DateTime.now().add(const Duration(seconds: 8));
+          var scanned = 0;
+          var truncated = false;
           await for (final ent in dir.list(recursive: true, followLinks: false)) {
             if (matches.length >= 60) break;
+            if (scanned >= 3000 || DateTime.now().isAfter(deadline)) {
+              truncated = true;
+              break;
+            }
             if (ent is! File) continue;
             final pLow = ent.path.toLowerCase();
-            if (pLow.contains('$sep.git$sep') ||
-                pLow.contains('${sep}node_modules$sep') ||
-                pLow.contains('${sep}build$sep')) {
+            if (skipDirs.any((d) => pLow.contains('$sep$d$sep'))) {
               continue;
             }
+            if (skipExts.any(pLow.endsWith)) {
+              continue;
+            }
+            scanned++;
             try {
               if (await ent.length() > 512 * 1024) continue;
               final lines = await ent.readAsLines();
@@ -4253,7 +4309,10 @@ class AnticServer {
             } catch (_) {}
           }
           await _sendJson(res, HttpStatus.ok, {
-            'output': jsonEncode({'matches': matches}),
+            'output': jsonEncode({
+              'matches': matches,
+              if (truncated) 'truncated': true,
+            }),
           });
           return;
 

@@ -18,6 +18,8 @@ class LiveVoiceBar extends StatelessWidget {
   const LiveVoiceBar({
     super.key,
     required this.liveTranscript,
+    this.confirmedTranscript = '',
+    this.interimTranscript = '',
     required this.audioLevels,
     required this.onCancel,
     required this.onStop,
@@ -27,6 +29,8 @@ class LiveVoiceBar extends StatelessWidget {
   });
 
   final String liveTranscript;
+  final String confirmedTranscript;
+  final String interimTranscript;
   final List<double> audioLevels;
   final VoidCallback onCancel;
   final VoidCallback onStop;
@@ -62,18 +66,46 @@ class LiveVoiceBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: Text(
-                    liveTranscript.isEmpty ? 'Listening…' : liveTranscript,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      height: 1.4,
-                      color: liveTranscript.isEmpty
-                          ? AnticColors.textMuted
-                          : AnticColors.textPrimary,
-                    ),
-                  ),
+                  child: (confirmedTranscript.isNotEmpty ||
+                          interimTranscript.isNotEmpty)
+                      ? Text.rich(
+                          TextSpan(
+                            style: const TextStyle(fontSize: 13.5, height: 1.4),
+                            children: [
+                              if (confirmedTranscript.isNotEmpty)
+                                TextSpan(
+                                  text: confirmedTranscript,
+                                  style: TextStyle(
+                                    color: AnticColors.textPrimary,
+                                  ),
+                                ),
+                              if (confirmedTranscript.isNotEmpty &&
+                                  interimTranscript.isNotEmpty)
+                                const TextSpan(text: ' '),
+                              if (interimTranscript.isNotEmpty)
+                                TextSpan(
+                                  text: interimTranscript,
+                                  style: TextStyle(
+                                    color: AnticColors.textMuted,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : Text(
+                          liveTranscript.isEmpty
+                              ? 'Listening…'
+                              : liveTranscript,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.4,
+                            color: AnticColors.textMuted,
+                          ),
+                        ),
                 ),
                 if (sttDebugMeta != null) ...[
                   const SizedBox(width: 8),
@@ -316,7 +348,12 @@ class _AnticLiveVoiceDockState extends State<AnticLiveVoiceDock>
                       fontSize: 13.5,
                       color: AnticColors.textMuted,
                     ),
+                    filled: false,
+                    fillColor: Colors.transparent,
                     border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 6,
@@ -406,10 +443,11 @@ class AnticVoiceOrb extends StatelessWidget {
               math.sin(progress * math.pi * 2) * 0.28 - 0.18,
             ),
             radius: 0.92,
+            stops: const [0.0, 0.55, 1.0],
             colors: [
-              highlightColor.withValues(alpha: 0.95),
-              coreColor.withValues(alpha: 0.85),
-              AnticColors.deepEmerald.withValues(alpha: 0.92),
+              highlightColor,
+              coreColor,
+              AnticColors.deepEmerald,
             ],
           ),
           boxShadow: [

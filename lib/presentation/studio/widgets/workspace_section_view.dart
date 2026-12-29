@@ -17,6 +17,7 @@ import '../../../application/speech/workspace_speech_controller.dart';
 import '../../../application/workspace/workspace_list_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
@@ -126,10 +127,10 @@ class WorkspaceSectionView extends ConsumerWidget {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
-                          '${studio.agents.length} agents · '
-                          '${studio.relationships.length} relationships · '
-                          '${hub.models.length} registered models · '
-                          '${hub.providers.length} provider connections',
+                          '${formatCompactCount(studio.agents.length)} agents · '
+                          '${formatCompactCount(studio.relationships.length)} relationships · '
+                          '${formatCompactCount(hub.models.length)} registered models · '
+                          '${formatCompactCount(hub.providers.length)} provider connections',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         AnticButton(
@@ -453,6 +454,10 @@ class _WorkspaceExecutionTargetsCardState
                 ),
               ],
             ),
+            // Only show This Device | Remote Host switches when connected to a
+            // Remote workspace from Desktop — on Local workspaces, runtimes &
+            // speech always run on this device without confusing the user.
+            if (ws.isRemote) ...[
             const SizedBox(height: Gap.md),
             const Divider(height: 1),
             const SizedBox(height: Gap.md),
@@ -610,6 +615,7 @@ class _WorkspaceExecutionTargetsCardState
                 ),
               ],
             ),
+            ],
 
             // 3. Inline Remote Host picker when offloading a Local workspace
             if (showCustomRemoteConfig) ...[

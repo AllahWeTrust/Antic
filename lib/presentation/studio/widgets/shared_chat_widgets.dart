@@ -4,12 +4,15 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/chat/slash_command_expander.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/speech_provider_logo.dart';
 import '../../../domain/model/model_entities.dart';
@@ -37,6 +40,32 @@ Future<void> showAnticAttachmentImageLightbox(
   );
 }
 
+// Bounded LRU cache for decoded `data:` URI image bytes so `Image.memory`
+// keeps a stable Uint8List reference across rebuilds (zero per-token base64
+// re-decoding or ImageCache misses).
+final Map<String, Uint8List> _decodedDataUriCache = <String, Uint8List>{};
+const int _maxDecodedDataUriCacheEntries = 32;
+
+Uint8List? _decodeDataUriCached(String dataUri) {
+  final existing = _decodedDataUriCache.remove(dataUri);
+  if (existing != null) {
+    _decodedDataUriCache[dataUri] = existing;
+    return existing;
+  }
+  final comma = dataUri.indexOf(',');
+  if (comma <= 0) return null;
+  try {
+    final bytes = base64Decode(dataUri.substring(comma + 1));
+    _decodedDataUriCache[dataUri] = bytes;
+    if (_decodedDataUriCache.length > _maxDecodedDataUriCacheEntries) {
+      _decodedDataUriCache.remove(_decodedDataUriCache.keys.first);
+    }
+    return bytes;
+  } catch (_) {
+    return null;
+  }
+}
+
 Widget? _buildAttachmentImageWidget(
   PlaygroundAttachment attachment, {
   Workspace? workspace,
@@ -45,21 +74,20 @@ Widget? _buildAttachmentImageWidget(
   BoxFit fit = BoxFit.cover,
 }) {
   if (attachment.path.startsWith('data:')) {
-    final comma = attachment.path.indexOf(',');
-    if (comma > 0) {
-      try {
-        return Image.memory(
-          base64Decode(attachment.path.substring(comma + 1)),
-          width: width,
-          height: height,
-          fit: fit,
-          errorBuilder: (_, _, _) => Icon(
-            Icons.image_outlined,
-            size: 22,
-            color: AnticColors.emerald,
-          ),
-        );
-      } catch (_) {}
+    final bytes = _decodeDataUriCached(attachment.path);
+    if (bytes != null) {
+      return Image.memory(
+        bytes,
+        width: width,
+        height: height,
+        fit: fit,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Icon(
+          Icons.image_outlined,
+          size: 22,
+          color: AnticColors.emerald,
+        ),
+      );
     }
   }
   if (workspace != null &&
@@ -74,14 +102,17 @@ Widget? _buildAttachmentImageWidget(
       fallbackIconSize: 20,
     );
   }
-  if (!kIsWeb &&
-      attachment.path.isNotEmpty &&
-      File(attachment.path).existsSync()) {
+  if (!kIsWeb && attachment.path.isNotEmpty) {
     return Image.file(
       File(attachment.path),
       width: width,
       height: height,
       fit: fit,
+      errorBuilder: (_, _, _) => Icon(
+        Icons.image_outlined,
+        size: 22,
+        color: AnticColors.emerald,
+      ),
     );
   }
   return null;
@@ -763,7 +794,7 @@ class AnticQueuedMessagesPanel extends StatelessWidget {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
-                      '${items.length}',
+                      formatCompactCount(items.length),
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
@@ -922,6 +953,7 @@ class AnticAssistantReplyBody extends StatelessWidget {
     this.explicitThinking = '',
     this.isThinkingLive = false,
     this.thinkingStartedAt,
+    this.highlightQuery = '',
     this.onAction,
   });
 
@@ -929,6 +961,7 @@ class AnticAssistantReplyBody extends StatelessWidget {
   final String explicitThinking;
   final bool isThinkingLive;
   final DateTime? thinkingStartedAt;
+  final String highlightQuery;
   final AnticChatActionCallback? onAction;
 
   @override
@@ -946,11 +979,16 @@ class AnticAssistantReplyBody extends StatelessWidget {
             thinkingText: thinking,
             isStreaming: isThinkingLive,
             startedAt: thinkingStartedAt,
+            highlightQuery: highlightQuery,
           ),
           const SizedBox(height: 6),
         ],
         if (split.body.isNotEmpty)
-          RichMessageRenderer(content: split.body, onAction: onAction),
+          RichMessageRenderer(
+            content: split.body,
+            highlightQuery: highlightQuery,
+            onAction: onAction,
+          ),
       ],
     );
   }
@@ -1182,6 +1220,78 @@ class AnticSttDebugTag extends StatelessWidget {
   }
 }
 
+/// Instant-feedback copy icon button: flashes an emerald checkmark (`Copied`)
+/// for 1.8s on every click so the user always gets clear confirmation.
+class _AnticCopyIconButton extends StatefulWidget {
+  const _AnticCopyIconButton({
+    required this.onCopy,
+    this.size = 14,
+    this.padding = const EdgeInsets.all(4),
+  });
+
+  final VoidCallback onCopy;
+  final double size;
+  final EdgeInsets padding;
+
+  @override
+  State<_AnticCopyIconButton> createState() => _AnticCopyIconButtonState();
+}
+
+class _AnticCopyIconButtonState extends State<_AnticCopyIconButton> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    widget.onCopy();
+    _resetTimer?.cancel();
+    setState(() => _copied = true);
+    _resetTimer = Timer(const Duration(milliseconds: 1800), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: _copied ? 'Copied!' : 'Copy message',
+      child: InkWell(
+        onTap: _handleTap,
+        borderRadius: BorderRadius.circular(5),
+        child: Padding(
+          padding: widget.padding,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _copied ? Icons.check_rounded : Icons.copy_rounded,
+                size: widget.size,
+                color: _copied ? AnticColors.emerald : AnticColors.textMuted,
+              ),
+              if (_copied) ...[
+                const SizedBox(width: 3),
+                Text(
+                  'Copied',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: AnticColors.emerald,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Shared DRY assistant message footer (`Copy`, `Play / Stop Speak`, and
 /// optional trailing actions) placed cleanly at the end of every assistant
 /// message across Model Chat and Agent Chat.
@@ -1190,6 +1300,7 @@ class AnticAssistantMessageFooter extends StatelessWidget {
     super.key,
     required this.onCopy,
     required this.isSpeaking,
+    this.isSynthesizing = false,
     required this.ttsTooltip,
     this.onSpeak,
     required this.onStopSpeaking,
@@ -1199,6 +1310,7 @@ class AnticAssistantMessageFooter extends StatelessWidget {
 
   final VoidCallback onCopy;
   final bool isSpeaking;
+  final bool isSynthesizing;
   final String ttsTooltip;
   final VoidCallback? onSpeak;
   final VoidCallback onStopSpeaking;
@@ -1213,22 +1325,41 @@ class AnticAssistantMessageFooter extends StatelessWidget {
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Tooltip(
-          message: 'Copy message',
-          child: InkWell(
-            onTap: onCopy,
-            borderRadius: BorderRadius.circular(5),
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Icon(
-                Icons.copy_rounded,
-                size: 14,
-                color: AnticColors.textMuted,
+        _AnticCopyIconButton(onCopy: onCopy),
+        if (isSynthesizing)
+          Tooltip(
+            message: 'Preparing voice… (click to cancel)',
+            child: InkWell(
+              onTap: onStopSpeaking,
+              borderRadius: BorderRadius.circular(5),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: AnticColors.emerald,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Speaking…',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                        color: AnticColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        ),
-        if (isSpeaking)
+          )
+        else if (isSpeaking)
           Tooltip(
             message: 'Stop speaking',
             child: InkWell(
@@ -1337,63 +1468,183 @@ class AnticSlashTextEditingController extends TextEditingController {
   static Color get skillAccent => AnticColors.heritageGold;
   static Color get mentionAccent => AnticColors.steelBright;
 
+  static final _richHeadingRe = RegExp(r'^(#{1,3})(\s+.*)$', multiLine: true);
+  static final _richBulletRe =
+      RegExp(r'^(\s*(?:[-*•]|\d+\.)\s+)', multiLine: true);
+  static final _richInlineRe = RegExp(
+    r'(\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|#[0-9A-Fa-f]{6}\b)',
+  );
+
+  static void appendRichFormatted(
+    List<InlineSpan> out,
+    String segment,
+    TextStyle? baseStyle,
+  ) {
+    if (segment.isEmpty) return;
+    final base = baseStyle ?? const TextStyle();
+    final baseSize = base.fontSize ?? 13.0;
+    final lines = segment.split('\n');
+    for (var li = 0; li < lines.length; li++) {
+      if (li > 0) out.add(const TextSpan(text: '\n'));
+      final line = lines[li];
+      if (line.isEmpty) continue;
+
+      final hMatch = _richHeadingRe.firstMatch(line);
+      if (hMatch != null) {
+        final hashes = hMatch.group(1)!;
+        final rest = hMatch.group(2)!;
+        final boost = hashes.length == 1
+            ? 3.5
+            : (hashes.length == 2 ? 2.2 : 1.2);
+        out.add(
+          TextSpan(
+            text: hashes,
+            style: base.copyWith(
+              fontSize: baseSize + boost,
+              fontWeight: FontWeight.w700,
+              color: AnticColors.emerald.withValues(alpha: 0.75),
+            ),
+          ),
+        );
+        out.add(
+          TextSpan(
+            text: rest,
+            style: base.copyWith(
+              fontSize: baseSize + boost,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        );
+        continue;
+      }
+
+      var lineStart = 0;
+      final bMatch = _richBulletRe.firstMatch(line);
+      if (bMatch != null) {
+        out.add(
+          TextSpan(
+            text: bMatch.group(1),
+            style: base.copyWith(
+              color: AnticColors.emerald,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        );
+        lineStart = bMatch.end;
+      }
+
+      final body = line.substring(lineStart);
+      var pos = 0;
+      for (final m in _richInlineRe.allMatches(body)) {
+        if (m.start > pos) {
+          out.add(TextSpan(text: body.substring(pos, m.start)));
+        }
+        final tok = m.group(0)!;
+        if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+          out.add(
+            TextSpan(
+              text: tok,
+              style: base.copyWith(fontWeight: FontWeight.w700),
+            ),
+          );
+        } else if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
+          out.add(
+            TextSpan(
+              text: tok,
+              style: base.copyWith(fontStyle: FontStyle.italic),
+            ),
+          );
+        } else if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+          out.add(
+            TextSpan(
+              text: tok,
+              style: base.copyWith(
+                fontFamily: 'monospace',
+                fontSize: (baseSize - 0.8).clamp(10.5, 13.0),
+                color: AnticColors.emerald,
+                background: Paint()
+                  ..color = AnticColors.emerald.withValues(alpha: 0.12),
+              ),
+            ),
+          );
+        } else if (tok.startsWith('#') && tok.length == 7) {
+          final parsed = int.tryParse(tok.substring(1), radix: 16);
+          out.add(
+            TextSpan(
+              text: tok,
+              style: parsed != null
+                  ? base.copyWith(
+                      color: Color(0xFF000000 | parsed),
+                      fontWeight: FontWeight.w600,
+                    )
+                  : base,
+            ),
+          );
+        } else {
+          out.add(TextSpan(text: tok));
+        }
+        pos = m.end;
+      }
+      if (pos < body.length) {
+        out.add(TextSpan(text: body.substring(pos)));
+      }
+    }
+  }
+
   @override
   TextSpan buildTextSpan({
     required BuildContext context,
     TextStyle? style,
     required bool withComposing,
   }) {
-    if (!(_enabled ?? true)) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
     final raw = value.text;
-    final mentions = _mentionSlugs ?? const <String>{};
-    final slashMatches = AnticSlashCommandExpander.tokenPattern.allMatches(raw);
-    final mentionMatches = mentions.isEmpty
-        ? const <RegExpMatch>[]
-        : AnticSlashCommandExpander.mentionPattern.allMatches(raw);
-    final combined = <({int start, int end, String token, Color accent})>[];
-    for (final m in slashMatches) {
-      final token = m.group(2);
-      if (token == null) continue;
-      final slug = token.substring(1).toLowerCase();
-      final isSkill = _skillSlugs.contains(slug);
-      final isCmd = _commandSlugs.contains(slug);
-      if (!isSkill && !isCmd) continue;
-      combined.add((
-        start: m.end - token.length,
-        end: m.end,
-        token: token,
-        accent: isSkill ? skillAccent : AnticColors.emerald,
-      ));
-    }
-    for (final m in mentionMatches) {
-      final token = m.group(2);
-      if (token == null) continue;
-      final slug = token.substring(1).toLowerCase();
-      if (!mentions.contains(slug) &&
-          !mentions.contains(AnticSlashCommandExpander.slugify(slug))) {
-        continue;
-      }
-      combined.add((
-        start: m.end - token.length,
-        end: m.end,
-        token: token,
-        accent: mentionAccent,
-      ));
-    }
-    if (combined.isEmpty) {
+    if (raw.isEmpty) {
       return super.buildTextSpan(
         context: context,
         style: style,
         withComposing: withComposing,
       );
     }
-    combined.sort((a, b) => a.start.compareTo(b.start));
+    final combined = <({int start, int end, String token, Color accent})>[];
+    if (_enabled ?? true) {
+      final mentions = _mentionSlugs ?? const <String>{};
+      final slashMatches = AnticSlashCommandExpander.tokenPattern.allMatches(
+        raw,
+      );
+      final mentionMatches = mentions.isEmpty
+          ? const <RegExpMatch>[]
+          : AnticSlashCommandExpander.mentionPattern.allMatches(raw);
+      for (final m in slashMatches) {
+        final token = m.group(2);
+        if (token == null) continue;
+        final slug = token.substring(1).toLowerCase();
+        final isSkill = _skillSlugs.contains(slug);
+        final isCmd = _commandSlugs.contains(slug);
+        if (!isSkill && !isCmd) continue;
+        combined.add((
+          start: m.end - token.length,
+          end: m.end,
+          token: token,
+          accent: isSkill ? skillAccent : AnticColors.emerald,
+        ));
+      }
+      for (final m in mentionMatches) {
+        final token = m.group(2);
+        if (token == null) continue;
+        final slug = token.substring(1).toLowerCase();
+        if (!mentions.contains(slug) &&
+            !mentions.contains(AnticSlashCommandExpander.slugify(slug))) {
+          continue;
+        }
+        combined.add((
+          start: m.end - token.length,
+          end: m.end,
+          token: token,
+          accent: mentionAccent,
+        ));
+      }
+      combined.sort((a, b) => a.start.compareTo(b.start));
+    }
 
     final spans = <InlineSpan>[];
     var cursor = 0;
@@ -1401,7 +1652,7 @@ class AnticSlashTextEditingController extends TextEditingController {
     for (final hit in combined) {
       if (hit.start < cursor) continue;
       if (hit.start > cursor) {
-        spans.add(TextSpan(text: raw.substring(cursor, hit.start)));
+        appendRichFormatted(spans, raw.substring(cursor, hit.start), style);
       }
       spans.add(
         TextSpan(
@@ -1417,7 +1668,7 @@ class AnticSlashTextEditingController extends TextEditingController {
       cursor = hit.end;
     }
     if (cursor < raw.length) {
-      spans.add(TextSpan(text: raw.substring(cursor)));
+      appendRichFormatted(spans, raw.substring(cursor), style);
     }
     return TextSpan(style: style, children: spans);
   }
@@ -1735,11 +1986,15 @@ class _AnticChatComposerState extends State<AnticChatComposer> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    final key = event.logicalKey;
+    if (_showAddContextMenu && key == LogicalKeyboardKey.escape) {
+      setState(() => _showAddContextMenu = false);
+      return KeyEventResult.handled;
+    }
     final items = _filteredItems;
     if (_activeTrigger == null || items.isEmpty) {
       return KeyEventResult.ignored;
     }
-    final key = event.logicalKey;
     if (key == LogicalKeyboardKey.arrowDown) {
       setState(() => _selectedIdx = (_selectedIdx + 1) % items.length);
       _scrollToSelected();
@@ -2112,7 +2367,13 @@ class _AnticChatComposerState extends State<AnticChatComposer> {
       _showAddContextMenu = false;
     }
 
-    return Column(
+    return TapRegion(
+      onTapOutside: (_) {
+        if (_showAddContextMenu && mounted) {
+          setState(() => _showAddContextMenu = false);
+        }
+      },
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -2338,6 +2599,7 @@ class _AnticChatComposerState extends State<AnticChatComposer> {
           ),
         ),
       ],
+    ),
     );
   }
 }
@@ -2555,6 +2817,7 @@ class AnticChatMessageItem {
     this.modelLabel = '',
     this.explicitThinking = '',
     this.isSpeaking = false,
+    this.isSynthesizing = false,
     this.ttsTooltip = 'Read aloud',
     this.onSpeak,
     this.onStopSpeaking,
@@ -2573,6 +2836,7 @@ class AnticChatMessageItem {
   final String modelLabel;
   final String explicitThinking;
   final bool isSpeaking;
+  final bool isSynthesizing;
   final String ttsTooltip;
   final VoidCallback? onSpeak;
   final VoidCallback? onStopSpeaking;
@@ -2647,6 +2911,235 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
   FocusNode? _previousEmptyEditableFocus;
   bool _selectedAllChat = false;
   bool _selectingAllInFlight = false;
+  String _lastSelectedText = '';
+
+  // User-respecting sticky-bottom scroll state (DRY across Agent Chat & Playground).
+  bool _followBottom = true;
+  bool _pointerDown = false;
+  bool _showJumpToBottom = false;
+
+  // In-app Ctrl+F find bar state (works identically on Desktop & Web CanvasKit).
+  bool _findBarOpen = false;
+  final TextEditingController _findCtrl = TextEditingController();
+  late final FocusNode _findFocusNode = FocusNode(
+    debugLabel: 'AnticChatFindInput',
+    onKeyEvent: (node, event) {
+      if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+        return KeyEventResult.ignored;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        _closeFindBar();
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.enter ||
+          event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+        final back = HardwareKeyboard.instance.isShiftPressed;
+        _stepFindMatch(back ? -1 : 1);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    },
+  );
+  List<int> _findMatchItemIndices = const [];
+  int _activeMatchIdx = 0;
+  final Map<int, GlobalKey> _itemGlobalKeys = {};
+
+  String get _activeFindQuery => _findBarOpen ? _findCtrl.text.trim() : '';
+
+  GlobalKey _keyForItemIndex(int idx) =>
+      _itemGlobalKeys.putIfAbsent(idx, GlobalKey.new);
+
+  void _openFindBar() {
+    setState(() {
+      _findBarOpen = true;
+      _recomputeFindMatches(jump: false);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _findFocusNode.requestFocus();
+      if (_findCtrl.text.isNotEmpty) {
+        _findCtrl.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _findCtrl.text.length,
+        );
+      }
+    });
+  }
+
+  void _closeFindBar() {
+    if (!_findBarOpen) return;
+    setState(() {
+      _findBarOpen = false;
+      _findMatchItemIndices = const [];
+      _activeMatchIdx = 0;
+    });
+  }
+
+  String _searchableTextForIndex(int index) {
+    if (index == widget.messages.length && widget.isStreaming) {
+      return '${widget.streamingThinking}\n${widget.streamingText}';
+    }
+    if (index < 0 || index >= widget.messages.length) return '';
+    final m = widget.messages[index];
+    if (m.explicitThinking.trim().isNotEmpty) {
+      return '${m.explicitThinking}\n${m.content}';
+    }
+    return m.content;
+  }
+
+  void _recomputeFindMatches({bool jump = true}) {
+    final q = _activeFindQuery.toLowerCase();
+    if (q.isEmpty) {
+      _findMatchItemIndices = const [];
+      _activeMatchIdx = 0;
+      return;
+    }
+    final totalItems = widget.messages.length + (widget.isStreaming ? 1 : 0);
+    final hits = <int>[];
+    for (var i = 0; i < totalItems; i++) {
+      final lower = _searchableTextForIndex(i).toLowerCase();
+      var pos = 0;
+      while (pos < lower.length) {
+        final idx = lower.indexOf(q, pos);
+        if (idx < 0) break;
+        hits.add(i);
+        pos = idx + q.length;
+      }
+    }
+    _findMatchItemIndices = hits;
+    if (hits.isEmpty) {
+      _activeMatchIdx = 0;
+    } else if (_activeMatchIdx >= hits.length) {
+      _activeMatchIdx = 0;
+    }
+    if (jump && hits.isNotEmpty) {
+      _scrollToMatchItem(hits[_activeMatchIdx]);
+    }
+  }
+
+  void _stepFindMatch(int delta) {
+    if (_findMatchItemIndices.isEmpty) return;
+    final len = _findMatchItemIndices.length;
+    setState(() {
+      _activeMatchIdx = (_activeMatchIdx + delta) % len;
+      if (_activeMatchIdx < 0) _activeMatchIdx += len;
+    });
+    _scrollToMatchItem(_findMatchItemIndices[_activeMatchIdx]);
+  }
+
+  void _scrollToMatchItem(int itemIndex) {
+    _setFollowBottom(false);
+    final key = _itemGlobalKeys[itemIndex];
+    final ctx = key?.currentContext;
+    if (ctx != null && ctx.mounted) {
+      unawaited(
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.35,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+      return;
+    }
+    if (!widget.scrollController.hasClients) return;
+    final total = widget.messages.length + (widget.isStreaming ? 1 : 0);
+    if (total <= 1) return;
+    final pos = widget.scrollController.position;
+    final approx = ((itemIndex / (total - 1)) * pos.maxScrollExtent).clamp(
+      0.0,
+      pos.maxScrollExtent,
+    );
+    widget.scrollController.jumpTo(approx);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final retryCtx = _itemGlobalKeys[itemIndex]?.currentContext;
+      if (retryCtx != null && retryCtx.mounted) {
+        unawaited(
+          Scrollable.ensureVisible(
+            retryCtx,
+            alignment: 0.35,
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+          ),
+        );
+      }
+    });
+  }
+
+  void _setFollowBottom(bool value) {
+    final shouldShowJump =
+        !value &&
+        widget.scrollController.hasClients &&
+        widget.scrollController.position.maxScrollExtent > 24;
+    if (_followBottom == value && _showJumpToBottom == shouldShowJump) return;
+    _followBottom = value;
+    if (_showJumpToBottom != shouldShowJump && mounted) {
+      setState(() => _showJumpToBottom = shouldShowJump);
+    }
+  }
+
+  void _jumpToBottomNow() {
+    _followBottom = true;
+    if (_showJumpToBottom && mounted) {
+      setState(() => _showJumpToBottom = false);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.scrollController.hasClients) return;
+      final pos = widget.scrollController.position;
+      if (pos.maxScrollExtent > 0) {
+        widget.scrollController.jumpTo(pos.maxScrollExtent);
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant AnticChatConversationView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldFirstId =
+        oldWidget.messages.isNotEmpty ? oldWidget.messages.first.id : null;
+    final newFirstId =
+        widget.messages.isNotEmpty ? widget.messages.first.id : null;
+    final switchedConversation = oldFirstId != newFirstId &&
+        widget.messages.isNotEmpty &&
+        oldWidget.messages.isNotEmpty;
+    final userJustSentMessage = widget.messages.length >
+            oldWidget.messages.length &&
+        widget.messages.isNotEmpty &&
+        widget.messages.last.role == 'user';
+    if (switchedConversation || userJustSentMessage) {
+      _itemGlobalKeys.clear();
+      if (_findBarOpen) _recomputeFindMatches(jump: false);
+      _jumpToBottomNow();
+      return;
+    }
+    final streamContentChanged =
+        widget.messages.length > oldWidget.messages.length ||
+        (widget.isStreaming &&
+            (!oldWidget.isStreaming ||
+                widget.streamingText.length != oldWidget.streamingText.length ||
+                widget.streamingThinking.length !=
+                    oldWidget.streamingThinking.length ||
+                widget.customStreamingBody != oldWidget.customStreamingBody));
+    if (streamContentChanged && _findBarOpen && _activeFindQuery.isNotEmpty) {
+      _recomputeFindMatches(jump: false);
+    }
+    if (streamContentChanged && _followBottom && !_pointerDown) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !_followBottom ||
+            _pointerDown ||
+            !widget.scrollController.hasClients) {
+          return;
+        }
+        final pos = widget.scrollController.position;
+        if (pos.maxScrollExtent > 0 &&
+            (pos.maxScrollExtent - pos.pixels).abs() > 0.5) {
+          widget.scrollController.jumpTo(pos.maxScrollExtent);
+        }
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -2656,7 +3149,10 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
 
   @override
   void dispose() {
+    AnticWheelScrollArbiter.releaseIfOwner(widget.scrollController);
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    _findCtrl.dispose();
+    _findFocusNode.dispose();
     _selectionFocusNode.dispose();
     super.dispose();
   }
@@ -2711,8 +3207,22 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
   bool _isVisibleOnActiveRoute() {
     if (!mounted) return false;
     if (widget.messages.isEmpty && !widget.isStreaming) return false;
-    final route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) return false;
+    // Reject hidden IndexedStack / Offstage / inactive route subtrees without
+    // calling dependOnInheritedWidgetOfExactType inside a keyboard handler.
+    var visible = true;
+    context.visitAncestorElements((el) {
+      final w = el.widget;
+      if (w is Offstage && w.offstage) {
+        visible = false;
+        return false;
+      }
+      if (w is TickerMode && !w.enabled) {
+        visible = false;
+        return false;
+      }
+      return true;
+    });
+    if (!visible) return false;
     final ro = context.findRenderObject();
     if (ro is! RenderBox || !ro.hasSize || ro.size.width <= 0 || ro.size.height <= 0) {
       return false;
@@ -2753,7 +3263,18 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
       }
     }
 
-    if (!hasPrimaryMod) return false;
+    if (!hasPrimaryMod) {
+      if (_findBarOpen && event.logicalKey == LogicalKeyboardKey.escape) {
+        _closeFindBar();
+        return true;
+      }
+      return false;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.keyF) {
+      _openFindBar();
+      return true;
+    }
 
     if (event.logicalKey == LogicalKeyboardKey.keyA) {
       // Preserve normal Ctrl+A inside any text field that currently has text.
@@ -2772,11 +3293,17 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
       return true;
     }
 
-    if (event.logicalKey == LogicalKeyboardKey.keyC && _selectedAllChat) {
+    if (event.logicalKey == LogicalKeyboardKey.keyC) {
       if (_isEditableWithNonEmptyTextFocused()) return false;
-      final full = _buildFullTranscript();
-      if (full.isNotEmpty) {
-        unawaited(Clipboard.setData(ClipboardData(text: full)));
+      if (_selectedAllChat) {
+        final full = _buildFullTranscript();
+        if (full.isNotEmpty) {
+          unawaited(Clipboard.setData(ClipboardData(text: full)));
+          return true;
+        }
+      }
+      if (_lastSelectedText.isNotEmpty) {
+        unawaited(Clipboard.setData(ClipboardData(text: _lastSelectedText)));
         return true;
       }
     }
@@ -2813,70 +3340,226 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
         return Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (_) {
+            _pointerDown = true;
             if (_selectedAllChat) _selectedAllChat = false;
           },
-          child: AnticKeyboardScrollScope(
-            controller: widget.scrollController,
-            builder: (context, ctrl) => Actions(
-              actions: <Type, Action<Intent>>{
-                CopySelectionTextIntent: _AnticCopyAllChatAction(
-                  isActive: () =>
-                      _selectedAllChat &&
-                      !_isEditableWithNonEmptyTextFocused(),
-                  onCopyAll: () {
-                    final full = _buildFullTranscript();
-                    if (full.isNotEmpty) {
-                      unawaited(Clipboard.setData(ClipboardData(text: full)));
+          onPointerUp: (_) => _pointerDown = false,
+          onPointerCancel: (_) => _pointerDown = false,
+          onPointerHover: (e) =>
+              AnticWheelScrollArbiter.onPointerMoved(e.position),
+          onPointerMove: (e) =>
+              AnticWheelScrollArbiter.onPointerMoved(e.position),
+          onPointerSignal: (event) {
+            if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) {
+              return;
+            }
+            // If a nested scrollable (Plan / Thinking / WorkPhase) owns the
+            // wheel right now, don't hijack or alter parent follow-state.
+            if (AnticWheelScrollArbiter.otherOwnerAt(
+                  widget.scrollController,
+                  event.position,
+                ) !=
+                null) {
+              return;
+            }
+            // Parent claims wheel ownership so nested boxes scrolling under
+            // the stationary cursor won't snag until the cursor moves >= 14px.
+            AnticWheelScrollArbiter.claim(
+              widget.scrollController,
+              event.position,
+            );
+            if (event.scrollDelta.dy < 0) {
+              // Any upward mouse-wheel scroll immediately detaches auto-scroll
+              // even on short chats where maxScrollExtent < 180px.
+              _setFollowBottom(false);
+            } else if (event.scrollDelta.dy > 0 &&
+                widget.scrollController.hasClients) {
+              final pos = widget.scrollController.position;
+              final projected = (pos.pixels + event.scrollDelta.dy)
+                  .clamp(0.0, pos.maxScrollExtent);
+              if (pos.maxScrollExtent - projected <= 12.0) {
+                _setFollowBottom(true);
+              }
+            }
+          },
+          child: Stack(
+            children: [
+              NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  // Ignore nested scrollables (thinking / work-phase accordions).
+                  if (n.depth != 0) return false;
+                  final m = n.metrics;
+                  if (n is UserScrollNotification) {
+                    if (n.direction == ScrollDirection.forward) {
+                      _setFollowBottom(false);
+                    } else if (n.direction == ScrollDirection.reverse &&
+                        m.maxScrollExtent > 0 &&
+                        (m.maxScrollExtent - m.pixels) <= 12.0) {
+                      _setFollowBottom(true);
                     }
-                  },
-                ),
-              },
-              child: SelectionArea(
-                focusNode: _selectionFocusNode,
-                onSelectionChanged: (sel) {
-                  if (!_selectingAllInFlight &&
-                      (sel == null || sel.plainText.isEmpty)) {
-                    _selectedAllChat = false;
+                  } else if (n is ScrollUpdateNotification) {
+                    final delta = n.scrollDelta ?? 0.0;
+                    if (delta < -0.5) {
+                      _setFollowBottom(false);
+                    } else if (delta > 0.5 &&
+                        m.maxScrollExtent > 0 &&
+                        (m.maxScrollExtent - m.pixels) <= 12.0) {
+                      _setFollowBottom(true);
+                    }
                   }
+                  return false;
                 },
-                child: Builder(
-                  builder: (selCtx) {
-                    _selectionChildCtx = selCtx;
-                    return ListView.builder(
-                      controller: ctrl,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Gap.lg,
-                        vertical: Gap.lg,
-                      ),
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(220),
-                      itemCount:
-                          widget.messages.length + (widget.isStreaming ? 1 : 0),
-                      itemBuilder: (context, i) {
-                        final Widget item;
-                        if (i == widget.messages.length && widget.isStreaming) {
-                          item = _buildStreamingBubble();
-                        } else {
-                          final m = widget.messages[i];
-                          if (m.role == 'user') {
-                            item = _buildHumanBubble(m, maxHumanW);
-                          } else if (m.role == 'error') {
-                            item = _buildErrorBubble(m);
-                          } else {
-                            item = _buildAssistantBubble(m);
+                child: AnticKeyboardScrollScope(
+                  controller: widget.scrollController,
+                  builder: (context, ctrl) => Actions(
+                    actions: <Type, Action<Intent>>{
+                      CopySelectionTextIntent: _AnticCopyAllChatAction(
+                        isActive: () =>
+                            _selectedAllChat &&
+                            !_isEditableWithNonEmptyTextFocused(),
+                        onCopyAll: () {
+                          final full = _buildFullTranscript();
+                          if (full.isNotEmpty) {
+                            unawaited(
+                              Clipboard.setData(ClipboardData(text: full)),
+                            );
                           }
-                        }
-                        return Center(
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: contentMaxW),
-                            child: item,
-                          ),
-                        );
-                      },
-                    );
-                  },
+                        },
+                      ),
+                    },
+                    child: SelectionContainer.disabled(
+                      child: SelectionArea(
+                        focusNode: _selectionFocusNode,
+                        onSelectionChanged: (sel) {
+                          _lastSelectedText = sel?.plainText ?? '';
+                          if (!_selectingAllInFlight &&
+                              (sel == null || sel.plainText.isEmpty)) {
+                            _selectedAllChat = false;
+                          }
+                        },
+                        child: Builder(
+                        builder: (selCtx) {
+                          _selectionChildCtx = selCtx;
+                          return ListView.builder(
+                            controller: ctrl,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: Gap.lg,
+                              vertical: Gap.lg,
+                            ),
+                            scrollCacheExtent: const ScrollCacheExtent.pixels(
+                              220,
+                            ),
+                            itemCount:
+                                widget.messages.length +
+                                (widget.isStreaming ? 1 : 0),
+                            itemBuilder: (context, i) {
+                              final Widget item;
+                              final Key itemKey;
+                              if (i == widget.messages.length &&
+                                  widget.isStreaming) {
+                                itemKey = const ValueKey('chat-streaming-tail');
+                                item = _buildStreamingBubble();
+                              } else {
+                                final m = widget.messages[i];
+                                itemKey = ValueKey('chat-msg-${m.id}');
+                                if (m.role == 'user') {
+                                  item = _buildHumanBubble(m, maxHumanW);
+                                } else if (m.role == 'error') {
+                                  item = _buildErrorBubble(m);
+                                } else {
+                                  item = _buildAssistantBubble(m);
+                                }
+                              }
+                              final activeItemIdx =
+                                  _findMatchItemIndices.isNotEmpty
+                                      ? _findMatchItemIndices[_activeMatchIdx
+                                          .clamp(
+                                            0,
+                                            _findMatchItemIndices.length - 1,
+                                          )]
+                                      : -1;
+                              final isActiveFindTarget =
+                                  _findBarOpen && activeItemIdx == i;
+                              return KeyedSubtree(
+                                key: itemKey,
+                                child: Container(
+                                  key: _keyForItemIndex(i),
+                                  decoration: isActiveFindTarget
+                                      ? BoxDecoration(
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                          border: Border.all(
+                                            color: const Color(0x88F59E0B),
+                                            width: 1.2,
+                                          ),
+                                        )
+                                      : null,
+                                  child: Center(
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: contentMaxW,
+                                      ),
+                                      child: item,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                    ),
+                  ),
                 ),
               ),
-            ),
+              if (_findBarOpen)
+                Positioned(
+                  top: 10,
+                  right: 14,
+                  child: SelectionContainer.disabled(
+                    child: _buildFindBar(),
+                  ),
+                ),
+              if (_showJumpToBottom)
+                Positioned(
+                  right: 16,
+                  bottom: 12,
+                  child: SelectionContainer.disabled(
+                    child: Tooltip(
+                      message: 'Jump to latest',
+                      child: InkWell(
+                        key: const ValueKey('chat-jump-to-bottom'),
+                        onTap: _jumpToBottomNow,
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: AnticColors.obsidian.withValues(alpha: 0.94),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AnticColors.emeraldLine),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black38,
+                                blurRadius: 8,
+                                offset: Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 16,
+                            color: AnticColors.emerald,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         );
       },
@@ -2925,21 +3608,11 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
               if (m.content.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 4, right: 4),
-                  child: Tooltip(
-                    message: 'Copy message',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(5),
-                      onTap: () =>
-                          Clipboard.setData(ClipboardData(text: m.content)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(3),
-                        child: Icon(
-                          Icons.copy_rounded,
-                          size: 13,
-                          color: AnticColors.textMuted,
-                        ),
-                      ),
-                    ),
+                  child: _AnticCopyIconButton(
+                    size: 13,
+                    padding: const EdgeInsets.all(3),
+                    onCopy: () =>
+                        Clipboard.setData(ClipboardData(text: m.content)),
                   ),
                 ),
             ],
@@ -2955,9 +3628,24 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
       color: AnticColors.textPrimary,
       height: 1.45,
     );
+    final q = _activeFindQuery;
     final matches = AnticSlashCommandExpander.tokenPattern.allMatches(content);
     if (matches.isEmpty) {
-      return Text(content, style: baseStyle);
+      if (q.isNotEmpty) {
+        return Text.rich(
+          TextSpan(
+            style: baseStyle,
+            children: anticHighlightTextSpans(content, q),
+          ),
+        );
+      }
+      final richSpans = <InlineSpan>[];
+      AnticSlashTextEditingController.appendRichFormatted(
+        richSpans,
+        content,
+        baseStyle,
+      );
+      return Text.rich(TextSpan(style: baseStyle, children: richSpans));
     }
 
     final spans = <InlineSpan>[];
@@ -2974,7 +3662,9 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
 
       final tokStart = match.end - rawToken.length;
       if (tokStart > cursor) {
-        spans.add(TextSpan(text: content.substring(cursor, tokStart)));
+        spans.addAll(
+          anticHighlightTextSpans(content.substring(cursor, tokStart), q),
+        );
       }
       final accent = isSkill
           ? AnticSlashTextEditingController.skillAccent
@@ -3036,12 +3726,155 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
     }
 
     if (spans.isEmpty) {
+      if (q.isNotEmpty) {
+        return Text.rich(
+          TextSpan(
+            style: baseStyle,
+            children: anticHighlightTextSpans(content, q),
+          ),
+        );
+      }
       return Text(content, style: baseStyle);
     }
     if (cursor < content.length) {
-      spans.add(TextSpan(text: content.substring(cursor)));
+      spans.addAll(anticHighlightTextSpans(content.substring(cursor), q));
     }
     return Text.rich(TextSpan(style: baseStyle, children: spans));
+  }
+
+  Widget _buildFindBar() {
+    final q = _activeFindQuery;
+    final total = _findMatchItemIndices.length;
+    final countText = q.isEmpty
+        ? ''
+        : (total == 0
+            ? '0/0'
+            : '${formatCompactCount(_activeMatchIdx + 1)}/${formatCompactCount(total)}');
+    final noHits = q.isNotEmpty && total == 0;
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        key: const ValueKey('chat-find-bar'),
+        width: 320,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: AnticColors.obsidian.withValues(alpha: 0.96),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: noHits
+                ? AnticColors.danger.withValues(alpha: 0.65)
+                : AnticColors.emeraldLine,
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black45,
+              blurRadius: 12,
+              offset: Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.search_rounded,
+              size: 15,
+              color: AnticColors.textMuted,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: TextField(
+                key: const ValueKey('chat-find-input'),
+                controller: _findCtrl,
+                focusNode: _findFocusNode,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: AnticColors.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Find in chat…',
+                  hintStyle: TextStyle(
+                    fontSize: 12,
+                    color: AnticColors.textMuted,
+                  ),
+                  isDense: true,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                ),
+                onChanged: (_) => setState(() => _recomputeFindMatches()),
+              ),
+            ),
+            if (countText.isNotEmpty) ...[
+              const SizedBox(width: 6),
+              Text(
+                countText,
+                key: const ValueKey('chat-find-count'),
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: noHits ? AnticColors.danger : AnticColors.textMuted,
+                ),
+              ),
+            ],
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Previous match (Shift+Enter)',
+              child: InkWell(
+                key: const ValueKey('chat-find-prev'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: total > 0 ? () => _stepFindMatch(-1) : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    Icons.keyboard_arrow_up_rounded,
+                    size: 16,
+                    color: total > 0
+                        ? AnticColors.textSecondary
+                        : AnticColors.textMuted.withValues(alpha: 0.4),
+                  ),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: 'Next match (Enter)',
+              child: InkWell(
+                key: const ValueKey('chat-find-next'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: total > 0 ? () => _stepFindMatch(1) : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: total > 0
+                        ? AnticColors.textSecondary
+                        : AnticColors.textMuted.withValues(alpha: 0.4),
+                  ),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: 'Close (Esc)',
+              child: InkWell(
+                key: const ValueKey('chat-find-close'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: _closeFindBar,
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: AnticColors.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildErrorBubble(AnticChatMessageItem m) {
@@ -3130,6 +3963,7 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
             AnticAssistantReplyBody(
               content: m.content,
               explicitThinking: m.explicitThinking,
+              highlightQuery: _activeFindQuery,
               onAction: widget.onAction,
             ),
             if (m.assistantBottomWidget != null) ...[
@@ -3148,6 +3982,7 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
                     Clipboard.setData(ClipboardData(text: clean));
                   },
                   isSpeaking: m.isSpeaking,
+                  isSynthesizing: m.isSynthesizing,
                   ttsTooltip: m.ttsTooltip,
                   onSpeak: m.onSpeak,
                   onStopSpeaking: m.onStopSpeaking ?? () {},
@@ -3205,6 +4040,7 @@ class _AnticChatConversationViewState extends State<AnticChatConversationView> {
                     .trim()
                     .isEmpty,
                 thinkingStartedAt: widget.streamingStartedAt,
+                highlightQuery: _activeFindQuery,
                 onAction: widget.onAction,
               ),
           ],
@@ -3318,6 +4154,175 @@ class _AnticCopyChatButtonState extends State<AnticCopyChatButton> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Shared DRY vertical drag-resize divider between a chat history sidebar and
+/// the main conversation area. Highlights smoothly on hover/drag and supports
+/// double-click to reset width.
+class AnticResizablePaneDivider extends StatefulWidget {
+  const AnticResizablePaneDivider({
+    super.key,
+    required this.onDelta,
+    this.onDragEnd,
+    this.onReset,
+    this.tooltip = 'Drag to resize (double-click to reset)',
+  });
+
+  final ValueChanged<double> onDelta;
+  final VoidCallback? onDragEnd;
+  final VoidCallback? onReset;
+  final String tooltip;
+
+  @override
+  State<AnticResizablePaneDivider> createState() =>
+      _AnticResizablePaneDividerState();
+}
+
+class _AnticResizablePaneDividerState extends State<AnticResizablePaneDivider> {
+  bool _hovered = false;
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _hovered || _dragging;
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 600),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        onEnter: (_) {
+          if (!_hovered) setState(() => _hovered = true);
+        },
+        onExit: (_) {
+          if (_hovered) setState(() => _hovered = false);
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (_) => setState(() => _dragging = true),
+          onHorizontalDragUpdate: (d) => widget.onDelta(d.delta.dx),
+          onHorizontalDragEnd: (_) {
+            setState(() => _dragging = false);
+            widget.onDragEnd?.call();
+          },
+          onHorizontalDragCancel: () {
+            if (_dragging) setState(() => _dragging = false);
+          },
+          onDoubleTap: widget.onReset,
+          child: SizedBox(
+            width: 6,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: active ? 2.0 : 1.0,
+                color: active
+                    ? AnticColors.emerald.withValues(alpha: 0.72)
+                    : AnticColors.hairline,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared DRY sidebar row pairing the `Search chats…` field with an adjacent
+/// quick `+` New Chat button (used in both Agent Chat and Model Playground).
+class AnticChatSearchAndNewRow extends StatelessWidget {
+  const AnticChatSearchAndNewRow({
+    super.key,
+    required this.controller,
+    required this.onChanged,
+    required this.onNewChat,
+    this.searchKey,
+    this.newChatKey,
+    this.hintText = 'Search chats…',
+    this.newChatTooltip = 'New chat',
+    this.fontSize = 11.5,
+  });
+
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+  final VoidCallback? onNewChat;
+  final Key? searchKey;
+  final Key? newChatKey;
+  final String hintText;
+  final String newChatTooltip;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onNewChat != null;
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            key: searchKey,
+            controller: controller,
+            onChanged: onChanged,
+            style: TextStyle(fontSize: fontSize),
+            decoration: InputDecoration(
+              hintText: hintText,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 6,
+              ),
+              prefixIcon: const Icon(Icons.search_rounded, size: 14),
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 26,
+                minHeight: 26,
+              ),
+              suffixIcon: controller.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.close_rounded, size: 13),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 24,
+                        minHeight: 24,
+                      ),
+                      onPressed: () {
+                        controller.clear();
+                        onChanged('');
+                      },
+                    ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 5),
+        Tooltip(
+          message: newChatTooltip,
+          child: InkWell(
+            key: newChatKey,
+            onTap: onNewChat,
+            borderRadius: BorderRadius.circular(7),
+            child: Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(
+                  color: enabled
+                      ? AnticColors.emeraldLine
+                      : AnticColors.hairline,
+                ),
+                color: enabled
+                    ? AnticColors.emerald.withValues(alpha: 0.12)
+                    : Colors.transparent,
+              ),
+              child: Icon(
+                Icons.add_rounded,
+                size: 16,
+                color: enabled ? AnticColors.emerald : AnticColors.textMuted,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -4256,14 +5261,29 @@ showAnticWebContextDialog({
                       : 'HTTP ${r.statusCode}';
                   throw Exception(msg);
                 } else {
-                  final r = await dio.get<String>(
+                  const maxBytes = 512 * 1024;
+                  final r = await dio.get<ResponseBody>(
                     raw,
                     options: Options(
-                      responseType: ResponseType.plain,
+                      responseType: ResponseType.stream,
                       headers: const {'User-Agent': 'ANTIC-WebContext/1.0'},
                     ),
                   );
-                  final html = r.data ?? '';
+                  final bytes = <int>[];
+                  final bodyStream = r.data?.stream;
+                  if (bodyStream != null) {
+                    await for (final chunk in bodyStream) {
+                      final remaining = maxBytes - bytes.length;
+                      if (remaining <= 0) break;
+                      if (chunk.length <= remaining) {
+                        bytes.addAll(chunk);
+                      } else {
+                        bytes.addAll(chunk.sublist(0, remaining));
+                        break;
+                      }
+                    }
+                  }
+                  final html = utf8.decode(bytes, allowMalformed: true);
                   final titleMatch = RegExp(
                     r'<title[^>]*>([\s\S]*?)</title>',
                     caseSensitive: false,

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 /// Reads an image (screenshot, copied bitmap, or copied image file) from the
@@ -14,6 +15,11 @@ class ClipboardImageService {
 
   static Future<String?> readImageToTempFile() async {
     if (kIsWeb) return null;
+    // Fast-path: if the clipboard has text, never spawn PowerShell or contend
+    // for the Windows OpenClipboard lock during Ctrl+V text paste.
+    try {
+      if (await Clipboard.hasStrings()) return null;
+    } catch (_) {}
     final ts = DateTime.now().millisecondsSinceEpoch;
     final outPath = p.join(
       Directory.systemTemp.path,

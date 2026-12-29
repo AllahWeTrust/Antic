@@ -7,6 +7,7 @@ import '../application/server/local_host_controller.dart';
 import '../core/theme/antic_colors.dart';
 import '../core/theme/antic_theme.dart';
 import '../core/widgets/antic_keyboard_scroll.dart';
+import '../core/widgets/antic_undo_redo.dart';
 import '../infrastructure/platform/desktop_tray_service.dart';
 import '../presentation/auth/web_auth_gate.dart';
 import '../presentation/onboarding/onboarding_screen.dart';
@@ -55,7 +56,11 @@ final routerProvider = Provider<GoRouter>((ref) {
 CustomTransitionPage<void> _fade(GoRouterState state, Widget child) =>
     CustomTransitionPage<void>(
       key: state.pageKey,
-      child: SelectionArea(child: child),
+      // Do NOT wrap the entire route in a blanket SelectionArea: nesting
+      // SelectionArea above AnticChatConversationView / DiffViewer's inner
+      // SelectionArea causes Flutter's _OverridableContextAction mutual
+      // recursion + _TypeError on Arrow Down/Up keys and freezes the UI.
+      child: child,
       transitionDuration: AnticMotion.medium,
       reverseTransitionDuration: AnticMotion.fast,
       transitionsBuilder: (context, animation, _, child) => FadeTransition(
@@ -80,7 +85,9 @@ class AnticApp extends ConsumerWidget {
       routerConfig: ref.watch(routerProvider),
       builder: (context, child) => _DesktopTrayBinder(
         child: AnticGlobalKeyboardScroll(
-          child: WebAuthGate(child: child ?? const SizedBox.shrink()),
+          child: AnticUndoRedoScope(
+            child: WebAuthGate(child: child ?? const SizedBox.shrink()),
+          ),
         ),
       ),
     );

@@ -10,6 +10,7 @@ import '../../../application/providers.dart';
 import '../../../application/usage/ai_usage_service.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../domain/model/model_entities.dart';
@@ -159,7 +160,7 @@ class _AnticMessageUsageBadgeState extends State<AnticMessageUsageBadge> {
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
-                      '${paid.length} reqs',
+                      '${formatCompactCount(paid.length)} reqs',
                       style: TextStyle(
                         fontSize: 9.5,
                         fontWeight: FontWeight.w600,
@@ -351,7 +352,7 @@ class _AnticTaskUsageHeaderState extends ConsumerState<AnticTaskUsageHeader> {
                           ),
                         ),
                         Text(
-                          '${summary.requestCount} req${summary.requestCount == 1 ? '' : 's'}'
+                          '${formatCompactCount(summary.requestCount)} req${summary.requestCount == 1 ? '' : 's'}'
                           '${summary.refinementRounds > 0 ? ' (${summary.refinementRounds} refinement${summary.refinementRounds == 1 ? '' : 's'})' : ''}',
                           style: TextStyle(
                             fontSize: 11,
@@ -426,7 +427,7 @@ class _AnticTaskUsageHeaderState extends ConsumerState<AnticTaskUsageHeader> {
                     const SizedBox(height: 8),
                   ],
                   Text(
-                    'All Individual Requests (${summary.records.length})',
+                    'All Individual Requests (${formatCompactCount(summary.records.length)})',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -968,7 +969,7 @@ class _ModelUsagePopoverDialogState
                                               ),
                                               (
                                                 'Total Requests',
-                                                '${s.totalRequests}',
+                                                formatCompactCount(s.totalRequests),
                                                 lastLabel,
                                                 AnticColors.emerald,
                                               ),
@@ -2147,7 +2148,7 @@ class _GlobalUsageOverviewModalDialogState
                       width: tileW,
                       child: UsageMetricTile(
                         label: 'Requests',
-                        value: '${s.cloudRequests}',
+                        value: formatCompactCount(s.cloudRequests),
                         subtitle: s.cloudRequests > 0
                             ? 'Avg ${AiUsageService.formatCost(avgReq)} / req'
                             : 'In $periodLbl',
@@ -2204,7 +2205,7 @@ class _GlobalUsageOverviewModalDialogState
                   onTap: () => setState(() => _breakdownTab = 1),
                 ),
                 _ModelFilterPill(
-                  label: 'Limits (${_budgets.length})',
+                  label: 'Limits (${formatCompactCount(_budgets.length)})',
                   selected: _breakdownTab == 2,
                   onTap: () => setState(() => _breakdownTab = 2),
                 ),
@@ -2359,7 +2360,7 @@ class _GlobalUsageOverviewModalDialogState
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'Request History (${_historyItems.length}${_hasMoreHistory ? '+' : ''})',
+                        'Request History (${formatCompactCount(_historyItems.length)}${_hasMoreHistory ? '+' : ''})',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -3080,7 +3081,7 @@ class UsageBreakdownCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          '${r.requests} req · ${AiUsageService.formatTokens(r.totalTokens)} · ${AiUsageService.formatCost(r.costUsd)}',
+                          '${formatCompactCount(r.requests)} req · ${AiUsageService.formatTokens(r.totalTokens)} · ${AiUsageService.formatCost(r.costUsd)}',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,

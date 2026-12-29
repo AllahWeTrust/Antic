@@ -12,17 +12,20 @@ import '../../../application/providers.dart';
 import '../../../application/server/local_host_controller.dart';
 import '../../../core/theme/antic_colors.dart';
 import '../../../core/theme/antic_theme.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_button.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../core/widgets/antic_panel.dart';
 import '../../../core/widgets/antic_segmented.dart';
 import '../../../core/widgets/antic_toast.dart';
+import '../../../core/widgets/antic_undo_redo.dart';
 import '../../../domain/speech/speech_routing.dart';
 import '../../../domain/workspace/deployment.dart';
 import '../../../domain/workspace/server_address.dart';
 import '../../../domain/workspace/workspace.dart';
 import '../../../domain/workspace/workspace_manifest.dart';
 import '../../auth/web_auth_gate.dart';
+import 'host_runtime_suite_section.dart';
 import 'managed_runtime_section.dart';
 import 'voice_speech_settings_view.dart';
 
@@ -44,6 +47,7 @@ class StudioSettingsView extends ConsumerStatefulWidget {
 
 class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
   late final TextEditingController _nameCtrl;
+  final FocusNode _nameFocus = FocusNode();
 
   @override
   void initState() {
@@ -55,6 +59,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
 
   @override
   void dispose() {
+    _nameFocus.dispose();
     _nameCtrl.dispose();
     super.dispose();
   }
@@ -64,13 +69,18 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
     AnticColors.of(context);
     final prefs = ref.watch(appPrefsProvider);
     final prefsCtrl = ref.read(appPrefsProvider.notifier);
-    if (_nameCtrl.text != prefs.displayName &&
-        !FocusScope.of(context).hasFocus) {
-      _nameCtrl.value = TextEditingValue(
-        text: prefs.displayName,
-        selection: TextSelection.collapsed(offset: prefs.displayName.length),
-      );
-    }
+    ref.listen<String>(
+      appPrefsProvider.select((p) => p.displayName),
+      (prev, next) {
+        if (!mounted || _nameFocus.hasFocus || prev == next) return;
+        if (_nameCtrl.text != next) {
+          _nameCtrl.value = TextEditingValue(
+            text: next,
+            selection: TextSelection.collapsed(offset: next.length),
+          );
+        }
+      },
+    );
 
     return AnticKeyboardScrollScope(
       builder: (context, scrollCtrl) => SingleChildScrollView(
@@ -141,6 +151,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                           child: TextField(
                             key: const ValueKey('settings-profile-name'),
                             controller: _nameCtrl,
+                            focusNode: _nameFocus,
                             decoration: const InputDecoration(
                               labelText: 'Your Name',
                               hintText: 'Adam',
@@ -199,11 +210,7 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
               ),
               const SizedBox(height: Gap.lg),
 
-              // 2. Remote Access & System Tray (Desktop) OR Connected Server & API Keys (Web)
-              const _RemoteAccessAndTrayCard(),
-              if (kIsWeb) const _WebRemoteAccessCard(),
-
-              // 3. Active Theme Mode
+              // 2. Appearance (Theme Mode + Palettes) FIRST
               AnticPanel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -225,7 +232,17 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                       keyPrefix: 'settings-theme',
                       expand: true,
                       selected: prefs.themeMode,
-                      onChanged: prefsCtrl.setThemeMode,
+                      onChanged: (nextMode) {
+                        final prevMode = prefs.themeMode;
+                        prefsCtrl.setThemeMode(nextMode);
+                        AnticParamUndoManager.instance.record(
+                          AnticUndoableAction(
+                            label: 'Theme mode',
+                            undo: () => prefsCtrl.setThemeMode(prevMode),
+                            redo: () => prefsCtrl.setThemeMode(nextMode),
+                          ),
+                        );
+                      },
                       segments: const [
                         AnticSegment(
                           value: ThemeMode.dark,
@@ -252,7 +269,17 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                 isActive: prefs.themeMode == ThemeMode.dark,
                 palette: prefs.darkPalette,
                 presets: AnticPalettePresets.darkPresets,
-                onChanged: prefsCtrl.setDarkPalette,
+                onChanged: (nextPal) {
+                  final prevPal = prefs.darkPalette;
+                  prefsCtrl.setDarkPalette(nextPal);
+                  AnticParamUndoManager.instance.record(
+                    AnticUndoableAction(
+                      label: 'Dark palette',
+                      undo: () => prefsCtrl.setDarkPalette(prevPal),
+                      redo: () => prefsCtrl.setDarkPalette(nextPal),
+                    ),
+                  );
+                },
                 onReset: () =>
                     prefsCtrl.setDarkPalette(AnticPalettePresets.darkEmerald),
               ),
@@ -266,11 +293,25 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                 isActive: prefs.themeMode == ThemeMode.light,
                 palette: prefs.lightPalette,
                 presets: AnticPalettePresets.lightPresets,
-                onChanged: prefsCtrl.setLightPalette,
+                onChanged: (nextPal) {
+                  final prevPal = prefs.lightPalette;
+                  prefsCtrl.setLightPalette(nextPal);
+                  AnticParamUndoManager.instance.record(
+                    AnticUndoableAction(
+                      label: 'Light palette',
+                      undo: () => prefsCtrl.setLightPalette(prevPal),
+                      redo: () => prefsCtrl.setLightPalette(nextPal),
+                    ),
+                  );
+                },
                 onReset: () =>
                     prefsCtrl.setLightPalette(AnticPalettePresets.lightEmerald),
               ),
               const SizedBox(height: Gap.lg),
+
+              // 5. Remote Access & System Tray (Desktop) OR Connected Server & API Keys (Web)
+              const _RemoteAccessAndTrayCard(),
+              if (kIsWeb) const _WebRemoteAccessCard(),
               ],
 
               // 5. Inference Runtimes & Diagnostics (advanced infrastructure)
@@ -302,6 +343,38 @@ class _StudioSettingsViewState extends ConsumerState<StudioSettingsView> {
                                 : DeploymentType.local),
                         remoteHostLabel: widget.workspace?.location ??
                             (kIsWeb ? Uri.base.origin : ''),
+                        showLocalEngines: false,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: Gap.lg),
+                AnticPanel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Local Inference Engines',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: Gap.xs),
+                      Text(
+                        'Manage Ollama and ComfyUI independently from the ANTIC Managed Runtime.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: Gap.md),
+                      HostRuntimeSuiteSection(
+                        workspaceId: widget.workspace?.id,
+                        deployment: widget.workspace?.deployment ??
+                            (kIsWeb
+                                ? DeploymentType.custom
+                                : DeploymentType.local),
+                        remoteHostLabel: widget.workspace?.location ??
+                            (kIsWeb ? Uri.base.origin : ''),
+                        initiallyExpanded: true,
                       ),
                     ],
                   ),
@@ -1536,14 +1609,16 @@ class _CopyableFieldRow extends StatelessWidget {
                     fontWeight: FontWeight.w500,
                   ),
                 ),
-                SelectableText(
-                  value,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontFamily: 'monospace',
-                    color: highlight
-                        ? AnticColors.emerald
-                        : AnticColors.textPrimary,
+                SelectionContainer.disabled(
+                  child: SelectableText(
+                    value,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontFamily: 'monospace',
+                      color: highlight
+                          ? AnticColors.emerald
+                          : AnticColors.textPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -1771,7 +1846,7 @@ class _WebRemoteAccessCardState extends ConsumerState<_WebRemoteAccessCard> {
                   active: auth.serverBacked || _connectedRemotes.isNotEmpty,
                   label: auth.serverBacked
                       ? 'Connected Server'
-                      : '${_connectedRemotes.length} Connected',
+                      : '${formatCompactCount(_connectedRemotes.length)} Connected',
                 ),
               ],
             ),
@@ -1870,58 +1945,66 @@ class _WebRemoteAccessCardState extends ConsumerState<_WebRemoteAccessCard> {
                   style: TextStyle(fontSize: 12, color: AnticColors.textMuted),
                 )
               else
-                for (final t in _serverTokens)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AnticColors.obsidian.withValues(alpha: 0.55),
-                        borderRadius: BorderRadius.circular(AnticRadii.control),
-                        border: Border.all(color: AnticColors.hairline),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  t['name']?.toString() ?? 'API Key',
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
+                AnticBoundedListContainer(
+                  itemCount: _serverTokens.length,
+                  estimatedItemHeight: 62.0,
+                  maxHeight: 280.0,
+                  itemBuilder: (context, idx) {
+                    final t = _serverTokens[idx];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AnticColors.obsidian.withValues(alpha: 0.55),
+                          borderRadius:
+                              BorderRadius.circular(AnticRadii.control),
+                          border: Border.all(color: AnticColors.hairline),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    t['name']?.toString() ?? 'API Key',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                ),
-                                Text(
-                                  '${t['prefix'] ?? 'antic_'}••••••••',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontFamily: 'monospace',
-                                    color: AnticColors.textMuted,
+                                  Text(
+                                    '${t['prefix'] ?? 'antic_'}••••••••',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontFamily: 'monospace',
+                                      color: AnticColors.textMuted,
+                                    ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () =>
-                                _revokeToken(t['id']?.toString() ?? ''),
-                            child: Text(
-                              'Revoke',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: AnticColors.danger,
+                                ],
                               ),
                             ),
-                          ),
-                        ],
+                            TextButton(
+                              onPressed: () =>
+                                  _revokeToken(t['id']?.toString() ?? ''),
+                              child: Text(
+                                'Revoke',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AnticColors.danger,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
+                ),
             ] else ...[
               if (_loading)
                 const Center(
@@ -1936,45 +2019,59 @@ class _WebRemoteAccessCardState extends ConsumerState<_WebRemoteAccessCard> {
                   style: TextStyle(fontSize: 12.5, color: AnticColors.textMuted),
                 )
               else
-                for (var i = 0; i < _connectedRemotes.length; i++) ...[
-                  _CopyableFieldRow(
-                    label: '${_connectedRemotes[i].name} — Server URL',
-                    value: _connectedRemotes[i].url,
-                    highlight: true,
-                    onCopy: () => _copy('Server URL', _connectedRemotes[i].url),
-                  ),
-                  if (_connectedRemotes[i].token.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    _CopyableFieldRow(
-                      label: '${_connectedRemotes[i].name} — Access Token',
-                      value: _revealedKeys.contains('tok_$i')
-                          ? _connectedRemotes[i].token
-                          : '•' * 24,
-                      onCopy: () =>
-                          _copy('Access Token', _connectedRemotes[i].token),
-                      trailing: [
-                        IconButton(
-                          tooltip: _revealedKeys.contains('tok_$i')
-                              ? 'Hide'
-                              : 'Reveal',
-                          icon: Icon(
-                            _revealedKeys.contains('tok_$i')
-                                ? Icons.visibility_off_outlined
-                                : Icons.visibility_outlined,
-                            size: 16,
+                AnticBoundedListContainer(
+                  itemCount: _connectedRemotes.length,
+                  estimatedItemHeight: 112.0,
+                  maxHeight: 320.0,
+                  itemBuilder: (context, i) {
+                    final remote = _connectedRemotes[i];
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: i < _connectedRemotes.length - 1 ? Gap.sm : 0,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _CopyableFieldRow(
+                            label: '${remote.name} — Server URL',
+                            value: remote.url,
+                            highlight: true,
+                            onCopy: () => _copy('Server URL', remote.url),
                           ),
-                          onPressed: () => setState(() {
-                            if (!_revealedKeys.remove('tok_$i')) {
-                              _revealedKeys.add('tok_$i');
-                            }
-                          }),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (i < _connectedRemotes.length - 1)
-                    const SizedBox(height: Gap.sm),
-                ],
+                          if (remote.token.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            _CopyableFieldRow(
+                              label: '${remote.name} — Access Token',
+                              value: _revealedKeys.contains('tok_$i')
+                                  ? remote.token
+                                  : '•' * 24,
+                              onCopy: () =>
+                                  _copy('Access Token', remote.token),
+                              trailing: [
+                                IconButton(
+                                  tooltip: _revealedKeys.contains('tok_$i')
+                                      ? 'Hide'
+                                      : 'Reveal',
+                                  icon: Icon(
+                                    _revealedKeys.contains('tok_$i')
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                    size: 16,
+                                  ),
+                                  onPressed: () => setState(() {
+                                    if (!_revealedKeys.remove('tok_$i')) {
+                                      _revealedKeys.add('tok_$i');
+                                    }
+                                  }),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
             ],
           ],
         ),

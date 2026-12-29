@@ -2721,9 +2721,11 @@ class AnticPlatformToolBridge {
                 ((data['endpoint'] ??
                             data['url'] ??
                             data['server_url'] ??
+                            data['address'] ??
                             data['command'] ??
                             args['endpoint'] ??
-                            args['url'])
+                            args['url'] ??
+                            args['address'])
                         ?.toString() ??
                     '')
                     .trim();
@@ -5439,6 +5441,83 @@ class AnticPlatformToolBridge {
             'defaultSttConnectionId': current.defaultSttConnectionId,
           });
         }
+        if (action != 'update' && action != 'save' && action != 'set') {
+          throw Exception(
+            'Speech settings does not support action "$action". '
+            'Use antic_manage_agent_capabilities(target="trigger", action="save") for triggers, '
+            'or antic_manage_settings(scope="speech", action="update"|"save_connection") for voice/speech settings.',
+          );
+        }
+        if (data.containsKey('schedule') ||
+            data.containsKey('scheduleExpression') ||
+            data.containsKey('trigger') ||
+            data.containsKey('cron') ||
+            data.containsKey('eventTopic')) {
+          throw Exception(
+            'Triggers cannot be created via scope="speech". '
+            'Use antic_manage_agent_capabilities(target="trigger", action="save", data={name, category:"scheduled", scheduleExpression:"daily 09:00"}).',
+          );
+        }
+        final rawAgentSpeedOv =
+            data['speedOverride'] ??
+            data['speed_override'] ??
+            data['voiceSpeedOverride'] ??
+            data['voice_speed_override'];
+        final ovAgentId = targetId.isNotEmpty
+            ? targetId
+            : (data['agent_id']?.toString().trim().isNotEmpty == true
+                  ? data['agent_id'].toString().trim()
+                  : (activeAgentId ?? ''));
+        if (rawAgentSpeedOv is num && ovAgentId.isNotEmpty) {
+          final clamped = rawAgentSpeedOv.toDouble().clamp(0.5, 2.0);
+          await _saveAgentVoiceOverride(ovAgentId, {'speed': clamped});
+          onMutated?.call('agent_resources', agentId: ovAgentId);
+          return jsonEncode({
+            'updated': true,
+            'scope': 'agent_voice_override',
+            'agentId': ovAgentId,
+            'speed': clamped,
+          });
+        }
+        final hasAnySpeechKey = const {
+          'voiceEnabled',
+          'voice_enabled',
+          'ttsVoiceId',
+          'tts_voice_id',
+          'ttsLanguage',
+          'tts_language',
+          'ttsSpeed',
+          'tts_speed',
+          'speed',
+          'ttsPitch',
+          'tts_pitch',
+          'pitch',
+          'ttsVolume',
+          'tts_volume',
+          'volume',
+          'sttLanguage',
+          'stt_language',
+          'sttAutoDetect',
+          'stt_auto_detect',
+          'sttMicrophoneId',
+          'stt_microphone_id',
+          'autoSpeakResponses',
+          'auto_speak_responses',
+          'continuousVoiceMode',
+          'continuous_voice_mode',
+          'defaultTtsConnectionId',
+          'default_tts_connection_id',
+          'defaultSttConnectionId',
+          'default_stt_connection_id',
+        }.any(data.containsKey);
+        if (!hasAnySpeechKey) {
+          throw Exception(
+            'No recognized speech setting fields in data (${data.keys.join(', ')}). '
+            'Valid fields: voiceEnabled, ttsVoiceId, ttsLanguage, ttsSpeed, ttsPitch, ttsVolume, '
+            'sttLanguage, sttAutoDetect, sttMicrophoneId, autoSpeakResponses, continuousVoiceMode, '
+            'defaultTtsConnectionId, defaultSttConnectionId.',
+          );
+        }
         final rawVol = data['ttsVolume'] ?? data['tts_volume'] ?? data['volume'];
         var nextVolume =
             ((rawVol as num?)?.toDouble() ?? current.ttsVolume).clamp(0.0, 1.0);
@@ -5579,7 +5658,12 @@ class AnticPlatformToolBridge {
         }
         Object? studioVal(String snake, String camel) =>
             data[snake] ?? data[camel] ?? args[snake] ?? args[camel];
-        final rawVm = studioVal('view_mode', 'viewMode');
+        final rawVm = studioVal('view_mode', 'viewMode') ??
+            data['view'] ??
+            data['mode'] ??
+            data['layout'] ??
+            data['studio_view'] ??
+            args['view'];
         if (rawVm != null) {
           final vm = rawVm.toString().trim().toLowerCase();
           if (const {'radial', 'tree', 'graph'}.contains(vm)) {
@@ -5651,12 +5735,15 @@ class AnticPlatformToolBridge {
             data.containsKey('cpuThreads') ||
             data.containsKey('cpu_threads') ||
             data.containsKey('hardwareScale') ||
+            data.containsKey('hardware_scale') ||
             data.containsKey('maxVramGb') ||
             data.containsKey('maxRamGb');
         final hasRuntimeKeys = hasVersionKeys || hasScaleKeys;
         final hasStudioKeys =
             data.containsKey('view_mode') ||
             data.containsKey('viewMode') ||
+            data.containsKey('view') ||
+            data.containsKey('layout') ||
             data.containsKey('sidebar_dock') ||
             data.containsKey('sidebarDock') ||
             data.containsKey('sidebar_expanded') ||
@@ -5874,7 +5961,11 @@ class AnticPlatformToolBridge {
             data['lightMode'] == true ||
             data['dark_mode'] == true ||
             data['darkMode'] == true;
-        final rawProfileName = appVal('profile_name', 'profileName');
+        final rawProfileName =
+            appVal('profile_name', 'profileName') ??
+            appVal('user_name', 'userName') ??
+            appVal('display_name', 'displayName') ??
+            appVal('profile', 'name');
         if (rawProfileName != null) {
           nextName = rawProfileName.toString().trim();
           await prefsStore.write('profile_name', nextName);
@@ -6296,15 +6387,22 @@ class AnticPlatformToolBridge {
           );
           return jsonEncode(r.data);
         }
-        if (action == 'create_api_token') {
-          final name = (data['name']?.toString().trim().isNotEmpty == true)
-              ? data['name'].toString().trim()
-              : (targetId.isNotEmpty ? targetId : 'Agent Token');
+        if (action == 'create_api_token' || action == 'create_token') {
+          final name = [
+            data['name']?.toString().trim() ?? '',
+            data['token_name']?.toString().trim() ?? '',
+            data['tokenName']?.toString().trim() ?? '',
+            data['label']?.toString().trim() ?? '',
+            targetId.trim(),
+          ].firstWhere((s) => s.isNotEmpty, orElse: () => 'Agent Token');
           final r = await dio.post<dynamic>(
             '$origin/api/v1/auth/tokens',
             data: {'name': name},
             options: Options(headers: headers),
           );
+          if (r.statusCode != null && r.statusCode! >= 400) {
+            throw Exception('Failed to create API token (HTTP ${r.statusCode}): ${r.data}');
+          }
           return jsonEncode(r.data);
         }
         // revoke_api_token — resolve by exact ID, prefix, name, or slug so

@@ -1,11 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../application/chat/change_diff_engine.dart';
 import '../../../core/theme/antic_colors.dart';
+import '../../../core/utils/antic_number_format.dart';
 import '../../../core/widgets/antic_keyboard_scroll.dart';
 import '../../../domain/playground/playground_tools.dart';
 import 'rich_message_renderer.dart';
@@ -91,7 +93,9 @@ class AnticTurnActivityBlock extends StatelessWidget {
         if (hasWorkPhase)
           _AnticWorkPhaseAccordion(
             key: ValueKey(
-              'work-phase-${timelineItems.isNotEmpty ? timelineItems.first.id : 'live'}',
+              isLive
+                  ? 'work-phase-live'
+                  : 'work-phase-${timelineItems.isNotEmpty ? timelineItems.first.id : 'done'}',
             ),
             records: timelineItems,
             allDiffs: diffs,
@@ -202,44 +206,61 @@ class AnticScrollLockTrap extends StatefulWidget {
 }
 
 class _AnticScrollLockTrapState extends State<AnticScrollLockTrap> {
-  Offset? _lockedAt;
-
-  void _releaseIfPointerMoved(Offset pos) {
-    final anchor = _lockedAt;
-    if (anchor != null && (pos - anchor).distance >= 6.0) {
-      _lockedAt = null;
-    }
+  @override
+  void dispose() {
+    AnticWheelScrollArbiter.releaseIfOwner(widget.controller);
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerHover: (e) => _releaseIfPointerMoved(e.position),
-      onPointerMove: (e) => _releaseIfPointerMoved(e.position),
+      onPointerHover: (e) => AnticWheelScrollArbiter.onPointerMoved(e.position),
+      onPointerMove: (e) => AnticWheelScrollArbiter.onPointerMoved(e.position),
       onPointerSignal: (event) {
         if (event is! PointerScrollEvent) return;
+        final dy = event.scrollDelta.dy;
+        if (dy == 0) return;
+
         final ctrl = widget.controller;
+        // Parent -> Child lock: if an ancestor scrollable already owns the
+        // wheel and the cursor hasn't moved >= 14px, keep scrolling the parent
+        // smoothly right past this nested box without snagging!
+        final other = AnticWheelScrollArbiter.otherOwnerAt(ctrl, event.position);
+        if (other != null) {
+          GestureBinding.instance.pointerSignalResolver.register(event, (ev) {
+            if (ev is! PointerScrollEvent || !other.hasClients) return;
+            final cur = other.position;
+            final target = (cur.pixels + ev.scrollDelta.dy).clamp(
+              cur.minScrollExtent,
+              cur.maxScrollExtent,
+            );
+            if ((target - cur.pixels).abs() > 0.01) {
+              other.jumpTo(target);
+            }
+          });
+          return;
+        }
+
         if (!ctrl.hasClients) return;
         final pos = ctrl.position;
         if (pos.maxScrollExtent <= 0.5) return;
 
-        final dy = event.scrollDelta.dy;
-        if (dy == 0) return;
-
         final atTop = pos.pixels <= 0.5;
         final atBottom = pos.pixels >= pos.maxScrollExtent - 0.5;
         final canScrollInner = (dy < 0 && !atTop) || (dy > 0 && !atBottom);
-        final isLocked = _lockedAt != null;
+        final isLocked = AnticWheelScrollArbiter.isOwner(ctrl);
 
         if (!canScrollInner && !isLocked) {
-          // User already nudged the mouse while sitting at the top/bottom edge:
+          // User moved >= 14px while sitting at the top/bottom edge:
           // allow this wheel gesture to scroll the parent chat naturally.
           return;
         }
 
-        // Lock focus inside this accordion until the mouse slightly moves.
-        _lockedAt = event.position;
+        // Child -> Parent lock: hold ownership inside this nested box until
+        // the cursor moves >= 14px.
+        AnticWheelScrollArbiter.claim(ctrl, event.position);
         GestureBinding.instance.pointerSignalResolver.register(event, (ev) {
           if (ev is! PointerScrollEvent || !ctrl.hasClients) return;
           final cur = ctrl.position;
@@ -297,11 +318,13 @@ class _AnticPlanChecklistCardState extends State<AnticPlanChecklistCard> {
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 280),
-        child: AnticScrollLockTrap(
+        child: AnticHoverScrollbar(
           controller: _planScrollCtrl,
           child: SingleChildScrollView(
             controller: _planScrollCtrl,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: AnticScrollLockTrap(
+            controller: _planScrollCtrl,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -314,6 +337,7 @@ class _AnticPlanChecklistCardState extends State<AnticPlanChecklistCard> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -400,6 +424,8 @@ class _AnticWorkPhaseAccordionState extends State<_AnticWorkPhaseAccordion> {
   final Set<String> _expandedIds = {};
   final ScrollController _timelineScrollCtrl = ScrollController();
   bool? _userExpandedOverride;
+  bool _followTail = true;
+  bool _pointerDown = false;
 
   bool get _isExpanded => _userExpandedOverride ?? widget.isLive;
 
@@ -412,15 +438,22 @@ class _AnticWorkPhaseAccordionState extends State<_AnticWorkPhaseAccordion> {
   @override
   void didUpdateWidget(covariant _AnticWorkPhaseAccordion oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // While live and expanded, auto-scroll the separate inner timeline to the
-    // newest thinking/tool step as items append.
+    // While live and expanded, auto-scroll the separate inner timeline ONLY
+    // when the user hasn't scrolled up to read earlier steps.
     if (widget.isLive &&
         _isExpanded &&
+        _followTail &&
+        !_pointerDown &&
         widget.records.length > oldWidget.records.length) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_timelineScrollCtrl.hasClients) return;
+        if (!mounted ||
+            !_followTail ||
+            _pointerDown ||
+            !_timelineScrollCtrl.hasClients) {
+          return;
+        }
         final pos = _timelineScrollCtrl.position;
-        if ((pos.maxScrollExtent - pos.pixels) <= 120) {
+        if (pos.maxScrollExtent > 0) {
           _timelineScrollCtrl.animateTo(
             pos.maxScrollExtent,
             duration: const Duration(milliseconds: 160),
@@ -591,31 +624,76 @@ class _AnticWorkPhaseAccordionState extends State<_AnticWorkPhaseAccordion> {
           // rows chronologically (matching Antigravity IDE).
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 340),
-            child: AnticScrollLockTrap(
-              controller: _timelineScrollCtrl,
-              child: Scrollbar(
-                controller: _timelineScrollCtrl,
-                thumbVisibility: false,
-                child: SingleChildScrollView(
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) => _pointerDown = true,
+              onPointerUp: (_) => _pointerDown = false,
+              onPointerCancel: (_) => _pointerDown = false,
+              onPointerSignal: (event) {
+                if (event is! PointerScrollEvent) return;
+                if (event.scrollDelta.dy < 0) {
+                  _followTail = false;
+                } else if (event.scrollDelta.dy > 0 &&
+                    _timelineScrollCtrl.hasClients) {
+                  final pos = _timelineScrollCtrl.position;
+                  final projected = (pos.pixels + event.scrollDelta.dy)
+                      .clamp(0.0, pos.maxScrollExtent);
+                  if (pos.maxScrollExtent - projected <= 12) {
+                    _followTail = true;
+                  }
+                }
+              },
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  if (n.depth != 0) return false;
+                  final m = n.metrics;
+                  if (n is UserScrollNotification) {
+                    if (n.direction == ScrollDirection.forward) {
+                      _followTail = false;
+                    } else if (n.direction == ScrollDirection.reverse &&
+                        m.maxScrollExtent > 0 &&
+                        (m.maxScrollExtent - m.pixels) <= 12) {
+                      _followTail = true;
+                    }
+                  } else if (n is ScrollUpdateNotification &&
+                      n.dragDetails != null) {
+                    final delta = n.scrollDelta ?? 0.0;
+                    if (delta < 0) {
+                      _followTail = false;
+                    } else if (delta > 0 &&
+                        m.maxScrollExtent > 0 &&
+                        (m.maxScrollExtent - m.pixels) <= 12) {
+                      _followTail = true;
+                    }
+                  }
+                  return false;
+                },
+                child: AnticHoverScrollbar(
                   controller: _timelineScrollCtrl,
-                  padding: const EdgeInsets.only(left: 12, right: 4, bottom: 2),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < widget.records.length; i++) ...[
-                        if (i > 0) const SizedBox(height: 3),
-                        if (widget.records[i].toolName == '_thinking_phase')
-                          _buildEmbeddedThinking(widget.records[i])
-                        else
-                          _buildRow(widget.records[i]),
-                      ],
-                      if (widget.liveTailWidget != null) ...[
-                        if (widget.records.isNotEmpty)
-                          const SizedBox(height: 4),
-                        widget.liveTailWidget!,
-                      ],
-                    ],
+                  child: SingleChildScrollView(
+                    controller: _timelineScrollCtrl,
+                    padding: const EdgeInsets.only(left: 12, right: 4, bottom: 2),
+                    child: AnticScrollLockTrap(
+                      controller: _timelineScrollCtrl,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < widget.records.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 3),
+                            if (widget.records[i].toolName == '_thinking_phase')
+                              _buildEmbeddedThinking(widget.records[i])
+                            else
+                              _buildRow(widget.records[i]),
+                          ],
+                          if (widget.liveTailWidget != null) ...[
+                            if (widget.records.isNotEmpty)
+                              const SizedBox(height: 4),
+                            widget.liveTailWidget!,
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -869,7 +947,7 @@ class _AnticModifiedChangesCardState extends State<AnticModifiedChangesCard> {
                           children: [
                             Flexible(
                               child: Text(
-                                '${widget.diffs.length} $noun',
+                                '${formatCompactCount(widget.diffs.length)} $noun',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -1053,7 +1131,7 @@ class _DiffCountBadge extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          '+$added',
+          '+${formatCompactCount(added)}',
           style: TextStyle(
             fontSize: 11,
             fontWeight: FontWeight.w600,
@@ -1063,7 +1141,7 @@ class _DiffCountBadge extends StatelessWidget {
         ),
         const SizedBox(width: 4),
         Text(
-          '-$removed',
+          '-${formatCompactCount(removed)}',
           style: TextStyle(
             fontSize: 11,
             fontWeight: FontWeight.w600,
@@ -1126,6 +1204,7 @@ class _AnticChatWithDockableDiffState extends State<AnticChatWithDockableDiff> {
   bool _maximized = false;
   final GlobalKey _rowKey = GlobalKey();
   final GlobalKey _chatSlotKey = GlobalKey();
+  final GlobalKey _diffViewerKey = GlobalKey();
 
   @override
   void didUpdateWidget(covariant AnticChatWithDockableDiff oldWidget) {
@@ -1149,6 +1228,7 @@ class _AnticChatWithDockableDiffState extends State<AnticChatWithDockableDiff> {
         final wide = box.maxWidth >= 680;
         final viewer = isOpen
             ? AnticDockableDiffViewer(
+                key: _diffViewerKey,
                 diffs: diffs,
                 focusedDiffId: widget.focusedDiffId,
                 isMaximized: _maximized,
@@ -1375,7 +1455,7 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
       final idx = entries.indexWhere(
         (e) => e is _FileHeaderEntry && e.diff.id == focusId,
       );
-      if (idx > 0) {
+      if (idx >= 0) {
         final est = (idx * 24.0).clamp(
           0.0,
           _scrollCtrl.position.maxScrollExtent,
@@ -1553,7 +1633,7 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
               children: [
                 Flexible(
                   child: Text(
-                    '${widget.diffs.length} modified',
+                    '${formatCompactCount(widget.diffs.length)} modified',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1595,26 +1675,28 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
                 final effectiveSplit = _splitMode && paneBox.maxWidth >= 520;
                 return AnticKeyboardScrollScope(
                   controller: _scrollCtrl,
-                  builder: (context, ctrl) => SelectionArea(
-                    child: ListView.builder(
-                      controller: ctrl,
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(320),
-                      itemCount: entries.length,
-                      itemBuilder: (context, index) {
-                        final entry = entries[index];
-                        return switch (entry) {
-                          _FileHeaderEntry() => _buildFileHeader(entry.diff),
-                          _GapEntry() => _buildCollapsedGap(
-                              entry.diffId,
-                              entry.section,
-                            ),
-                          _SplitRowEntry() => effectiveSplit
-                              ? _AntigravitySplitDiffRow(row: entry.row)
-                              : _AntigravityUnifiedDiffRow(row: entry.row),
-                          _FileSpacerEntry() => const SizedBox(height: 10),
-                        };
-                      },
+                  builder: (context, ctrl) => SelectionContainer.disabled(
+                    child: SelectionArea(
+                      child: ListView.builder(
+                        controller: ctrl,
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(320),
+                        itemCount: entries.length,
+                        itemBuilder: (context, index) {
+                          final entry = entries[index];
+                          return switch (entry) {
+                            _FileHeaderEntry() => _buildFileHeader(entry.diff),
+                            _GapEntry() => _buildCollapsedGap(
+                                entry.diffId,
+                                entry.section,
+                              ),
+                            _SplitRowEntry() => effectiveSplit
+                                ? _AntigravitySplitDiffRow(row: entry.row)
+                                : _AntigravityUnifiedDiffRow(row: entry.row),
+                            _FileSpacerEntry() => const SizedBox(height: 10),
+                          };
+                        },
+                      ),
                     ),
                   ),
                 );
@@ -1751,7 +1833,7 @@ class _AnticDockableDiffViewerState extends State<AnticDockableDiffViewer> {
               ),
               const SizedBox(width: 6),
               Text(
-                '${sec.lineCount} unmodified lines',
+                '${formatCompactCount(sec.lineCount)} unmodified lines',
                 style: TextStyle(
                   fontSize: 11,
                   fontFamily: 'monospace',
